@@ -83,7 +83,7 @@ interface DocumentProtocolEvent {
   readonly text?: string;
 }
 
-export function createHarnessEditorLspProbe(adapter: LspHostAdapter) {
+export function createHarnessEditorLspProbe(adapter: LspHostAdapter, useUriOverride: boolean) {
   const events = createSubscribable<readonly DocumentProtocolEvent[]>([]);
   const diagnostics = createSubscribable<string | null>(null);
   const receivers = new Set<(message: string) => void>();
@@ -142,6 +142,12 @@ export function createHarnessEditorLspProbe(adapter: LspHostAdapter) {
     adapter: { ...adapter, createTransport: () => transport },
     languageId: "typescript",
     rootUri: "file:///workspace/",
+    documentSync: useUriOverride
+      ? {
+          uriForDocument: ({ documentId }) =>
+            documentId === "src/App.tsx" ? "file:///overrides/App.tsx" : null,
+        }
+      : undefined,
     onDiagnostics: (summary) => {
       if (summary.counts.error > 0) diagnostics.set(summary.uri);
     },
@@ -249,12 +255,16 @@ function findFirstGroup(node: EditorGroupTreeNode): GroupId {
 }
 
 /** In-memory Phase 4 editor fixture supporting Singapore, split groups, large files, conflicts, and LSP status. */
-export function createHarnessEditorBundle(appText = INITIAL_DOCS["src/App.tsx"]!.text): HarnessEditorBundle {
+export function createHarnessEditorBundle({
+  appText = INITIAL_DOCS["src/App.tsx"]!.text,
+  appPath = "src/App.tsx",
+}: { readonly appText?: string | null; readonly appPath?: string } = {}): HarnessEditorBundle {
   const docs = new Map<string, StoredDoc>();
   for (const [id, spec] of Object.entries(INITIAL_DOCS)) {
     docs.set(id, { text: spec.text, revision: 1, languageId: spec.languageId });
   }
-  docs.get("src/App.tsx")!.text = appText;
+  if (appText === null) docs.delete("src/App.tsx");
+  else docs.get("src/App.tsx")!.text = appText;
   // 2.1 MiB synthetic file to exercise large-file tiering (> DEFAULT_MAX_ANALYSIS_BYTES).
   const largeText = `${"const line = 'large-file-payload-0123456789';\n".repeat(48_000)}`;
   docs.set("logs/large.log", { text: largeText, revision: 1, languageId: "typescript" });
@@ -291,7 +301,7 @@ export function createHarnessEditorBundle(appText = INITIAL_DOCS["src/App.tsx"]!
       id: "src/App.tsx",
       documentId: "src/App.tsx",
       kind: "file",
-      path: "src/App.tsx",
+      path: appPath,
       label: "App.tsx",
       title: "src/App.tsx",
     },

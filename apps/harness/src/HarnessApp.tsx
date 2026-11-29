@@ -186,14 +186,27 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const [previewMode, setPreviewMode] = useState<"bridged" | "remote">("bridged");
   const [bridgedPreview] = useState(() => createBridgedHarnessPreviewAdapter());
   const [remotePreview] = useState(() => createRemoteHarnessPreviewAdapter());
-  const [editorBundle] = useState(() => createHarnessEditorBundle());
+  const [editorBundle] = useState(() =>
+    createHarnessEditorBundle({
+      appPath: harnessOptions.has("editor-lsp") ? "project/src/App.tsx" : undefined,
+    }),
+  );
   const [secondEditorBundle] = useState(() =>
-    editorPersistenceEnabled ? createHarnessEditorBundle("export const secondWorkspace = true;\n") : null,
+    editorPersistenceEnabled
+      ? createHarnessEditorBundle({
+          appText:
+            harnessOptions.get("editor-persistence") === "missing"
+              ? null
+              : "export const secondWorkspace = true;\n",
+        })
+      : null,
   );
   const [useSecondWorkspace, setUseSecondWorkspace] = useState(false);
   const activeEditorBundle = useSecondWorkspace && secondEditorBundle ? secondEditorBundle : editorBundle;
   const [editorLspProbe] = useState(() =>
-    harnessOptions.has("editor-lsp") ? createHarnessEditorLspProbe(editorBundle.lsp) : null,
+    harnessOptions.has("editor-lsp")
+      ? createHarnessEditorLspProbe(editorBundle.lsp, harnessOptions.get("editor-lsp") === "custom")
+      : null,
   );
   const [editorDisk, setEditorDisk] = useState("");
   const [showDiff, setShowDiff] = useState(false);

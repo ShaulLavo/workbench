@@ -4,6 +4,7 @@ import type {
   ActivationFocusDecision,
   DocumentConflict,
   EditorDocumentAdapter,
+  EditorGroupAdapter,
   EditorGroupsSnapshot,
   EditorTabDescriptor,
   LspHostAdapter,
@@ -32,6 +33,7 @@ import {
   DEFAULT_MAX_ANALYSIS_BYTES,
   documentFeatureTier,
   EditorTabBar,
+  EditorWorkbench,
   languageIdForPath,
   languageLabelForPath,
   type EditorRevealTarget,
@@ -41,6 +43,7 @@ import {
   computeIncrementalUtf8Delta,
   getDocumentDraft,
   isDraftDirty,
+  loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
   seedDocumentDraft,
@@ -1091,6 +1094,119 @@ describe("@shaulavo/workbench-editor", () => {
     });
     expect(host.textContent).toContain("External change detected");
     expect(getDocumentDraft(fixture.adapter, "file.ts")?.conflict?.diskRevision).toBe("2");
+  });
+
+  it("starts the adapter watcher before loading and stops it when the pending tab closes", async () => {
+    const fixture = createEditorDisk("initial");
+    const source = fixture.adapter.getConflict();
+    const stopped = vi.fn();
+    let watching = false;
+    fixture.adapter.getConflict = () => ({
+      getSnapshot: source.getSnapshot,
+      subscribe(listener) {
+        watching = true;
+        const unsubscribe = source.subscribe(listener);
+        return () => {
+          watching = false;
+          unsubscribe();
+          stopped();
+        };
+      },
+    });
+    const pending = Promise.withResolvers<LoadedDocument>();
+    const onLoadStart = vi.fn();
+    fixture.adapter.loadDocument.mockImplementationOnce(() => {
+      onLoadStart(watching);
+      return pending.promise;
+    });
+    const unsubscribe = subscribeDocumentDraft(fixture.adapter, "file.ts", () => {});
+    try {
+      const loading = loadDocumentDraft(fixture.adapter, "file.ts");
+      const outcome = expect(loading).resolves.toBeUndefined();
+      await Promise.resolve();
+      expect(onLoadStart).toHaveBeenCalledWith(true);
+      unsubscribe();
+      await Promise.resolve();
+      expect(stopped).toHaveBeenCalledOnce();
+      pending.resolve(fixture.disk());
+      await outcome;
+      expect(getDocumentDraft(fixture.adapter, "file.ts")).toBeUndefined();
+    } finally {
+      unsubscribe();
+      pending.resolve(fixture.disk());
+    }
+  });
+
+  it("prevents Keep mine from writing an empty buffer after accepting deletion", async () => {
+    const fixture = createEditorDisk("initial");
+    const id = "file.ts";
+    const { adapter } = fixture;
+    const unsubscribe = subscribeDocumentDraft(adapter, id, () => {});
+    const draft = seedDocumentDraft(adapter, id, fixture.disk());
+    try {
+      fixture.remove();
+      fixture.notify(id);
+      await expect(resolveDocumentConflict(adapter, id, draft.conflict!, "take-theirs")).resolves.toEqual({
+        status: "reloaded",
+      });
+      fixture.put("recreated");
+      fixture.notify(id);
+      await expect(resolveDocumentConflict(adapter, id, draft.conflict!, "keep-mine")).resolves.toEqual({
+        status: "skipped",
+      });
+      expect(adapter.saveDocument).not.toHaveBeenCalled();
+      expect(fixture.disk().text).toBe("recreated");
+      await resolveDocumentConflict(adapter, id, draft.conflict!, "take-theirs");
+      expect(draft.buffer.materializeFullText()).toBe("recreated");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("preserves a saved buffer while its tab stays open and discards it after closing", async () => {
+    const fixture = createEditorDisk("initial");
+    const { adapter } = fixture;
+    const id = "file.ts";
+    const file = { id, documentId: id, kind: "file", label: id, title: id } as const;
+    const other = { ...file, id: "other.ts", documentId: "other.ts" };
+    const snapshot = (
+      tabs: readonly EditorTabDescriptor[],
+      selectedTabId: string,
+    ): EditorGroupsSnapshot => ({
+      activeGroupId: "main",
+      root: { kind: "group", id: "main", tabs, selectedTabId },
+    });
+    const groups = createSubscribable(snapshot([file, other], id));
+    const groupAdapter: EditorGroupAdapter = {
+      groups,
+      selectTab() {},
+      openDocument() {},
+      closeTabs() {},
+      pinTab() {},
+      placeTab() {},
+    };
+    mount(<EditorWorkbench documents={adapter} groups={groupAdapter} highlighting={false} />);
+    await act(async () => {});
+    const draft = getDocumentDraft(adapter, id)!;
+    await act(async () => {
+      replaceDraft(draft, "saved");
+      await persistDocumentDraft(adapter, id);
+      groups.set(snapshot([file, other], other.id));
+    });
+    await act(async () => groups.set(snapshot([file, other], id)));
+    expect(getDocumentDraft(adapter, id) === draft).toBe(true);
+    act(() => draft.buffer.undo());
+    expect(draft.buffer.materializeFullText()).toBe("initial");
+    act(() => draft.buffer.redo());
+    expect(draft.buffer.materializeFullText()).toBe("saved");
+
+    await act(async () => groups.set(snapshot([file, other], other.id)));
+    await act(async () => groups.set(snapshot([other], other.id)));
+    fixture.put("changed while closed");
+    await act(async () => groups.set(snapshot([file, other], id)));
+    const reopened = getDocumentDraft(adapter, id)!;
+    expect(reopened === draft).toBe(false);
+    expect(reopened.buffer.materializeFullText()).toBe("changed while closed");
   });
 
   it("announces a refused save even if the adapter publishes no conflict event", async () => {

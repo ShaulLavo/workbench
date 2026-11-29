@@ -63,7 +63,7 @@ test("retries a failed save and resolves a silent CAS conflict against disk", as
   expect(errors).toEqual([]);
 });
 
-test("isolates pending workspace switches and reloads a closed clean file", async ({ page }, testInfo) => {
+test("isolates pending workspace switches and revalidates clean files on tab selection", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
   await page.goto("/?editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
@@ -113,6 +113,70 @@ test("shows a conflict published during a workspace load", async ({ page }, test
   await expect(editor.getByTestId("wb-editor-conflict-bar")).toHaveCount(0);
 });
 
+test("keeps a creation announced while an absent disk read is pending", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop workspace controls");
+  await page.goto("/?editor-persistence=missing");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await page.getByTestId("editor-switch-workspace").click();
+  await expect(editor).toHaveAttribute("data-status", "loading");
+  await page.getByTestId("editor-trigger-conflict").click();
+  await page.getByTestId("editor-resume-workspace").click();
+  await expect(editor).toHaveAttribute("data-status", "missing");
+  await editor.getByTestId("wb-editor-conflict-theirs").click({ timeout: 5000 });
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await expect(editor).toContainText("export const fromDisk = true;");
+});
+
+test("only takes the disk version after a deleted file is recreated", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  await page.goto("/?editor-persistence");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await page.getByTestId("editor-delete-disk").click();
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.press("Control+s");
+  await editor.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(editor).toHaveAttribute("data-status", "missing");
+
+  await page.getByTestId("editor-trigger-conflict").click();
+  await expect(editor.getByTestId("wb-editor-conflict-keep")).toBeDisabled({ timeout: 5000 });
+  await editor.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(editor).toContainText("export const fromDisk = true;");
+  await page.getByTestId("editor-read-disk").click();
+  await expect(page.getByTestId("editor-disk")).toContainText("export const fromDisk = true;");
+});
+
+test("undoes a saved edit after returning to a tab that stayed open", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  await page.goto("/?editor-persistence");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.insertText("// SAVED_UNDO\n");
+  await page.keyboard.press("Control+s");
+  const disk = page.getByTestId("editor-disk");
+  await expect(disk).toContainText("SAVED_UNDO");
+  await page.getByTestId("wb-editor-tab-src/styles.css").getByRole("tab").click();
+  await page.getByTestId("wb-editor-tab-src/App.tsx").getByRole("tab").click();
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await expect(editor).toContainText("SAVED_UNDO");
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.press("Control+z");
+  await expect(editor).not.toContainText("SAVED_UNDO", { timeout: 5000 });
+  await expect(disk).toContainText("SAVED_UNDO");
+});
+
+test("resolves an LSP URI override with the adapter document ID", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop editor LSP fixture");
+  await page.goto("/?editor-lsp=custom");
+  const events = page.getByTestId("editor-lsp-events");
+  await expect(events).toContainText(
+    '"method":"textDocument/didOpen","uri":"file:///overrides/App.tsx"',
+    { timeout: 5000 },
+  );
+});
+
 test("keeps the protocol URI and diagnostics attached through a conflict reload", async ({
   page,
 }, testInfo) => {
@@ -120,7 +184,7 @@ test("keeps the protocol URI and diagnostics attached through a conflict reload"
   await page.goto("/?editor-lsp");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   const events = page.getByTestId("editor-lsp-events");
-  const uri = "file:///workspace/src/App.tsx";
+  const uri = "file:///workspace/project/src/App.tsx";
   await expect(events).toContainText(`"method":"textDocument/didOpen","uri":"${uri}","version":0`);
 
   await editor.getByTestId("wb-editor-surface").click();
