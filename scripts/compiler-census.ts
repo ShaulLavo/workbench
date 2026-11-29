@@ -1,92 +1,120 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
+import { readFileSync } from "node:fs";
+import { parseSync, Visitor, type FunctionBody, type Statement } from "oxc-parser";
+import { transformSync } from "oxc-transform-react";
+import { jsx, reactCompiler } from "./react-compiler-config";
 
-/**
- * Verifies every shared package and harness source file compiles cleanly under oxc-transform-react's
- * React Compiler with zero unapproved bailouts or `'use no memo'` directives.
- * Any justified opt-out (e.g. imperative Ghostty WASM canvas host wrapper) must be allowlisted below.
- */
-const ALLOWED_BAILOUTS: ReadonlyMap<string, string> = new Map([
-  [
-    "packages/workbench/src/ui/components/virtual-list.tsx",
-    "TanStack useVirtualizer returns a mutable virtualizer instance read on every render",
-  ],
-  [
-    "packages/workbench/src/tree/react/tree-viewport.tsx",
-    "TanStack useVirtualizer returns a mutable virtualizer instance read on every render",
-  ],
-  [
-    "packages/workbench/src/terminal/terminal-view.tsx",
-    "Imperative Ghostty WASM canvas host wrapper: retains terminal across Fast Refresh and async handovers",
-  ],
-]);
+interface OptOut {
+  readonly symbol: string;
+  readonly directive: string;
+}
 
-const ROOT = process.cwd();
-const SCAN_ROOTS = ["packages", "apps/harness/src"];
-const IGNORED = new Set(["node_modules", "dist", ".turbo", "tests", "e2e", "scripts"]);
-const BAILOUT_RE = /['"]use no memo['"]/;
+interface CompilerException extends OptOut {
+  readonly file: string;
+  readonly reason: string;
+}
 
-const require = createRequire(path.join(ROOT, "package.json"));
-const { transformSync } = require("oxc-transform-react") as {
-  readonly transformSync: (
-    filename: string,
-    sourceText: string,
-    options: {
-      readonly jsx: { readonly runtime: "automatic"; readonly importSource: "react" };
-      readonly reactCompiler: { readonly panicThreshold?: "all_errors" };
-    },
-  ) => { readonly code: string; readonly errors: readonly { readonly message: string }[] };
-};
+const EXCEPTIONS: readonly CompilerException[] = [
+  {
+    file: "packages/workbench/src/ui/components/virtual-list.tsx",
+    symbol: "VirtualList",
+    directive: "use no memo",
+    reason: "TanStack's mutable virtualizer is read on every render.",
+  },
+  {
+    file: "packages/workbench/src/tree/react/tree-viewport.tsx",
+    symbol: "FileTreeViewport",
+    directive: "use no memo",
+    reason: "TanStack's mutable virtualizer is read on every render.",
+  },
+  {
+    file: "packages/workbench/src/terminal/terminal-view.tsx",
+    symbol: "TerminalView",
+    directive: "use no memo",
+    reason: "The Ghostty canvas wrapper retains terminal instances across async handovers.",
+  },
+];
+const OPT_OUT_DIRECTIVES = new Set(["use no memo", "use no forget"]);
+const SCAN_ROOTS = ["packages/workbench/src", "apps/harness/src", "examples/vibe-builder/src"];
+const SOURCE_FILES = new Bun.Glob("**/!(*.test|*.spec).{ts,tsx}");
 
-const violations: string[] = [];
-let scanned = 0;
-
-function walk(dir: string): void {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (IGNORED.has(entry.name)) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      walk(full);
-      continue;
-    }
-    if (
-      !/\.(?:ts|tsx)$/.test(entry.name) ||
-      entry.name.endsWith(".test.ts") ||
-      entry.name.endsWith(".test.tsx")
-    ) {
-      continue;
-    }
-    const rel = path.relative(ROOT, full);
-    const content = readFileSync(full, "utf8");
-    scanned += 1;
-
-    if (BAILOUT_RE.test(content) && !ALLOWED_BAILOUTS.has(rel)) {
-      violations.push(`${rel}: unapproved 'use no memo' directive`);
-      continue;
-    }
-
-    const checked = transformSync(full, content, {
-      jsx: { runtime: "automatic", importSource: "react" },
-      reactCompiler: { panicThreshold: "all_errors" },
-    });
-    if (checked.errors.length > 0 && !ALLOWED_BAILOUTS.has(rel)) {
-      for (const err of checked.errors) {
-        violations.push(`${rel}: React Compiler diagnostic: ${err.message}`);
-      }
+function collectOptOuts(file: string, source: string): readonly OptOut[] {
+  const parsed = parseSync(file, source);
+  const program = parsed.program;
+  const topLevel = new Set(
+    program.body.map((node) => (node.type === "ExportNamedDeclaration" ? node.declaration : node)),
+  );
+  const optOuts: OptOut[] = [];
+  function checkDirectives(symbol: string, statements: FunctionBody["body"] | readonly Statement[]) {
+    for (const node of statements) {
+      if (node.type !== "ExpressionStatement" || !node.directive) break;
+      if (OPT_OUT_DIRECTIVES.has(node.directive)) optOuts.push({ symbol, directive: node.directive });
     }
   }
+
+  checkDirectives("<module>", program.body);
+  new Visitor({
+    FunctionDeclaration(node) {
+      const symbol = topLevel.has(node) ? (node.id?.name ?? "<anonymous>") : "<nested function>";
+      checkDirectives(symbol, node.body?.body ?? []);
+    },
+    FunctionExpression(node) {
+      checkDirectives("<function expression>", node.body?.body ?? []);
+    },
+    ArrowFunctionExpression(node) {
+      if (node.body.type === "BlockStatement") checkDirectives("<arrow function>", node.body.body);
+    },
+  }).visit(program);
+  return optOuts;
 }
 
-for (const root of SCAN_ROOTS) walk(path.join(ROOT, root));
-
-if (violations.length > 0) {
-  console.error("compiler-census failed:");
-  for (const item of violations) console.error(`  - ${item}`);
-  process.exit(1);
+export function compilerViolations(
+  file: string,
+  source: string,
+  exceptions: readonly CompilerException[],
+): string[] {
+  const remaining = exceptions.filter((exception) => exception.file === file);
+  const violations: string[] = [];
+  for (const { symbol, directive } of collectOptOuts(file, source)) {
+    const index = remaining.findIndex(
+      (exception) => exception.symbol === symbol && exception.directive === directive,
+    );
+    if (index < 0) {
+      violations.push(`${file}:${symbol}: unapproved '${directive}' directive`);
+      continue;
+    }
+    remaining.splice(index, 1);
+  }
+  for (const exception of remaining) {
+    violations.push(
+      `${file}:${exception.symbol}: stale '${exception.directive}' exception (${exception.reason})`,
+    );
+  }
+  const compiler = { ...reactCompiler, reportDiagnostics: true };
+  const checked = transformSync(file, source, { jsx, reactCompiler: compiler });
+  return violations.concat(
+    checked.errors.map((error) => `${file}: React Compiler diagnostic: ${error.message}`),
+  );
 }
 
-console.log(
-  `compiler-census: ok (${scanned} files compiled, 0 unapproved diagnostics or bailouts, ${ALLOWED_BAILOUTS.size} allowlisted)`,
-);
+function main(): void {
+  const scanned = new Set<string>();
+  const violations: string[] = [];
+  for (const root of SCAN_ROOTS) {
+    for (const name of SOURCE_FILES.scanSync({ cwd: root })) {
+      if (name.split("/").includes("tests") || name.endsWith(".d.ts")) continue;
+      const file = `${root}/${name}`;
+      scanned.add(file);
+      violations.push(...compilerViolations(file, readFileSync(file, "utf8"), EXCEPTIONS));
+    }
+  }
+  for (const { file, symbol } of EXCEPTIONS) {
+    if (!scanned.has(file)) violations.push(`${file}:${symbol}: exception file is no longer scanned`);
+  }
+
+  if (violations.length) throw new Error(`compiler-census failed:\n${violations.join("\n")}`);
+  console.log(
+    `compiler-census: ok (${scanned.size} source files checked, ${EXCEPTIONS.length} function opt-outs)`,
+  );
+}
+
+if (import.meta.main) main();

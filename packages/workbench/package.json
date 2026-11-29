@@ -163,8 +163,8 @@
     "@singapore-editor/plugin-ui": "0.2.15",
     "@singapore-editor/react": "0.2.15",
     "ghostty-webgpu": "0.3.35",
-    "react": ">=19.2.0",
-    "react-dom": ">=19.2.0"
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   },
   "peerDependenciesMeta": {
     "@base-ui/react": {
