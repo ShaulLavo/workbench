@@ -1,13 +1,20 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { DEFAULT_PANE_GEOMETRY, type GlobalPaneGeometry } from "../../core/index";
+import {
+  createSubscribable,
+  DEFAULT_PANE_GEOMETRY,
+  type GlobalPaneGeometry,
+  type LayoutAdapter,
+  type WorkbenchPaneId,
+} from "../../core/index";
 import { useViewportMode, useWorkbenchTheme } from "../../core/react/index";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CommandPalette,
   ConfirmDialog,
   createToastStore,
+  DesktopSplitGrid,
   FilterField,
   InlineRenameInput,
   MobilePaneShell,
@@ -459,6 +466,86 @@ describe("@shaulavo/workbench-ui", () => {
 
     expect(draggingStates).toEqual([]);
     expect(handle?.getAttribute("data-dragging")).toBeNull();
+  });
+
+  it.each(["pointercancel", "lostpointercapture", "unmount"])(
+    "rolls back a preview without committing on %s",
+    async (end) => {
+      const preview = vi.fn();
+      const commit = vi.fn();
+      const dragging = vi.fn();
+      const host = mount(
+        <Splitter
+          splitter="explorer"
+          label="Resize explorer"
+          controls="explorer-pane"
+          geometry={DEFAULT_PANE_GEOMETRY}
+          valueNow={20}
+          measureSpace={() => ({ width: 1200, height: 800 })}
+          measurePaneSize={() => 240}
+          onPreviewGeometry={preview}
+          onCommitGeometry={commit}
+          onDraggingChange={dragging}
+        />,
+      );
+      const handle = host.querySelector('[role="separator"]');
+      const dispatch = (type: string, clientX: number) =>
+        handle?.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }));
+      await act(async () => {
+        dispatch("pointerdown", 240);
+        dispatch("pointermove", 320);
+        await new Promise(requestAnimationFrame);
+      });
+      expect(preview.mock.lastCall?.[0]).toMatchObject({ explorerWidthPx: 320 });
+
+      act(() => {
+        dispatch("pointermove", 400);
+        if (end === "unmount") activeRoot?.render(null);
+        else dispatch(end, 400);
+      });
+      expect(commit).not.toHaveBeenCalled();
+      expect(preview.mock.lastCall?.[0]).toBe(DEFAULT_PANE_GEOMETRY);
+      expect(dragging.mock.calls).toEqual([[true], [false]]);
+    },
+  );
+
+  it("fits a preview draft without an explorer and commits only the preview fields", async () => {
+    const saved = createSubscribable(DEFAULT_PANE_GEOMETRY);
+    const commitGeometry = vi.fn();
+    const layout: LayoutAdapter = {
+      geometry: saved,
+      setGeometry: saved.set,
+      commitGeometry,
+      mobileActivePane: createSubscribable<WorkbenchPaneId>("editor"),
+      setMobileActivePane: () => {},
+    };
+    const host = mount(<DesktopSplitGrid layout={layout} editor="Editor" preview="Preview" />);
+    const preview = host.querySelector<HTMLElement>('[data-wb-pane="preview"]');
+    const splitter = host.querySelector('[data-wb-splitter="preview"]');
+    const dispatch = (type: string, clientX: number) =>
+      splitter?.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }));
+    expect(preview?.style.width).toBe("504px");
+
+    await act(async () => {
+      dispatch("pointerdown", 700);
+      dispatch("pointermove", 640);
+      await new Promise(requestAnimationFrame);
+    });
+    expect(preview?.style.width).toBe("564px");
+    expect(saved.getSnapshot()).toBe(DEFAULT_PANE_GEOMETRY);
+    expect(commitGeometry).not.toHaveBeenCalled();
+
+    act(() => {
+      saved.set({ ...DEFAULT_PANE_GEOMETRY, explorerWidthPx: 300, terminalOpen: false });
+      dispatch("pointerup", 640);
+    });
+    expect(saved.getSnapshot()).toEqual({
+      ...DEFAULT_PANE_GEOMETRY,
+      explorerWidthPx: 300,
+      terminalOpen: false,
+      previewFraction: 0.47,
+    });
+    expect(commitGeometry).toHaveBeenCalledOnce();
   });
 
   it("hides MobilePaneShell switcher while keyboardOpen is true", () => {
