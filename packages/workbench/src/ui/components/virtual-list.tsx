@@ -1,5 +1,9 @@
 import { defaultRangeExtractor, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
-import { observeWorkbenchTheme } from "../../tokens/index";
+import {
+  DEFAULT_WORKBENCH_ROW_HEIGHT,
+  observeWorkbenchTheme,
+  readWorkbenchRowHeight,
+} from "../../tokens/theme";
 import {
   useCallback,
   useEffect,
@@ -75,21 +79,6 @@ export interface VirtualListProps<T> extends Omit<ComponentPropsWithoutRef<"div"
   readonly onItemsRendered?: (range: { readonly startIndex: number; readonly endIndex: number }) => void;
 }
 
-const DEFAULT_ROW_HEIGHT = 26;
-
-function readRowHeight(node: HTMLElement | null): number {
-  if (!node || typeof window === "undefined") return DEFAULT_ROW_HEIGHT;
-  const raw = getComputedStyle(node).getPropertyValue("--wb-tree-row-height").trim();
-  if (!raw) return DEFAULT_ROW_HEIGHT;
-  if (raw.endsWith("rem")) {
-    const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const value = parseFloat(raw) * rootFont;
-    return Number.isFinite(value) && value > 0 ? Math.round(value) : DEFAULT_ROW_HEIGHT;
-  }
-  const px = parseFloat(raw);
-  return Number.isFinite(px) && px > 0 ? Math.round(px) : DEFAULT_ROW_HEIGHT;
-}
-
 function makeKeyReader<T>(items: readonly T[], getKey: (item: T, index: number) => Key) {
   return (index: number): Key => {
     const item = items[index];
@@ -148,7 +137,7 @@ export function VirtualList<T>({
   const internalRef = useRef<HTMLDivElement | null>(null);
   const scrollerRef = scrollRef ?? internalRef;
   const innerRef = useRef<HTMLDivElement | null>(null);
-  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+  const [rowHeight, setRowHeight] = useState(DEFAULT_WORKBENCH_ROW_HEIGHT);
 
   // Plan 181 hard constraint: directDomUpdates is strictly disabled for flow layout.
   // A/B measurements (benchmarks/virtual-direct-dom-ab.json) showed commit/render wins on measured absolute lists.
@@ -230,14 +219,10 @@ export function VirtualList<T>({
 
   useEffect(() => {
     const node = scrollerRef.current;
-    const sync = (): void => setRowHeight(readRowHeight(scrollerRef.current));
+    if (!node) return;
+    const sync = (): void => setRowHeight(readWorkbenchRowHeight(node));
     sync();
-    window.addEventListener("resize", sync);
-    const stopTheme = node ? observeWorkbenchTheme(node, sync) : undefined;
-    return () => {
-      window.removeEventListener("resize", sync);
-      stopTheme?.();
-    };
+    return observeWorkbenchTheme(node, sync);
   }, [scrollerRef]);
 
   useLayoutEffect(() => {

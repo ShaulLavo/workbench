@@ -52,15 +52,18 @@ function toTerminalColor(color: RgbColor): TerminalColor {
   return { r: color.r, g: color.g, b: color.b };
 }
 
-function resolveViewportFontSize(options?: {
-  readonly fontSize?: number;
-  readonly mobileFontSize?: number;
-}): number {
-  const isPhone = typeof matchMedia === "function" && matchMedia("(max-width: 768px)").matches;
-  if (isPhone) {
-    return options?.mobileFontSize ?? options?.fontSize ?? DEFAULT_MOBILE_FONT_SIZE;
-  }
+function resolveViewportFontSize(
+  host: Element,
+  options?: { readonly fontSize?: number; readonly mobileFontSize?: number },
+): number {
+  const isPhone = host.ownerDocument.defaultView?.matchMedia("(max-width: 768px)").matches;
+  if (isPhone) return options?.mobileFontSize ?? options?.fontSize ?? DEFAULT_MOBILE_FONT_SIZE;
   return options?.fontSize ?? DEFAULT_DESKTOP_FONT_SIZE;
+}
+
+function readFontFamily(host: Element): string {
+  const style = host.ownerDocument.defaultView?.getComputedStyle(host);
+  return style?.getPropertyValue("--wb-font-mono").trim() || DEFAULT_MONO_FONT;
 }
 
 /** Focused terminals show a solid block cursor; unfocused terminals always show a static outline. */
@@ -111,19 +114,12 @@ export function readCssTerminalAppearance(
 ): ResolvedTerminalAppearance {
   const colorScheme = resolveColorScheme(host);
   const colors = readTerminalTokenColors(host);
-  const style = getComputedStyle(host);
-  const rawMono = style.getPropertyValue("--wb-font-mono").trim();
-  const fontSize = resolveViewportFontSize({
-    fontSize: options?.fontSize,
-    mobileFontSize: options?.mobileFontSize,
-  });
-
   return {
     colorScheme,
     colors,
     backgroundOpacity: options?.backgroundOpacity ?? 1,
-    fontFamily: rawMono || DEFAULT_MONO_FONT,
-    fontSize,
+    fontFamily: readFontFamily(host),
+    fontSize: resolveViewportFontSize(host, options),
     lineHeight: 1.2,
     cursorBlink: options?.cursorBlink ?? false,
   };
@@ -149,15 +145,10 @@ export function resolveTerminalAppearance(
     readonly cursorBlink?: boolean;
   },
 ): ResolvedTerminalAppearance {
-  const css = readCssTerminalAppearance(host, {
-    fontSize: options?.fontSize,
-    mobileFontSize: options?.mobileFontSize,
-    backgroundOpacity: options?.backgroundOpacity,
-    cursorBlink: options?.cursorBlink,
-  });
   const theme = options?.theme;
   if (!theme) {
-    return options?.fontSizeOverride !== undefined ? { ...css, fontSize: options.fontSizeOverride } : css;
+    const css = readCssTerminalAppearance(host, options);
+    return { ...css, fontSize: options?.fontSizeOverride ?? css.fontSize };
   }
   return {
     colorScheme: theme.colorScheme,
@@ -171,9 +162,9 @@ export function resolveTerminalAppearance(
       ansi: theme.ansi,
     },
     backgroundOpacity: theme.backgroundOpacity ?? options?.backgroundOpacity ?? 0,
-    fontFamily: theme.fontFamily ?? css.fontFamily,
-    fontSize: options?.fontSizeOverride ?? theme.fontSize ?? css.fontSize,
-    lineHeight: theme.lineHeight ?? css.lineHeight,
+    fontFamily: theme.fontFamily ?? readFontFamily(host),
+    fontSize: options?.fontSizeOverride ?? theme.fontSize ?? resolveViewportFontSize(host, options),
+    lineHeight: theme.lineHeight ?? 1.2,
     cursorBlink: theme.cursorBlink ?? options?.cursorBlink ?? false,
   };
 }

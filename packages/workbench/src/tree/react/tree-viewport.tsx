@@ -13,27 +13,17 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { observeWorkbenchTheme } from "../../tokens/index";
+import {
+  DEFAULT_WORKBENCH_ROW_HEIGHT,
+  observeWorkbenchTheme,
+  readWorkbenchRowHeight,
+} from "../../tokens/theme";
 import { computeStickyAncestors, type StickyAncestorsState, type TreeRow } from "../tree-model";
 import { StickyAncestorsOverlay } from "./sticky-ancestors";
 
-const DEFAULT_ROW_HEIGHT = 26;
 const SCROLL_IDLE_MS = 60;
 const DRAG_EDGE_PX = 40;
 const DRAG_MAX_SPEED_PX = 16;
-
-function readTreeRowHeight(node: HTMLElement | null): number {
-  if (!node || typeof window === "undefined") return DEFAULT_ROW_HEIGHT;
-  const raw = getComputedStyle(node).getPropertyValue("--wb-tree-row-height").trim();
-  if (!raw) return DEFAULT_ROW_HEIGHT;
-  if (raw.endsWith("rem")) {
-    const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const px = parseFloat(raw) * rootFont;
-    return Number.isFinite(px) && px > 0 ? Math.round(px) : DEFAULT_ROW_HEIGHT;
-  }
-  const px = parseFloat(raw);
-  return Number.isFinite(px) && px > 0 ? Math.round(px) : DEFAULT_ROW_HEIGHT;
-}
 
 function makeKeyReader(rows: readonly TreeRow[]) {
   return (index: number): string => rows[index]?.key ?? String(index);
@@ -124,7 +114,7 @@ export function FileTreeViewport({
   const lastRestoredScrollTopRef = useRef<number | null>(null);
   const scrollTimerRef = useRef<number | undefined>(undefined);
   const dragPointerYRef = useRef<number | null>(null);
-  const [measuredRowHeight, setMeasuredRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+  const [measuredRowHeight, setMeasuredRowHeight] = useState(DEFAULT_WORKBENCH_ROW_HEIGHT);
   const rowHeight =
     explicitRowHeight !== undefined && explicitRowHeight > 0 ? explicitRowHeight : measuredRowHeight;
   const [stickyRows, setStickyRows] = useState<StickyAncestorsState["rows"]>([]);
@@ -172,13 +162,12 @@ export function FileTreeViewport({
 
   useEffect(() => {
     const node = internalScrollerRef.current;
-    const sync = (): void => setMeasuredRowHeight(readTreeRowHeight(internalScrollerRef.current));
+    if (!node) return;
+    const sync = (): void => setMeasuredRowHeight(readWorkbenchRowHeight(node));
     sync();
-    window.addEventListener("resize", sync);
-    const stopTheme = node ? observeWorkbenchTheme(node, sync) : undefined;
+    const stopTheme = observeWorkbenchTheme(node, sync);
     return () => {
-      window.removeEventListener("resize", sync);
-      stopTheme?.();
+      stopTheme();
       if (scrollTimerRef.current !== undefined) window.clearTimeout(scrollTimerRef.current);
     };
   }, []);

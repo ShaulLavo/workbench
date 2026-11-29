@@ -1,7 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page }, testInfo) => {
-  const errors: string[] = [];
+function collectPageErrors(page: Page, errors: string[]): void {
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
@@ -9,6 +8,11 @@ test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page }, testI
   page.on("requestfailed", (req) => {
     errors.push(`requestfailed: ${req.url()} (${req.failure()?.errorText ?? "unknown"})`);
   });
+}
+
+test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page, context }, testInfo) => {
+  const errors: string[] = [];
+  collectPageErrors(page, errors);
 
   await page.goto("/");
   await expect(page.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "plain");
@@ -42,12 +46,14 @@ test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page }, testI
   await expect(page.locator("html")).toHaveCSS("--wb-tree-row-height", expectedCompactRow);
   await expect(page.getByTestId("harness-ready")).toHaveCSS("--wb-tree-row-height", expectedCompactRow);
 
-  await page.goto("/tailwind.html");
-  await expect(page.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "tailwind");
-  await expect(page.getByTestId("root-theme-probe")).toContainText("observedScheme: dark");
-  await expect(page.getByTestId("root-theme-probe")).toContainText("terminalBg: rgb(15, 17, 23)");
+  const tailwind = await context.newPage();
+  collectPageErrors(tailwind, errors);
+  await tailwind.goto("/tailwind.html");
+  await expect(tailwind.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "tailwind");
+  await expect(tailwind.getByTestId("root-theme-probe")).toContainText("observedScheme: dark");
+  await expect(tailwind.getByTestId("root-theme-probe")).toContainText("terminalBg: rgb(15, 17, 23)");
 
-  const bridgeProbe = page.getByTestId("tailwind-bridge-probe");
+  const bridgeProbe = tailwind.getByTestId("tailwind-bridge-probe");
   await expect(bridgeProbe).toBeVisible();
   const bridgeCheck = await bridgeProbe.evaluate((el) => {
     const style = getComputedStyle(el);

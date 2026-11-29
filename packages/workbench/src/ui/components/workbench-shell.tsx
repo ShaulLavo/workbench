@@ -9,6 +9,8 @@ import {
 import { attachKeyboardInset, ensurePointerModalityTracking } from "../../core/index";
 import { useLongPressContextMenu, useViewportMode } from "../../core/react/index";
 import { useEnsureFileIconSprite } from "../../icons/sprite-manager";
+import { bindWorkbenchThemeVersion } from "../../tokens/theme";
+import type { ThemeVersionSource } from "../../tokens/index";
 import { cx } from "../utils/cx";
 import { WorkbenchPortalProvider } from "./portal";
 import { ToastHost, type ToastStore } from "./toast-host";
@@ -21,8 +23,7 @@ interface DocumentAttrOwnerRecord {
   readonly owner: symbol;
   readonly prior: {
     readonly wbTheme: string | null;
-    readonly theme: string | null;
-    readonly hadDark: boolean;
+    readonly colorScheme: string | null;
   };
 }
 
@@ -31,8 +32,7 @@ const documentAttrOwners = new WeakMap<Document, DocumentAttrOwnerRecord>();
 function captureDocumentAttributes(root: HTMLElement): DocumentAttrOwnerRecord["prior"] {
   return {
     wbTheme: root.getAttribute("data-wb-theme"),
-    theme: root.getAttribute("data-theme"),
-    hadDark: root.classList.contains("dark"),
+    colorScheme: root.getAttribute("data-wb-color-scheme"),
   };
 }
 
@@ -40,10 +40,8 @@ function restoreDocumentAttributes(root: HTMLElement, prior: DocumentAttrOwnerRe
   if (prior.wbTheme === null) root.removeAttribute("data-wb-theme");
   else root.setAttribute("data-wb-theme", prior.wbTheme);
 
-  if (prior.theme === null) root.removeAttribute("data-theme");
-  else root.setAttribute("data-theme", prior.theme);
-
-  root.classList.toggle("dark", prior.hadDark);
+  if (prior.colorScheme === null) root.removeAttribute("data-wb-color-scheme");
+  else root.setAttribute("data-wb-color-scheme", prior.colorScheme);
 }
 
 function applyDocumentAttributes(
@@ -54,13 +52,8 @@ function applyDocumentAttributes(
   if (theme === undefined) root.removeAttribute("data-wb-theme");
   else root.setAttribute("data-wb-theme", theme);
 
-  if (colorScheme === undefined) {
-    root.removeAttribute("data-theme");
-    root.classList.remove("dark");
-    return;
-  }
-  root.setAttribute("data-theme", colorScheme);
-  root.classList.toggle("dark", colorScheme === "dark");
+  if (colorScheme === undefined) root.removeAttribute("data-wb-color-scheme");
+  else root.setAttribute("data-wb-color-scheme", colorScheme);
 }
 
 function claimDocumentAttrOwner(doc: Document, owner: symbol): boolean {
@@ -94,15 +87,18 @@ function releaseDocumentAttrOwner(doc: Document, owner: symbol): void {
 export interface WorkbenchShellProps extends ComponentPropsWithoutRef<"div"> {
   /** Sets `data-wb-theme` for host styles that override `--wb-*` tokens. */
   readonly theme?: string;
+  /** Sets `data-wb-color-scheme` on the shell. Omit to inherit the host's CSS color scheme. */
   readonly colorScheme?: "light" | "dark";
+  /** Publishes CSSOM changes to theme consumers in this shell. */
+  readonly themeVersion?: ThemeVersionSource;
   readonly density?: WorkbenchDensity;
   /** Layout shell mode. Defaults to `"auto"` via `useViewportMode()`. */
   readonly shell?: "auto" | WorkbenchShellMode;
   /** Mounts the shared ref-counted per-`Document` file icon sprite. Defaults to `true`. */
   readonly enableIconSprite?: boolean;
   /**
-   * Mirrors `theme` and `colorScheme` onto `document.documentElement` (`data-wb-theme`, `data-theme`,
-   * `.dark`) with single-owner enforcement per `Document` and automatic restoration on unmount.
+   * Mirrors `data-wb-theme` and `data-wb-color-scheme` onto the owner document's root.
+   * One shell owns these attributes per document and restores them on unmount.
    * Defaults to `false`.
    */
   readonly syncDocumentAttributes?: boolean;
@@ -126,6 +122,7 @@ export interface WorkbenchShellProps extends ComponentPropsWithoutRef<"div"> {
 export function WorkbenchShell({
   theme,
   colorScheme,
+  themeVersion,
   density = "default",
   shell = "auto",
   enableIconSprite = true,
@@ -159,6 +156,11 @@ export function WorkbenchShell({
   }, []);
 
   useEnsureFileIconSprite(scopeNode?.ownerDocument ?? null, enableIconSprite);
+
+  useEffect(() => {
+    if (!scopeNode || !themeVersion) return;
+    return bindWorkbenchThemeVersion(scopeNode, themeVersion);
+  }, [scopeNode, themeVersion]);
 
   useEffect(() => {
     if (!syncDocumentAttributes || !scopeNode) return;
@@ -195,10 +197,10 @@ export function WorkbenchShell({
       ref={setScopeNode}
       data-wb-theme-scope=""
       data-wb-theme={theme}
-      data-theme={colorScheme}
+      data-wb-color-scheme={colorScheme}
       data-wb-density={density === "compact" ? "compact" : undefined}
       data-wb-shell={effectiveShell}
-      className={cx("wb-shell", colorScheme === "dark" && "dark", className)}
+      className={cx("wb-shell", className)}
       {...props}
     >
       <WorkbenchPortalProvider>

@@ -31,11 +31,11 @@ async function sampleHtmlCutoutInPage(args: {
   probe.setAttribute("data-wb-icon-hue", "orange");
   document.body.appendChild(probe);
 
-  const prevTheme = document.documentElement.getAttribute("data-theme");
+  const prevTheme = document.documentElement.getAttribute("data-wb-color-scheme");
   const prevDark = document.documentElement.classList.contains("dark");
 
   async function sampleMode(mode: "light" | "dark"): Promise<HtmlCutoutSample> {
-    document.documentElement.setAttribute("data-theme", mode);
+    document.documentElement.setAttribute("data-wb-color-scheme", mode);
     document.documentElement.classList.toggle("dark", mode === "dark");
     const color = getComputedStyle(probe).color;
 
@@ -79,8 +79,8 @@ async function sampleHtmlCutoutInPage(args: {
     return [await sampleMode("light"), await sampleMode("dark")];
   } finally {
     probe.remove();
-    if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
-    else document.documentElement.setAttribute("data-theme", prevTheme);
+    if (prevTheme === null) document.documentElement.removeAttribute("data-wb-color-scheme");
+    else document.documentElement.setAttribute("data-wb-color-scheme", prevTheme);
     document.documentElement.classList.toggle("dark", prevDark);
   }
 }
