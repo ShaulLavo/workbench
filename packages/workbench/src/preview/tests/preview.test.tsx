@@ -1,6 +1,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { PreviewAdapter, PreviewFrameEvent, PreviewServerInfo, Subscribable } from "../../core/index";
+import type {
+  PreviewAdapter,
+  PreviewFrameEvent,
+  PreviewFrameSnapshot,
+  PreviewServerInfo,
+  Subscribable,
+} from "../../core/index";
 import { WorkbenchPortalProvider } from "../../ui/index";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -35,6 +41,24 @@ function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): vo
   };
 }
 
+function frameSnapshot(
+  port: number,
+  path: string,
+  changes: Partial<Omit<PreviewFrameSnapshot, "location">> = {},
+): PreviewFrameEvent {
+  return {
+    type: "snapshot",
+    snapshot: {
+      location: { port, path },
+      documentGeneration: 1,
+      status: "bridged",
+      canGoBack: false,
+      canGoForward: false,
+      ...changes,
+    },
+  };
+}
+
 function mount(element: React.ReactElement): HTMLDivElement {
   activeHost = document.createElement("div");
   document.body.appendChild(activeHost);
@@ -64,7 +88,7 @@ describe("@shaulavo/workbench-preview", () => {
     );
   });
 
-  it("tracks history and emits bridge-ready:false in bridge-less controller", () => {
+  it("tracks toolbar history and reports bridgeless capabilities", () => {
     const frame = document.createElement("iframe");
     const events: PreviewFrameEvent[] = [];
     const controller = createBridgelessPreviewController({
@@ -75,7 +99,7 @@ describe("@shaulavo/workbench-preview", () => {
     });
 
     controller.onFrameLoad();
-    expect(events).toContainEqual({ type: "bridge-ready", supported: false });
+    expect(events).toContainEqual(frameSnapshot(3000, "/", { status: "bridgeless" }));
 
     controller.navigate("/page-1");
     controller.navigate("/page-2");
@@ -83,6 +107,9 @@ describe("@shaulavo/workbench-preview", () => {
 
     controller.back();
     expect(frame.getAttribute("src")).toBe("http://127.0.0.1:3000/page-1");
+    expect(events.at(-1)).toEqual(
+      frameSnapshot(3000, "/page-1", { status: "pending", canGoBack: true, canGoForward: true }),
+    );
     controller.forward();
     expect(frame.getAttribute("src")).toBe("http://127.0.0.1:3000/page-2");
     controller.dispose();
@@ -131,7 +158,7 @@ describe("@shaulavo/workbench-preview", () => {
         data: { channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL, type: "hello-ack", token },
       }),
     );
-    expect(events).toHaveLength(0);
+    expect(events).toEqual([frameSnapshot(5173, "/", { status: "pending" })]);
 
     // Wrong source must be rejected.
     window.dispatchEvent(
@@ -141,7 +168,7 @@ describe("@shaulavo/workbench-preview", () => {
         data: { channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL, type: "hello-ack", token },
       }),
     );
-    expect(events).toHaveLength(0);
+    expect(events).toEqual([frameSnapshot(5173, "/", { status: "pending" })]);
 
     // Valid hello-ack completes handshake.
     window.dispatchEvent(
@@ -157,11 +184,7 @@ describe("@shaulavo/workbench-preview", () => {
         },
       }),
     );
-    expect(events).toContainEqual({ type: "bridge-ready", supported: true });
-    expect(events).toContainEqual({
-      type: "started",
-      location: { port: 5173, path: "/dashboard" },
-    });
+    expect(events).toContainEqual(frameSnapshot(5173, "/dashboard"));
     expect(events).toContainEqual({ type: "title", title: "Dashboard" });
 
     // Message missing token must be rejected even after bridge is ready.
@@ -172,7 +195,7 @@ describe("@shaulavo/workbench-preview", () => {
         data: { channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL, type: "navigate", path: "/spoofed" },
       }),
     );
-    expect(events.some((e) => e.type === "navigate" && e.location.path === "/spoofed")).toBe(false);
+    expect(events.some((e) => e.type === "snapshot" && e.snapshot.location.path === "/spoofed")).toBe(false);
 
     // Bridged navigate sends postMessage with token instead of resetting frame.src.
     controller.navigate("/settings");
@@ -203,7 +226,7 @@ describe("@shaulavo/workbench-preview", () => {
         data: { channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL, type: "hello-ack", token },
       }),
     );
-    expect(events2).toHaveLength(0);
+    expect(events2).toEqual([frameSnapshot(5173, "/", { status: "pending" })]);
     controller2.dispose();
   });
 
@@ -395,7 +418,6 @@ describe("@shaulavo/workbench-preview", () => {
   it("supports sandbox={null}, accurate Back/Forward disabled states, toggleable error lists, and custom slots", async () => {
     const servers = createSubscribable<readonly PreviewServerInfo[]>([{ port: 3000 }]);
     let emitFrameEvent: ((event: PreviewFrameEvent) => void) | undefined;
-    const navigated: string[] = [];
     const openedUrls: string[] = [];
     const reportedPorts: (number | undefined)[] = [];
 
@@ -410,7 +432,7 @@ describe("@shaulavo/workbench-preview", () => {
         emitFrameEvent = onEvent;
         return {
           onFrameLoad: () => {},
-          navigate: (path) => navigated.push(path),
+          navigate: () => {},
           reload: () => {},
           back: () => {},
           forward: () => {},
@@ -425,7 +447,6 @@ describe("@shaulavo/workbench-preview", () => {
         sandbox={null}
         allow="cross-origin-isolated"
         errorDisplay="toggle"
-        historyMode="pane"
         alwaysShowPortSelect
         banner={<div data-testid="custom-banner">Restart held</div>}
         toolbarActions={
@@ -455,20 +476,11 @@ describe("@shaulavo/workbench-preview", () => {
     expect(backBtn.disabled).toBe(true);
     expect(forwardBtn.disabled).toBe(true);
 
-    // Frame reports navigation to /about -> Back enables, Forward stays disabled.
     act(() => {
-      emitFrameEvent?.({ type: "navigate", location: { port: 3000, path: "/about" } });
+      emitFrameEvent?.(frameSnapshot(3000, "/about", { canGoBack: true }));
     });
     expect(backBtn.disabled).toBe(false);
     expect(forwardBtn.disabled).toBe(true);
-
-    // Back navigates to "/" in pane history mode and enables Forward.
-    act(() => {
-      backBtn.click();
-    });
-    expect(navigated.at(-1)).toBe("/");
-    expect(backBtn.disabled).toBe(true);
-    expect(forwardBtn.disabled).toBe(false);
 
     // Frame errors accumulate in toggleable list and clear on started.
     act(() => {
@@ -482,7 +494,7 @@ describe("@shaulavo/workbench-preview", () => {
     expect(host.querySelector('[data-testid="wb-preview-error-list"]')?.textContent).toContain("kaboom");
 
     act(() => {
-      emitFrameEvent?.({ type: "started", location: { port: 3000, path: "/" } });
+      emitFrameEvent?.(frameSnapshot(3000, "/", { documentGeneration: 2 }));
     });
     expect(host.querySelector('[data-testid="wb-preview-errors"]')).toBeNull();
 
@@ -499,7 +511,7 @@ describe("@shaulavo/workbench-preview", () => {
     expect(host.querySelector('[data-testid="custom-empty"]')).not.toBeNull();
   });
 
-  it("keeps Back and Forward delegated to controller history in controller mode even after internal frame back navigation", async () => {
+  it("delegates Back and Forward using capabilities from the frame's history", async () => {
     const servers = createSubscribable<readonly PreviewServerInfo[]>([{ port: 3000 }]);
     let emitFrameEvent: ((event: PreviewFrameEvent) => void) | undefined;
     const backSpy = vi.fn();
@@ -531,12 +543,11 @@ describe("@shaulavo/workbench-preview", () => {
       await Promise.resolve();
     });
 
-    // Frame navigates A -> B -> C then goes back internally to B: Forward must remain enabled.
     act(() => {
-      emitFrameEvent?.({ type: "navigate", location: { port: 3000, path: "/a" } });
-      emitFrameEvent?.({ type: "navigate", location: { port: 3000, path: "/b" } });
-      emitFrameEvent?.({ type: "navigate", location: { port: 3000, path: "/c" } });
-      emitFrameEvent?.({ type: "navigate", location: { port: 3000, path: "/b" } });
+      emitFrameEvent?.(frameSnapshot(3000, "/a", { canGoBack: true }));
+      emitFrameEvent?.(frameSnapshot(3000, "/b", { canGoBack: true }));
+      emitFrameEvent?.(frameSnapshot(3000, "/c", { canGoBack: true }));
+      emitFrameEvent?.(frameSnapshot(3000, "/b", { canGoBack: true, canGoForward: true }));
     });
 
     const backBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-preview-back"]')!;
@@ -553,12 +564,11 @@ describe("@shaulavo/workbench-preview", () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
-  it("replaces current pane history entry when navigate has replace:true and resets path to / on automatic port fallback", async () => {
+  it("rejects wrong-port and retired callbacks when the selected server disappears", async () => {
     const servers = createSubscribable<readonly PreviewServerInfo[]>([{ port: 3000 }, { port: 3001 }]);
-    const attachCalls: { readonly port: number; readonly initialPath: string | undefined }[] = [];
-    const navigated: string[] = [];
-    let emitFrameEvent: ((event: PreviewFrameEvent) => void) | undefined;
-
+    const handlers = new Map<number, (event: PreviewFrameEvent) => void>();
+    const onFrameError = vi.fn();
+    const onConsole = vi.fn();
     const adapter: PreviewAdapter = {
       kind: "isolated",
       servers,
@@ -566,67 +576,54 @@ describe("@shaulavo/workbench-preview", () => {
       frameUrl: (port, path) => `http://127.0.0.1:${port}${path}`,
       tabUrl: (port, path) => `http://127.0.0.1:${port}${path}`,
       locate: () => undefined,
-      attachFrame(_frame, port, onEvent, options) {
-        attachCalls.push({ port, initialPath: options?.initialPath });
-        emitFrameEvent = onEvent;
+      attachFrame(_frame, port, onEvent) {
+        handlers.set(port, onEvent);
         return {
           onFrameLoad: () => {},
-          navigate: (path) => navigated.push(path),
-          reload: () => {
-            onEvent({ type: "navigate", location: { port, path: "/about" }, replace: true });
-          },
+          navigate: () => {},
+          reload: () => {},
           back: () => {},
           forward: () => {},
-          dispose: () => {},
+          dispose: () => onEvent({ type: "title", title: "Retired title" }),
         };
       },
     };
 
-    const host = mount(<PreviewPane adapter={adapter} historyMode="pane" alwaysShowPortSelect />);
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const host = mount(
+      <PreviewPane
+        adapter={adapter}
+        alwaysShowPortSelect
+        onFrameError={onFrameError}
+        onConsole={onConsole}
+      />,
+    );
+    await act(async () => Promise.resolve());
 
-    // Switch to port 3001 and navigate to /about#team.
     const portSelect = host.querySelector<HTMLSelectElement>('[data-testid="wb-preview-port-select"]')!;
     act(() => {
       portSelect.value = "3001";
       portSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(attachCalls.at(-1)).toEqual({ port: 3001, initialPath: "/" });
-
-    act(() => {
-      emitFrameEvent?.({ type: "navigate", location: { port: 3001, path: "/about#team" } });
-    });
+    const retired = handlers.get(3001);
     const urlInput = host.querySelector<HTMLInputElement>('[data-testid="wb-preview-url-input"]')!;
-    expect(urlInput.value).toBe("/about#team");
-
-    // Reload strips fragment with replace:true -> URL becomes /about and one Back returns directly to /.
     act(() => {
-      host.querySelector<HTMLButtonElement>('[data-testid="wb-preview-reload"]')?.click();
+      retired?.(frameSnapshot(3001, "/about"));
+      retired?.(frameSnapshot(3000, "/wrong-port"));
     });
     expect(urlInput.value).toBe("/about");
 
-    const backBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-preview-back"]')!;
+    act(() => servers.set([{ port: 3000 }]));
     act(() => {
-      backBtn.click();
+      retired?.(frameSnapshot(3001, "/late"));
+      retired?.({ type: "error", message: "Late error" });
+      retired?.({ type: "console", level: "warn", text: "Late warning" });
     });
-    expect(navigated.at(-1)).toBe("/");
-    expect(backBtn.disabled).toBe(true);
-
-    // Navigate back to /about on 3001, then stop port 3001 -> automatic fallback to 3000 resets path to /.
-    act(() => {
-      emitFrameEvent?.({ type: "navigate", location: { port: 3001, path: "/about" } });
-    });
-    expect(urlInput.value).toBe("/about");
-
-    act(() => {
-      servers.set([{ port: 3000 }]);
-    });
-    expect(attachCalls.at(-1)).toEqual({ port: 3000, initialPath: "/" });
+    expect(onFrameError).not.toHaveBeenCalled();
+    expect(onConsole).not.toHaveBeenCalled();
     expect(urlInput.value).toBe("/");
     const iframe = host.querySelector<HTMLIFrameElement>('[data-testid="wb-preview-iframe"]');
     expect(iframe?.getAttribute("src")).toBe("http://127.0.0.1:3000/");
+    expect(iframe?.title).toBe("Preview :3000");
   });
 
   it("preserves initialPath on first attach under StrictMode but resets to / after all servers stop and restart", async () => {
@@ -655,7 +652,7 @@ describe("@shaulavo/workbench-preview", () => {
 
     const host = mount(
       <StrictMode>
-        <PreviewPane adapter={adapter} initialPath="/welcome" historyMode="pane" />
+        <PreviewPane adapter={adapter} initialPath="/welcome" />
       </StrictMode>,
     );
     await act(async () => {

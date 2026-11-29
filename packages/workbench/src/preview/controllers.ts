@@ -2,6 +2,9 @@ import type { PreviewFrameController, PreviewFrameEvent, PreviewLocation } from 
 
 export const DEFAULT_PREVIEW_BRIDGE_CHANNEL = "wb:preview:v1";
 
+const BRIDGE_HANDSHAKE_TIMEOUT_MS = 1500;
+const NO_HISTORY = { canGoBack: false, canGoForward: false };
+
 /** Normalizes a user-entered preview path so it always starts with `/` and preserves query/hash. */
 export function normalizePreviewPath(
   raw: string,
@@ -30,103 +33,10 @@ export interface BridgelessPreviewControllerOptions {
   readonly onEvent: (event: PreviewFrameEvent) => void;
 }
 
-function isOpaqueSandboxedFrame(frame: HTMLIFrameElement): boolean {
-  const sandboxAttr = frame.getAttribute("sandbox");
-  if (sandboxAttr === null) return false;
-  return !sandboxAttr.split(/\s+/).includes("allow-same-origin");
-}
-
-/**
- * Bridge-less `PreviewFrameController` for remote sandboxes, localhost URLs, or cross-origin
- * dev servers where no script is injected into the preview document.
- */
-export function createBridgelessPreviewController({
-  frame,
-  port,
-  frameUrl,
-  initialPath = "/",
-  onEvent,
-}: BridgelessPreviewControllerOptions): PreviewFrameController {
-  let disposed = false;
-  const history: string[] = [normalizePreviewPath(initialPath)];
-  let cursor = 0;
-
-  function loadUrl(path: string): void {
-    if (disposed) return;
-    frame.src = frameUrl(port, path);
-    onEvent({ type: "navigate", location: { port, path } });
-  }
-
-  return {
-    onFrameLoad() {
-      if (disposed) return;
-      onEvent({ type: "bridge-ready", supported: false });
-      if (isOpaqueSandboxedFrame(frame)) return;
-      try {
-        const title = frame.contentDocument?.title;
-        if (title) onEvent({ type: "title", title });
-      } catch {
-        // Cross-origin frames disallow contentDocument access; title remains optional.
-      }
-    },
-    navigate(rawPath) {
-      if (disposed) return;
-      const next = normalizePreviewPath(rawPath);
-      if (history[cursor] !== next) {
-        history.splice(cursor + 1);
-        history.push(next);
-        cursor = history.length - 1;
-      }
-      loadUrl(next);
-    },
-    reload() {
-      if (disposed) return;
-      const current = history[cursor] ?? "/";
-      if (!isOpaqueSandboxedFrame(frame)) {
-        try {
-          if (frame.contentWindow && frame.contentDocument) {
-            frame.contentWindow.location.reload();
-            return;
-          }
-        } catch {
-          // Cross-origin frame: fall back to reassigning frame.src below.
-        }
-      }
-      frame.src = frameUrl(port, current);
-    },
-    back() {
-      if (disposed || cursor <= 0) return;
-      cursor -= 1;
-      const target = history[cursor] ?? "/";
-      loadUrl(target);
-    },
-    forward() {
-      if (disposed || cursor >= history.length - 1) return;
-      cursor += 1;
-      const target = history[cursor] ?? "/";
-      loadUrl(target);
-    },
-    canGoBack() {
-      return !disposed && cursor > 0;
-    },
-    canGoForward() {
-      return !disposed && cursor < history.length - 1;
-    },
-    dispose() {
-      disposed = true;
-    },
-  };
-}
-
-export interface PreviewBridgeControllerOptions {
-  readonly frame: HTMLIFrameElement;
-  readonly port: number;
-  readonly frameUrl: (port: number, path: string) => string;
-  /** Exact expected origin for incoming postMessages (`"*"` is rejected unless `"null"` for opaque srcdoc). */
+export interface PreviewBridgeControllerOptions extends BridgelessPreviewControllerOptions {
+  /** Exact expected origin for incoming postMessages. Use `"null"` for opaque documents. */
   readonly expectedOrigin: string;
   readonly channel?: string;
-  readonly initialPath?: string;
-  readonly onEvent: (event: PreviewFrameEvent) => void;
 }
 
 interface BridgeIncomingMessage {
@@ -135,81 +45,118 @@ interface BridgeIncomingMessage {
   readonly token?: unknown;
   readonly path?: unknown;
   readonly title?: unknown;
+  readonly canGoBack?: unknown;
+  readonly canGoForward?: unknown;
   readonly level?: unknown;
   readonly text?: unknown;
   readonly message?: unknown;
 }
 
-let globalHandshakeSeq = 0;
+type BridgeState =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "waiting"; readonly token: string; readonly timeout: number }
+  | { readonly kind: "connected"; readonly token: string };
+
+let handshakeSequence = 0;
 
 function createHandshakeToken(port: number): string {
-  globalHandshakeSeq += 1;
+  handshakeSequence += 1;
   const nonce =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : Math.random().toString(36).slice(2);
-  return `wb-hello-${port}-${globalHandshakeSeq}-${nonce}`;
+  return `wb-hello-${port}-${handshakeSequence}-${nonce}`;
 }
 
 function isConsoleLevel(value: unknown): value is "log" | "warn" | "error" {
   return value === "log" || value === "warn" || value === "error";
 }
 
-/**
- * Bridged `PreviewFrameController` implementing a per-document `hello` handshake, strict
- * `event.source === frame.contentWindow` and `event.origin === expectedOrigin` validation, and
- * automatic `frame.src` fallback before a document completes the handshake.
- */
-export function createPreviewBridgeController({
-  frame,
-  port,
-  frameUrl,
-  expectedOrigin,
-  channel = DEFAULT_PREVIEW_BRIDGE_CHANNEL,
-  initialPath = "/",
-  onEvent,
-}: PreviewBridgeControllerOptions): PreviewFrameController {
-  if (!expectedOrigin || expectedOrigin === "*") {
-    throw new Error("createPreviewBridgeController requires an explicit expectedOrigin (never '*')");
+function readFrameTitle(frame: HTMLIFrameElement): string | undefined {
+  const sandbox = frame.getAttribute("sandbox");
+  if (sandbox !== null && !frame.sandbox.contains("allow-same-origin")) return undefined;
+  try {
+    return frame.contentDocument?.title;
+  } catch {
+    return undefined;
   }
-  let disposed = false;
-  let bridgeReady = false;
-  let activeToken: string | null = null;
-  let currentPath = normalizePreviewPath(initialPath);
-  const targetOrigin = expectedOrigin === "null" ? "*" : expectedOrigin;
+}
 
-  function postToFrame(payload: Record<string, unknown>): boolean {
-    if (disposed || !frame.contentWindow || activeToken === null) return false;
-    frame.contentWindow.postMessage({ channel, token: activeToken, ...payload }, targetOrigin);
-    return true;
+function createFrameController(
+  { frame, port, frameUrl, initialPath = "/", onEvent }: BridgelessPreviewControllerOptions,
+  bridge?: { readonly expectedOrigin: string; readonly channel: string },
+): PreviewFrameController {
+  const targetOrigin = bridge?.expectedOrigin === "null" ? "*" : bridge?.expectedOrigin;
+  let disposed = false;
+  let generation = 0;
+  let bridgeState: BridgeState = { kind: "unavailable" };
+  let path = normalizePreviewPath(initialPath);
+  let toolbarHistory = [path];
+  let cursor = 0;
+
+  function clearBridge(): void {
+    if (bridgeState.kind === "waiting") window.clearTimeout(bridgeState.timeout);
+    bridgeState = { kind: "unavailable" };
+  }
+
+  function publish(status: "pending" | "bridgeless" | "bridged", capabilities = NO_HISTORY): void {
+    onEvent({
+      type: "snapshot",
+      snapshot: { location: { port, path }, documentGeneration: generation, status, ...capabilities },
+    });
+  }
+
+  function toolbarCapabilities() {
+    return { canGoBack: cursor > 0, canGoForward: cursor < toolbarHistory.length - 1 };
+  }
+
+  function publishBridgeless(): void {
+    publish("bridgeless", toolbarCapabilities());
+    const title = readFrameTitle(frame);
+    if (title) onEvent({ type: "title", title });
+  }
+
+  function loadToolbarVisit(): void {
+    clearBridge();
+    path = toolbarHistory[cursor] ?? path;
+    publish("pending", toolbarCapabilities());
+    frame.src = frameUrl(port, path);
+  }
+
+  function post(token: string, payload: Record<string, unknown>): void {
+    if (!targetOrigin) return;
+    frame.contentWindow?.postMessage({ channel: bridge?.channel, token, ...payload }, targetOrigin);
+  }
+
+  function publishBridgeLocation(data: BridgeIncomingMessage): void {
+    if (typeof data.path === "string") path = normalizePreviewPath(data.path);
+    toolbarHistory = [path];
+    cursor = 0;
+    publish("bridged", { canGoBack: data.canGoBack === true, canGoForward: data.canGoForward === true });
+    if (typeof data.title === "string") onEvent({ type: "title", title: data.title });
   }
 
   function handleMessage(event: MessageEvent): void {
-    if (disposed || activeToken === null) return;
-    if (event.source !== frame.contentWindow) return;
-    if (event.origin !== expectedOrigin) return;
-    const data = event.data as BridgeIncomingMessage | null;
-    if (!data || typeof data !== "object" || data.channel !== channel) return;
-
-    if (data.type === "hello-ack") {
-      if (typeof data.token !== "string" || data.token !== activeToken) return;
-      bridgeReady = true;
-      onEvent({ type: "bridge-ready", supported: true });
-      if (typeof data.path === "string") {
-        currentPath = normalizePreviewPath(data.path);
-        onEvent({ type: "started", location: { port, path: currentPath } });
-      }
-      if (typeof data.title === "string" && data.title) {
-        onEvent({ type: "title", title: data.title });
-      }
+    if (disposed || bridgeState.kind === "unavailable" || !bridge) return;
+    if (event.source !== frame.contentWindow || event.origin !== bridge.expectedOrigin) return;
+    const data: BridgeIncomingMessage | null = event.data;
+    if (
+      !data ||
+      typeof data !== "object" ||
+      data.channel !== bridge.channel ||
+      data.token !== bridgeState.token
+    ) {
       return;
     }
-
-    if (!bridgeReady || data.token !== activeToken) return;
-
+    if (data.type === "hello-ack" && bridgeState.kind === "waiting") {
+      window.clearTimeout(bridgeState.timeout);
+      bridgeState = { kind: "connected", token: bridgeState.token };
+      publishBridgeLocation(data);
+      return;
+    }
+    if (bridgeState.kind !== "connected") return;
     if (data.type === "navigate" && typeof data.path === "string") {
-      currentPath = normalizePreviewPath(data.path);
-      onEvent({ type: "navigate", location: { port, path: currentPath } });
+      publishBridgeLocation(data);
       return;
     }
     if (data.type === "title" && typeof data.title === "string") {
@@ -225,43 +172,89 @@ export function createPreviewBridgeController({
     }
   }
 
-  window.addEventListener("message", handleMessage);
+  function step(delta: -1 | 1): void {
+    if (disposed) return;
+    if (bridgeState.kind === "connected") {
+      post(bridgeState.token, { type: delta < 0 ? "back" : "forward" });
+      return;
+    }
+    const next = cursor + delta;
+    if (next < 0 || next >= toolbarHistory.length) return;
+    cursor = next;
+    loadToolbarVisit();
+  }
+
+  if (bridge) window.addEventListener("message", handleMessage);
 
   return {
     onFrameLoad() {
       if (disposed) return;
-      bridgeReady = false;
-      activeToken = createHandshakeToken(port);
-      postToFrame({ type: "hello", port });
+      generation += 1;
+      clearBridge();
+      if (!bridge) {
+        publishBridgeless();
+        return;
+      }
+      const token = createHandshakeToken(port);
+      const timeout = window.setTimeout(() => {
+        clearBridge();
+        publishBridgeless();
+      }, BRIDGE_HANDSHAKE_TIMEOUT_MS);
+      bridgeState = { kind: "waiting", token, timeout };
+      publish("pending", toolbarCapabilities());
+      post(token, { type: "hello", port });
     },
     navigate(rawPath) {
       if (disposed) return;
       const next = normalizePreviewPath(rawPath);
-      currentPath = next;
-      if (bridgeReady && postToFrame({ type: "navigate", path: next })) {
+      if (bridgeState.kind === "connected") {
+        post(bridgeState.token, { type: "navigate", path: next });
         return;
       }
-      frame.src = frameUrl(port, next);
-      onEvent({ type: "navigate", location: { port, path: next } });
+      if (toolbarHistory[cursor] !== next) {
+        toolbarHistory.splice(cursor + 1, toolbarHistory.length, next);
+        cursor += 1;
+      }
+      loadToolbarVisit();
     },
     reload() {
       if (disposed) return;
-      if (bridgeReady && postToFrame({ type: "reload" })) return;
-      frame.src = frameUrl(port, currentPath);
+      if (bridgeState.kind === "connected") {
+        post(bridgeState.token, { type: "reload" });
+        return;
+      }
+      loadToolbarVisit();
     },
-    back() {
-      if (disposed) return;
-      if (bridgeReady) postToFrame({ type: "back" });
-    },
-    forward() {
-      if (disposed) return;
-      if (bridgeReady) postToFrame({ type: "forward" });
-    },
+    back: () => step(-1),
+    forward: () => step(1),
     dispose() {
       if (disposed) return;
       disposed = true;
-      bridgeReady = false;
-      window.removeEventListener("message", handleMessage);
+      clearBridge();
+      if (bridge) window.removeEventListener("message", handleMessage);
     },
   };
+}
+
+/** Tracks toolbar visits for a frame whose document cannot report its own history. */
+export function createBridgelessPreviewController(
+  options: BridgelessPreviewControllerOptions,
+): PreviewFrameController {
+  return createFrameController(options);
+}
+
+/**
+ * Discovers the bridge on every document load. The document reports its path and available history
+ * actions in hello-ack and navigate messages. A document that does not acknowledge within 1.5 seconds
+ * uses toolbar history until the next load.
+ */
+export function createPreviewBridgeController({
+  expectedOrigin,
+  channel = DEFAULT_PREVIEW_BRIDGE_CHANNEL,
+  ...options
+}: PreviewBridgeControllerOptions): PreviewFrameController {
+  if (!expectedOrigin || expectedOrigin === "*") {
+    throw new Error("createPreviewBridgeController requires an explicit expectedOrigin (never '*')");
+  }
+  return createFrameController(options, { expectedOrigin, channel });
 }

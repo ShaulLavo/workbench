@@ -34,13 +34,14 @@
     <span class="badge">Bridged preview</span>
     <h1 id="heading">Preview route: /</h1>
     <p>Port: <code id="port">5173</code> · Reloads: <code id="reloads">0</code></p>
+    <a id="without-bridge" href="/preview-remote.html?path=%2Fplain-document">Open plain document</a>
     <script>
       const CHANNEL = "wb:preview:v1";
       const params = new URLSearchParams(location.search);
       const port = params.get("port") || "5173";
       const historyStack = [params.get("path") || "/"];
       let cursor = 0;
-      let reloads = 0;
+      const reloads = Number(params.get("reloads") || "0");
       let activeToken = "";
       let parentOrigin = "";
 
@@ -57,6 +58,22 @@
       }
       render();
 
+      function navigationState() {
+        return {
+          path: historyStack[cursor],
+          title: document.title,
+          canGoBack: cursor > 0,
+          canGoForward: cursor < historyStack.length - 1,
+        };
+      }
+
+      function reportNavigation(target, origin) {
+        target.postMessage(
+          { channel: CHANNEL, type: "navigate", token: activeToken, ...navigationState() },
+          origin,
+        );
+      }
+
       window.addEventListener("message", (event) => {
         if (event.source !== window.parent) return;
         const data = event.data;
@@ -70,8 +87,7 @@
               channel: CHANNEL,
               type: "hello-ack",
               token: activeToken,
-              path: historyStack[cursor],
-              title: document.title,
+              ...navigationState(),
             },
             replyOrigin,
           );
@@ -81,35 +97,24 @@
         if (data.token !== activeToken) return;
         const replyOrigin = parentOrigin !== "null" ? parentOrigin : "*";
         if (data.type === "navigate" && typeof data.path === "string") {
-          historyStack.splice(cursor + 1);
-          historyStack.push(data.path);
-          cursor = historyStack.length - 1;
-          render();
-          event.source.postMessage(
-            { channel: CHANNEL, type: "navigate", token: activeToken, path: historyStack[cursor] },
-            replyOrigin,
-          );
-          event.source.postMessage(
-            { channel: CHANNEL, type: "title", token: activeToken, title: document.title },
-            replyOrigin,
-          );
+          if (historyStack[cursor] !== data.path) {
+            historyStack.splice(cursor + 1, historyStack.length, data.path);
+            cursor += 1;
+            render();
+          }
+          reportNavigation(event.source, replyOrigin);
         } else if (data.type === "back" && cursor > 0) {
           cursor -= 1;
           render();
-          event.source.postMessage(
-            { channel: CHANNEL, type: "navigate", token: activeToken, path: historyStack[cursor] },
-            replyOrigin,
-          );
+          reportNavigation(event.source, replyOrigin);
         } else if (data.type === "forward" && cursor < historyStack.length - 1) {
           cursor += 1;
           render();
-          event.source.postMessage(
-            { channel: CHANNEL, type: "navigate", token: activeToken, path: historyStack[cursor] },
-            replyOrigin,
-          );
+          reportNavigation(event.source, replyOrigin);
         } else if (data.type === "reload") {
-          reloads += 1;
-          render();
+          params.set("path", historyStack[cursor]);
+          params.set("reloads", String(reloads + 1));
+          location.replace("?" + params);
         }
       });
     </script>

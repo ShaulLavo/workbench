@@ -39,7 +39,7 @@ export interface TerminalAttachment {
   markRendered?(): void;
   /**
    * Detaches this view from the live stream without killing the underlying PTY process.
-   * Called on React unmount, tab switch, or pane collapse.
+   * Called when the view is released. A hidden view may retain its attachment.
    */
   detach(): void;
 }
@@ -66,6 +66,8 @@ export interface TerminalAdapter {
 
   /**
    * Attaches a mounted TerminalView to a session and delivers ordered TerminalStreamEvents.
+   * Events may arrive before the handle resolves and are processed after the handle is installed.
+   * The handle must resolve independently of any frame acknowledgments from this view.
    * Backends without server-side replay emit `ready` then `replay-complete` immediately.
    */
   attach(id: string, options: TerminalAttachOptions): Promise<TerminalAttachment>;

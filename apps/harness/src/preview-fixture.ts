@@ -23,14 +23,14 @@ function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): vo
 }
 
 /** Bridged preview adapter over loopback `/preview-bridged.html` with hello handshake. */
-export function createBridgedHarnessPreviewAdapter(): PreviewAdapter {
+export function createBridgedHarnessPreviewAdapter(variant = "initial"): PreviewAdapter {
   const servers = createSubscribable<readonly PreviewServerInfo[]>([
     { port: 5173, label: "vite" },
     { port: 3000, label: "api" },
   ]);
 
   const makeUrl = (port: number, path: string): string =>
-    `/preview-bridged.html?port=${port}&path=${encodeURIComponent(path)}`;
+    `/preview-bridged.html?port=${port}&path=${encodeURIComponent(path)}&variant=${variant}`;
 
   return {
     kind: "mounted",
@@ -49,7 +49,7 @@ export function createBridgedHarnessPreviewAdapter(): PreviewAdapter {
       }
     },
     attachFrame(frame, port, onEvent, options) {
-      return createPreviewBridgeController({
+      const controller = createPreviewBridgeController({
         frame,
         port,
         frameUrl: makeUrl,
@@ -57,6 +57,13 @@ export function createBridgedHarnessPreviewAdapter(): PreviewAdapter {
         initialPath: options?.initialPath,
         onEvent,
       });
+      return {
+        ...controller,
+        dispose() {
+          controller.dispose();
+          queueMicrotask(() => onEvent({ type: "error", message: "Retired adapter event" }));
+        },
+      };
     },
   };
 }

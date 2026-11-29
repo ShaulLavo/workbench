@@ -149,6 +149,7 @@ for (const host of [
     await expect(iframeEl).toHaveAttribute("sandbox", /allow-scripts/);
     expect(await iframeEl.getAttribute("sandbox")).not.toContain("allow-same-origin");
     await expect(previewPane).toHaveAttribute("data-bridge-state", "bridged", { timeout: 10000 });
+    await expect(page.getByTestId("wb-preview-back")).toBeDisabled();
     const frame = page.frameLocator('[data-testid="wb-preview-iframe"]');
     await expect(frame.locator("#heading")).toHaveText("Preview route: /");
 
@@ -163,6 +164,8 @@ for (const host of [
 
     await page.getByTestId("wb-preview-reload").click();
     await expect(frame.locator("#reloads")).toHaveText("1");
+    await expect(previewPane).toHaveAttribute("data-bridge-state", "bridged");
+    await expect(page.getByTestId("wb-preview-forward")).toBeDisabled();
 
     // Viewport preset switches to mobile 390px cleanly.
     await page.getByTestId("wb-preview-viewport-mobile").click();
@@ -176,7 +179,137 @@ for (const host of [
     await urlInput.fill("/status");
     await urlInput.press("Enter");
     await expect(frame.locator("#remote-heading")).toHaveText("Remote route: /status");
+    await page.getByTestId("wb-preview-back").click();
+    await expect(frame.locator("#remote-heading")).toHaveText("Remote route: /");
+    await page.getByTestId("wb-preview-forward").click();
+    await expect(frame.locator("#remote-heading")).toHaveText("Remote route: /status");
 
     expect(errors).toEqual([]);
   });
 }
+
+test("replaces a live preview adapter at the same kind and port", async ({ page }, testInfo) => {
+  await page.goto("/");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  const pane = page.locator("[data-wb-preview]");
+  const iframe = page.getByTestId("wb-preview-iframe");
+  const frame = iframe.contentFrame();
+  const address = page.getByTestId("wb-preview-url-input");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await address.fill("/old-adapter");
+  await address.press("Enter");
+  await expect(frame.locator("#heading")).toHaveText("Preview route: /old-adapter");
+  await page.getByTestId("replace-preview-adapter").click();
+  await expect(iframe).toHaveAttribute("src", /port=5173.*variant=replacement/);
+  await expect(frame.locator("#heading")).toHaveText("Preview route: /");
+  await expect(address).toHaveValue("/");
+  await expect(page.getByTestId("wb-preview-back")).toBeDisabled();
+  await expect(page.getByTestId("wb-preview-error")).toHaveCount(0);
+});
+
+test("address submission opens the located server and path together", async ({ page }, testInfo) => {
+  await page.goto("/");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  const address = page.getByTestId("wb-preview-url-input");
+  await expect(page.locator("[data-wb-preview]")).toHaveAttribute("data-bridge-state", "bridged");
+  await address.fill("http://preview.test/?port=3000&path=%2Fapi%3Fx%3D1%23top");
+  await address.press("Enter");
+  const frame = page.getByTestId("wb-preview-iframe").contentFrame();
+  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("3000");
+  await expect(frame.locator("#port")).toHaveText("3000");
+  await expect(frame.locator("#heading")).toHaveText("Preview route: /api?x=1#top");
+  await expect(address).toHaveValue("/api?x=1#top");
+});
+
+test("rediscovers the bridge after complete document replacements", async ({ page }, testInfo) => {
+  await page.goto("/");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  const pane = page.locator("[data-wb-preview]");
+  const iframe = page.getByTestId("wb-preview-iframe");
+  const frame = iframe.contentFrame();
+  const address = page.getByTestId("wb-preview-url-input");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await address.fill("/first");
+  await address.press("Enter");
+  await expect(page.getByTestId("wb-preview-back")).toBeEnabled();
+
+  await frame.locator("#without-bridge").click();
+  await expect(frame.locator("#remote-heading")).toHaveText("Remote route: /plain-document");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridgeless");
+  await expect(iframe).toHaveAttribute("title", "Preview :5173");
+  await expect(page.getByTestId("wb-preview-back")).toBeDisabled();
+  await expect(page.getByTestId("wb-preview-forward")).toBeDisabled();
+
+  await frame.locator("#with-bridge").click();
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await expect(address).toHaveValue("/back-with-bridge");
+  await expect(iframe).toHaveAttribute("title", "Bridged /back-with-bridge");
+});
+
+test("keeps terminal input gated until the early replay has an attachment and paints", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/?terminal-lifecycle=deferred");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-terminal").tap();
+  const release = page.getByRole("button", { name: "Release attachment" });
+  const terminal = page.locator('[data-wb-terminal][data-session-id="bash-1"]');
+  await expect(release).toHaveAttribute("data-replay-delivered", "true");
+  await expect(release).toHaveAttribute("data-terminal-painted", "true");
+  await expect(terminal).toHaveAttribute("data-ready", "false");
+
+  await release.click();
+  await expect(terminal).toHaveAttribute("data-ready", "true");
+  await page.getByTestId("wb-term-key-up").click();
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-editor").tap();
+  const stats = page.getByTestId("terminal-stats-probe");
+  await expect(stats).toHaveAttribute("data-painted-after-attach", "true");
+  await expect(stats).toContainText("lastInput: <ESC>[A");
+});
+
+test("attaches retained terminals on first display and resizes only while visible", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/?terminal-lifecycle=retain");
+  const touch = testInfo.project.name === "webkit-touch";
+  const bash = page.locator('[data-wb-terminal][data-session-id="bash-1"]');
+  const logs = page.locator('[data-wb-terminal][data-session-id="logs-2"]');
+  const stats = page.getByTestId("harness-ready");
+  if (touch) {
+    await expect(stats).toHaveAttribute("data-terminal-attachments", "[]");
+    await page.getByTestId("mobile-pane-terminal").tap();
+  }
+  await expect(bash).toHaveAttribute("data-ready", "true");
+  await expect(logs).toHaveCount(0);
+  await expect(stats).toHaveAttribute(
+    "data-terminal-attachments",
+    /^\[\{"id":"bash-1","cols":[1-9]\d*,"rows":[1-9]\d*\}\]$/,
+  );
+
+  await page.getByRole("tab", { name: "dev server" }).click();
+  await expect(logs).toHaveAttribute("data-ready", "true");
+  await expect(bash).toHaveAttribute("data-position", "hidden");
+  await expect(stats).toHaveAttribute(
+    "data-terminal-attachments",
+    /"id":"logs-2","cols":[1-9]\d*,"rows":[1-9]\d*/,
+  );
+
+  const beforeHide = await stats.getAttribute("data-terminal-resizes");
+  const toggle = touch
+    ? () => page.getByTestId("wb-term-collapse").tap()
+    : () => page.getByRole("separator", { name: "Resize terminal" }).press("Enter");
+  await toggle();
+  await expect(logs).toBeHidden();
+  await page.setViewportSize(touch ? { width: 360, height: 760 } : { width: 1000, height: 780 });
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
+  await expect(stats).toHaveAttribute("data-terminal-resizes", beforeHide ?? "[]");
+  await toggle();
+  await expect(logs).toBeVisible();
+  await expect(stats).not.toHaveAttribute("data-terminal-resizes", beforeHide ?? "[]");
+  await expect(stats).toHaveAttribute(
+    "data-terminal-resizes",
+    /"id":"logs-2","cols":[1-9]\d*,"rows":[1-9]\d*\}\]$/,
+  );
+  await expect(stats).toHaveAttribute("data-terminal-detaches", "0");
+});

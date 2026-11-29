@@ -1,6 +1,6 @@
 import type { TerminalSavedScroll } from "./adapters/terminal.js";
 
-export type ReplayGatePhase = "replaying" | "awaiting-paint" | "ready" | "closed";
+export type ReplayGatePhase = "awaiting-ready" | "replaying" | "awaiting-paint" | "ready" | "closed";
 
 export interface ReplayGateTerminal {
   scrollBy(deltaLines: number): void;
@@ -13,6 +13,7 @@ export interface ReplayGate {
   begin(): void;
   complete(): void;
   paint(): void;
+  suspend(): void;
   close(): void;
 }
 
@@ -25,7 +26,7 @@ export function createReplayGate(options: {
   readonly getSavedScroll: () => TerminalSavedScroll | null;
   readonly onReadyChange: (ready: boolean) => void;
 }): ReplayGate {
-  let phase: ReplayGatePhase = "replaying";
+  let phase: ReplayGatePhase = "awaiting-ready";
   let restoreScroll = true;
 
   return {
@@ -50,6 +51,11 @@ export function createReplayGate(options: {
       if (phase !== "awaiting-paint") return;
       phase = "ready";
       options.onReadyChange(true);
+    },
+    suspend() {
+      if (phase === "closed") return;
+      phase = "awaiting-ready";
+      options.onReadyChange(false);
     },
     close() {
       if (phase === "closed") return;
