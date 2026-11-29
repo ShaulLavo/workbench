@@ -6,12 +6,13 @@ import {
   type HotkeyAdapter,
   type Subscribable,
   type TerminalAdapter,
+  type TerminalAttachment,
   type TerminalSessionInfo,
   type TerminalStreamEvent,
 } from "../../core/index";
 import { WorkbenchPortalProvider } from "../../ui/index";
 import { Terminal, type GhosttyRuntime, type LinkProvider, type TerminalTheme } from "ghostty-webgpu";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachConfiguredTerminalHotkeys } from "../terminal-view";
 import {
   applyTerminalAppearanceToInstance,
@@ -74,7 +75,7 @@ async function flushMicrotasks(): Promise<void> {
 
 function createMockPanelTerminal(frameListeners: Set<() => void>, pasteSpy: () => void): Terminal {
   return {
-    appearance: { grid: { columns: 80, rows: 24 }, theme: { palette: [] } },
+    appearance: { grid: { columns: 80, rows: 24 }, font: { size: 13 }, theme: { palette: [] } },
     diagnostics: { rendererBackend: "mock" },
     textarea: null,
     open: async () => {},
@@ -127,6 +128,11 @@ function mount(element: React.ReactElement): HTMLDivElement {
   return activeHost;
 }
 
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
+});
+
 afterEach(() => {
   act(() => {
     activeRoot?.unmount();
@@ -134,6 +140,7 @@ afterEach(() => {
   activeRoot = null;
   activeHost?.remove();
   activeHost = null;
+  vi.restoreAllMocks();
 });
 
 function makeBaseTheme(): TerminalTheme {
@@ -352,7 +359,12 @@ describe("@shaulavo/workbench-terminal", () => {
       { type: "disconnected", willReconnect: true },
       { gate, terminal: fakeTerm, onResize },
     );
-    expect(gate.phase()).toBe("replaying");
+    expect(gate.phase()).toBe("awaiting-ready");
+    expect(readyEvents.at(-1)).toBe(false);
+
+    applyTerminalStreamEvent({ type: "replay-complete" }, { gate, terminal: fakeTerm, onResize });
+    gate.paint();
+    expect(gate.phase()).toBe("awaiting-ready");
     expect(readyEvents.at(-1)).toBe(false);
 
     // Reconnect cycle re-enables input cleanly.
@@ -563,26 +575,29 @@ describe("@shaulavo/workbench-terminal", () => {
       attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
     };
 
-    const host = mount(
+    const renderPanel = (collapsed: boolean) => (
       <TerminalPanel
         adapter={adapter}
         keepAlive
-        collapsed
+        collapsed={collapsed}
         splitCreatesSession
         onToggleCollapsed={onToggleCollapsed}
         headerTrailing={<span data-testid="term-state-badge">ready</span>}
         onError={() => {}}
-      />,
+      />
     );
+    const host = mount(renderPanel(true));
 
     const panel = host.querySelector<HTMLElement>("[data-wb-terminal-panel]");
     expect(panel?.getAttribute("data-collapsed")).toBe("true");
     expect(host.querySelector('[data-testid="term-state-badge"]')?.textContent).toBe("ready");
 
-    // All three sessions remain mounted with single/left/right/hidden positions.
+    expect(host.querySelectorAll("[data-wb-terminal]")).toHaveLength(0);
+    act(() => activeRoot?.render(<WorkbenchPortalProvider>{renderPanel(false)}</WorkbenchPortalProvider>));
+
     expect(host.querySelector('[data-session-id="t1"]')?.getAttribute("data-position")).toBe("left");
     expect(host.querySelector('[data-session-id="t2"]')?.getAttribute("data-position")).toBe("right");
-    expect(host.querySelector('[data-session-id="t3"]')?.getAttribute("data-position")).toBe("hidden");
+    expect(host.querySelector('[data-session-id="t3"]')).toBeNull();
 
     // Switching primary to t2 and secondary to t1 (where t1 precedes t2 in sessions) keeps left before right.
     act(() => {
@@ -596,7 +611,6 @@ describe("@shaulavo/workbench-terminal", () => {
     expect(orderedIds).toEqual([
       { id: "t2", pos: "left" },
       { id: "t1", pos: "right" },
-      { id: "t3", pos: "hidden" },
     ]);
 
     act(() => {
@@ -698,12 +712,13 @@ describe("@shaulavo/workbench-terminal", () => {
   });
 
   it("passes the failing sessionId to TerminalPanel onError when a keepAlive session fails to initialize", async () => {
+    const activeId = createSubscribable<string | undefined>("bash");
     const adapter: TerminalAdapter = {
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([
         { id: "bash", title: "bash", status: "starting" },
         { id: "dev", title: "dev", status: "starting" },
       ]),
-      activeId: createSubscribable<string | undefined>("bash"),
+      activeId,
       splitId: createSubscribable<string | undefined>(undefined),
       createSession: async () => "s3",
       closeSession: async () => {},
@@ -716,22 +731,101 @@ describe("@shaulavo/workbench-terminal", () => {
     let runtimeCalls = 0;
     const loadRuntime = vi.fn((_signal: AbortSignal) => {
       runtimeCalls += 1;
-      // Keep active session "bash" pending while background keepAlive session "dev" fails.
       if (runtimeCalls === 1) return new Promise<never>(() => {});
       return Promise.reject(new Error("dev renderer init failed"));
     });
     const onError = vi.fn();
 
     mount(<TerminalPanel adapter={adapter} keepAlive loadRuntime={loadRuntime} onError={onError} />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await act(flushMicrotasks);
+    expect(loadRuntime).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+
+    act(() => activeId.set("dev"));
+    await act(flushMicrotasks);
 
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith("dev renderer init failed", expect.any(Error), "dev");
   });
+
+  it.each(["resolve", "reject"] as const)(
+    "keeps early replay behind the attachment transaction when attach will %s",
+    async (outcome) => {
+      const frames = new Set<() => void>();
+      const terminal = createMockPanelTerminal(frames, vi.fn());
+      const dispose = vi.spyOn(terminal, "dispose");
+      const write = vi.spyOn(terminal, "write");
+      const create = vi.spyOn(Terminal, "create").mockResolvedValue(terminal);
+      const deferred = Promise.withResolvers<TerminalAttachment>();
+      const onError = vi.fn();
+      const onBeforeDispose = vi.fn();
+      const onReadyChange = vi.fn();
+      const markRendered = vi.fn();
+      const attach = vi.fn<TerminalAdapter["attach"]>((_id, { onEvent }) => {
+        onEvent({ type: "ready" });
+        onEvent({ type: "output", data: "history" });
+        onEvent({ type: "replay-complete" });
+        return deferred.promise;
+      });
+      const adapter: TerminalAdapter = {
+        sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+        activeId: createSubscribable<string | undefined>("s1"),
+        splitId: createSubscribable<string | undefined>(undefined),
+        createSession: async () => "s1",
+        closeSession: async () => {},
+        selectSession: () => {},
+        renameSession: () => {},
+        toggleSplit: () => {},
+        attach,
+      };
+      try {
+        const host = mount(
+          <TerminalView
+            adapter={adapter}
+            sessionId="s1"
+            loadRuntime={async () => ({}) as GhosttyRuntime}
+            onReadyChange={onReadyChange}
+            onTerminalReady={vi.fn()}
+            onBeforeDispose={onBeforeDispose}
+            onError={onError}
+          />,
+        );
+        const view = host.querySelector("[data-wb-terminal]");
+        await act(flushMicrotasks);
+        expect(attach).toHaveBeenCalledOnce();
+        act(() => {
+          for (const frame of frames) frame();
+        });
+        expect(view?.getAttribute("data-ready")).toBe("false");
+        expect(write).not.toHaveBeenCalled();
+        expect(onReadyChange).not.toHaveBeenCalledWith(true);
+
+        if (outcome === "reject") {
+          const cause = new Error("attachment refused");
+          await act(async () => deferred.reject(cause));
+          expect(onError).toHaveBeenCalledWith(cause.message, cause);
+          expect(onBeforeDispose).toHaveBeenCalledWith(terminal, "s1");
+          expect(dispose).toHaveBeenCalledOnce();
+          expect(frames.size).toBe(0);
+          expect(attach.mock.calls[0]?.[1].signal.aborted).toBe(true);
+          return;
+        }
+
+        await act(async () =>
+          deferred.resolve({ write: vi.fn(), resize: vi.fn(), detach: vi.fn(), markRendered }),
+        );
+        expect(write).toHaveBeenCalledWith("history");
+        expect(view?.getAttribute("data-ready")).toBe("false");
+        act(() => {
+          for (const frame of frames) frame();
+        });
+        expect(markRendered).toHaveBeenCalledOnce();
+        expect(view?.getAttribute("data-ready")).toBe("true");
+      } finally {
+        create.mockRestore();
+      }
+    },
+  );
 
   it("aborts custom loadRuntime on unmount and suppresses late rejection errors", async () => {
     let capturedSignal: AbortSignal | undefined;
@@ -781,6 +875,88 @@ describe("@shaulavo/workbench-terminal", () => {
       await Promise.resolve();
     });
     expect(onAbortedError).not.toHaveBeenCalled();
+  });
+
+  it("rebinds hotkeys in place and reconstructs the renderer for runtime and padding changes", async () => {
+    const connectionClosed = vi.fn();
+    const attach = vi.fn<TerminalAdapter["attach"]>(async () => ({
+      resize: vi.fn(),
+      write: vi.fn(),
+      detach: vi.fn(),
+    }));
+    const adapter: TerminalAdapter = {
+      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+      activeId: createSubscribable<string | undefined>("s1"),
+      splitId: createSubscribable<string | undefined>(undefined),
+      createSession: async () => "s1",
+      closeSession: async () => {},
+      selectSession: () => {},
+      renameSession: () => {},
+      toggleSplit: () => {},
+      attach,
+    };
+    const makeHotkeys = (): HotkeyAdapter => ({
+      registerCommands: () => () => {},
+      getBindings: () => [],
+      formatHint: () => undefined,
+      isTextEntryTarget: () => false,
+      getTerminalParentScope: vi.fn(() => undefined),
+    });
+    const original = makeHotkeys();
+    const replacement = makeHotkeys();
+    const loadRuntime = vi.fn(async () => ({}) as GhosttyRuntime);
+    const loadReplacement = vi.fn(async () => ({}) as GhosttyRuntime);
+    const element = document.createElement("div");
+    const create = vi.spyOn(Terminal, "create").mockImplementation(async () =>
+      Object.assign(createMockPanelTerminal(new Set(), vi.fn()), {
+        element,
+        lifecycle: "open",
+        connectInput() {
+          const controller = new AbortController();
+          return {
+            signal: controller.signal,
+            dispose() {
+              connectionClosed();
+              controller.abort();
+            },
+          };
+        },
+      }),
+    );
+
+    function view(hotkeys: HotkeyAdapter, runtime = loadRuntime, top = 4) {
+      return (
+        <TerminalView
+          adapter={adapter}
+          sessionId="s1"
+          hotkeys={hotkeys}
+          loadRuntime={runtime}
+          padding={{ top }}
+        />
+      );
+    }
+
+    async function rerender(element: React.ReactElement) {
+      await act(async () => activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>));
+    }
+
+    mount(view(original));
+    await act(flushMicrotasks);
+    expect(original.getTerminalParentScope).toHaveBeenCalledOnce();
+    expect(attach).toHaveBeenCalledOnce();
+
+    await rerender(view(replacement));
+    expect(replacement.getTerminalParentScope).toHaveBeenCalledOnce();
+    expect(connectionClosed).toHaveBeenCalledOnce();
+    expect(attach).toHaveBeenCalledOnce();
+
+    await rerender(view(replacement, loadReplacement));
+    expect(loadReplacement).toHaveBeenCalledOnce();
+    expect(attach).toHaveBeenCalledTimes(2);
+
+    await rerender(view(replacement, loadReplacement, 8));
+    expect(create.mock.lastCall?.[0]?.padding).toMatchObject({ top: 8 });
+    expect(attach).toHaveBeenCalledTimes(3);
   });
 
   it("forwards onHotkeyError, console fallback, and live screenReaderMode in hosted and standalone modes", async () => {
@@ -1244,12 +1420,14 @@ describe("@shaulavo/workbench-terminal", () => {
       const tab1Btn = root.querySelector<HTMLButtonElement>(
         '[data-testid="wb-term-tab-t1"] button[role="tab"]',
       )!;
+      expect(focusSpies.has("t1")).toBe(false);
       act(() => {
         tab2Btn.focus();
         tab2Btn.dispatchEvent(
           new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
         );
       });
+      await act(flushMicrotasks);
       expect(activeId.getSnapshot()).toBe("t1");
       expect(document.activeElement).toBe(tab1Btn);
       expect(focusSpies.get("t1")).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
   DRAG_THRESHOLD_PX,
   dragPaneGeometry,
@@ -27,20 +27,25 @@ const KEY_STEP_PX = 24;
 const KEY_BIG_STEP_PX = 96;
 
 interface DragGesture {
+  readonly splitter: SplitterId;
   readonly pointerId: number;
   readonly startCoord: number;
   latestCoord: number;
   dragged: boolean;
   readonly startGeometry: GlobalPaneGeometry;
-  currentGeometry: GlobalPaneGeometry;
   readonly startPx: number;
   readonly space: Space;
+  readonly onPreviewGeometry: SplitterProps["onPreviewGeometry"];
+  readonly onCommitGeometry: SplitterProps["onCommitGeometry"];
+  readonly onDraggingChange: SplitterProps["onDraggingChange"];
 }
 
 interface DragState {
   gesture: DragGesture | undefined;
   frameId: number;
 }
+
+type DragOutcome = { readonly kind: "cancel" } | { readonly kind: "commit"; readonly coordinate: number };
 
 export type SplitterKeyAction = "grow" | "shrink" | "min" | "max" | "toggle";
 
@@ -125,6 +130,37 @@ function computeKeyboardGeometry(
   return { next, keyAction };
 }
 
+function geometryAt(gesture: DragGesture, growth: number): GlobalPaneGeometry {
+  return dragPaneGeometry(gesture.splitter, {
+    startGeometry: gesture.startGeometry,
+    startPx: gesture.startPx,
+    growth,
+    space: gesture.space,
+  });
+}
+
+function finishDrag(state: DragState, outcome: DragOutcome): void {
+  const gesture = state.gesture;
+  if (!gesture) return;
+  state.gesture = undefined;
+  if (state.frameId) cancelAnimationFrame(state.frameId);
+  state.frameId = 0;
+  try {
+    if (outcome.kind === "cancel") {
+      if (gesture.dragged)
+        gesture.onPreviewGeometry(gesture.startGeometry, { source: "drag", dragGrowthPx: 0 });
+      return;
+    }
+    const growth = GROWTH[gesture.splitter] * (outcome.coordinate - gesture.startCoord);
+    const next = geometryAt(gesture, growth);
+    if (gesture.dragged) gesture.onPreviewGeometry(next, { source: "drag", dragGrowthPx: growth });
+    if (next !== gesture.startGeometry)
+      gesture.onCommitGeometry(next, { source: "drag", dragGrowthPx: growth });
+  } finally {
+    gesture.onDraggingChange?.(false);
+  }
+}
+
 /**
  * Accessible WAI-ARIA resize handle supporting pointer drag (RAF-throttled, pointer capture),
  * double-click collapse/reopen, and keyboard arrows, Shift+arrows, Home, End, and Enter.
@@ -148,13 +184,9 @@ export function Splitter({
   const vertical = splitter !== "terminal";
   const closed = !isSplitterOpen(geometry, splitter);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const state = stateRef.current;
-    return () => {
-      if (state.frameId) cancelAnimationFrame(state.frameId);
-      state.frameId = 0;
-      state.gesture = undefined;
-    };
+    return () => finishDrag(state, { kind: "cancel" });
   }, []);
 
   function readCoord(event: PointerEvent<HTMLDivElement>): number {
@@ -166,17 +198,10 @@ export function Splitter({
     state.frameId = 0;
     const gesture = state.gesture;
     if (!gesture) return;
-    const growth = GROWTH[splitter] * (gesture.latestCoord - gesture.startCoord);
+    const growth = GROWTH[gesture.splitter] * (gesture.latestCoord - gesture.startCoord);
     if (!gesture.dragged && Math.abs(growth) < DRAG_THRESHOLD_PX) return;
     gesture.dragged = true;
-    const next = dragPaneGeometry(splitter, {
-      startGeometry: gesture.startGeometry,
-      startPx: gesture.startPx,
-      growth,
-      space: gesture.space,
-    });
-    gesture.currentGeometry = next;
-    onPreviewGeometry(next, { source: "drag", dragGrowthPx: growth });
+    gesture.onPreviewGeometry(geometryAt(gesture, growth), { source: "drag", dragGrowthPx: growth });
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>): void {
@@ -192,14 +217,17 @@ export function Splitter({
     const startCoord = readCoord(event);
     const startPx = isSplitterOpen(geometry, splitter) ? measurePaneSize() : 0;
     state.gesture = {
+      splitter,
       pointerId: event.pointerId,
       startCoord,
       latestCoord: startCoord,
       dragged: false,
       startGeometry: geometry,
-      currentGeometry: geometry,
       startPx,
       space: measureSpace(),
+      onPreviewGeometry,
+      onCommitGeometry,
+      onDraggingChange,
     };
     setDragging(true);
     onDraggingChange?.(true);
@@ -213,19 +241,16 @@ export function Splitter({
     if (!state.frameId) state.frameId = requestAnimationFrame(flushFrame);
   }
 
-  function endDrag(event: PointerEvent<HTMLDivElement>): void {
-    const state = stateRef.current;
-    const gesture = state.gesture;
-    if (!gesture || event.pointerId !== gesture.pointerId) return;
-    if (state.frameId) cancelAnimationFrame(state.frameId);
-    flushFrame();
-    const didDrag = gesture.dragged;
-    const finalGeometry = gesture.currentGeometry;
-    const growth = GROWTH[splitter] * (gesture.latestCoord - gesture.startCoord);
-    state.gesture = undefined;
+  function handlePointerUp(event: PointerEvent<HTMLDivElement>): void {
+    if (event.pointerId !== stateRef.current.gesture?.pointerId) return;
     setDragging(false);
-    onDraggingChange?.(false);
-    if (didDrag) onCommitGeometry(finalGeometry, { source: "drag", dragGrowthPx: growth });
+    finishDrag(stateRef.current, { kind: "commit", coordinate: readCoord(event) });
+  }
+
+  function handlePointerAbort(event: PointerEvent<HTMLDivElement>): void {
+    if (event.pointerId !== stateRef.current.gesture?.pointerId) return;
+    setDragging(false);
+    finishDrag(stateRef.current, { kind: "cancel" });
   }
 
   function handleDoubleClick(): void {
@@ -260,9 +285,9 @@ export function Splitter({
       className={cx("wb-splitter", className)}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onLostPointerCapture={endDrag}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerAbort}
+      onLostPointerCapture={handlePointerAbort}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
     />

@@ -79,11 +79,22 @@ describe("Vibe-builder adapter contracts", () => {
         return { port: 3000, path: `${parsed.pathname}${parsed.search}${parsed.hash}` };
       },
       attachFrame: (frame, port, onEvent) => {
+        const publish = (path: string) =>
+          onEvent({
+            type: "snapshot",
+            snapshot: {
+              location: { port, path },
+              documentGeneration: 1,
+              status: "bridgeless",
+              canGoBack: false,
+              canGoForward: false,
+            },
+          });
         return {
-          onFrameLoad: () => onEvent({ type: "bridge-ready", supported: false }),
+          onFrameLoad: () => publish("/"),
           navigate: (path) => {
             frame.src = `https://sandbox-${port}.example.dev${path}`;
-            onEvent({ type: "navigate", location: { port, path } });
+            publish(path);
           },
           reload: () => {
             frame.setAttribute("src", frame.getAttribute("src") ?? "");
@@ -100,9 +111,12 @@ describe("Vibe-builder adapter contracts", () => {
     controller.onFrameLoad();
     controller.navigate("/dashboard?tab=metrics");
     expect(iframe.src).toBe("https://sandbox-3000.example.dev/dashboard?tab=metrics");
-    expect(frameEvents).toEqual([
-      { type: "bridge-ready", supported: false },
-      { type: "navigate", location: { port: 3000, path: "/dashboard?tab=metrics" } },
+    expect(frameEvents).toMatchObject([
+      { type: "snapshot", snapshot: { status: "bridgeless", location: { port: 3000, path: "/" } } },
+      {
+        type: "snapshot",
+        snapshot: { status: "bridgeless", location: { port: 3000, path: "/dashboard?tab=metrics" } },
+      },
     ]);
     controller.dispose();
   });
