@@ -42,7 +42,6 @@ import {
 import {
   computeIncrementalUtf8Delta,
   getDocumentDraft,
-  isDraftDirty,
   loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
@@ -732,7 +731,7 @@ describe("@shaulavo/workbench-editor", () => {
     const materialize = vi.spyOn(draft.buffer, "materializeFullText");
     replaceDraft(draft, "v1");
     draft.buffer.undo();
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
     expect(materialize).not.toHaveBeenCalled();
 
     replaceDraft(draft, "v1");
@@ -744,16 +743,16 @@ describe("@shaulavo/workbench-editor", () => {
     release.resolve();
     await expect(saving).resolves.toEqual({ status: "saved" });
     expect(disk()).toMatchObject({ text: "v1", revision: "2" });
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
 
     draft.buffer.undo();
     expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("v1");
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
     draft.buffer.redo();
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
     await persistDocumentDraft(adapter, "a.ts");
     expect(disk()).toMatchObject({ text: "v2", revision: "3" });
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
   });
 
   it("keeps the disk revision and dirty draft when persistence rejects after staging", async () => {
@@ -770,19 +769,19 @@ describe("@shaulavo/workbench-editor", () => {
 
     const saving = persistDocumentDraft(adapter, "a.ts");
     await expect(staged.promise).resolves.toBe("retry me");
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
     rejected.resolve();
     await expect(saving).resolves.toEqual({ status: "failed" });
     expect(draft.error).toEqual({ operation: "save", message: "disk full" });
     expect(draft.revision).toBe("1");
     expect(disk()).toMatchObject({ text: "v0", revision: "1" });
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
 
     await expect(persistDocumentDraft(adapter, "a.ts")).resolves.toEqual({ status: "saved" });
     expect(adapter.saveDocument).toHaveBeenLastCalledWith("a.ts", "retry me", "1");
     expect(disk()).toMatchObject({ text: "retry me", revision: "2" });
     expect(draft.error).toBeUndefined();
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
   });
 
   it("settles an in-flight commit before taking the disk version and discards queued saves", async () => {
@@ -822,7 +821,7 @@ describe("@shaulavo/workbench-editor", () => {
     expect(disk()).toMatchObject({ text: "external", revision: "3" });
     expect(draft.revision).toBe("3");
     expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("external");
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
     expect(draft.resolvingConflict).toBe(false);
   });
 
@@ -847,14 +846,14 @@ describe("@shaulavo/workbench-editor", () => {
     ).resolves.toMatchObject({ status: "conflict" });
     expect(adapter.saveDocument).toHaveBeenLastCalledWith("a.ts", "mine", "3");
     expect(disk()).toMatchObject({ text: "external 3", revision: "4" });
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
 
     await expect(resolveDocumentConflict(adapter, "a.ts", draft.conflict!, "keep-mine")).resolves.toEqual({
       status: "saved",
     });
     expect(disk()).toMatchObject({ text: "mine", revision: "5" });
     expect(draft.conflict).toBeUndefined();
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
 
     replaceDraft(draft, "new draft");
     remove();
@@ -881,7 +880,7 @@ describe("@shaulavo/workbench-editor", () => {
     expect(draft.error).toEqual({ operation: "take-theirs", message: "offline" });
     expect(draft.conflict).toBe(conflict);
     expect(draft.revision).toBe("1");
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
     expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
 
     await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
@@ -890,7 +889,7 @@ describe("@shaulavo/workbench-editor", () => {
     expect(draft.revision).toBe("2");
     expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs");
     expect(draft.error).toBeUndefined();
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
   });
 
   it("tracks exact UTF-8 byte lengths across non-ASCII and split/joined UTF-16 surrogate pairs without materializeFullText", () => {
@@ -1386,12 +1385,11 @@ describe("@shaulavo/workbench-editor", () => {
     });
     expect(editor!.getTextSnapshot().materializeFullText()).toBe("a");
 
-    // Once "ab" finishes saving to disk, BOTH isDraftDirty and Singapore's EditorState.isDirty report true!
+    // Once "ab" finishes saving to disk, the shared buffer and Singapore's EditorState report dirty.
     releaseWrite?.();
     await act(async () => {
       await savePromise;
     });
-    expect(isDraftDirty(draft)).toBe(true);
     expect(draft.buffer.isDirty()).toBe(true);
     expect(editor!.getState().isDirty).toBe(true);
 
@@ -1399,23 +1397,22 @@ describe("@shaulavo/workbench-editor", () => {
     act(() => {
       draft.buffer.redo();
     });
-    expect(isDraftDirty(draft)).toBe(false);
     expect(draft.buffer.isDirty()).toBe(false);
     expect(editor!.getState().isDirty).toBe(false);
 
-    // Calling session.markClean() directly also keeps buffer.isDirty(), isDraftDirty(), and EditorState.isDirty in sync.
+    // A checkpoint set by another view updates the shared buffer and the editor.
     const directSession = createEditorBufferSession(draft.buffer, createEditorViewSession(draft.buffer));
     act(() => {
       editor!.edit({ from: 2, to: 2, text: "c" });
     });
     expect(directSession.isDirty()).toBe(true);
-    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.isDirty()).toBe(true);
     expect(editor!.getState().isDirty).toBe(true);
     act(() => {
       directSession.markClean();
     });
     expect(directSession.isDirty()).toBe(false);
-    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.buffer.isDirty()).toBe(false);
     expect(editor!.getState().isDirty).toBe(false);
   });
 

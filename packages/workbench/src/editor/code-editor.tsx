@@ -38,7 +38,6 @@ import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@si
 import { bindLspDocumentPaths } from "./lsp/document-path";
 import {
   getDocumentDraft,
-  isDraftDirty,
   loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
@@ -243,7 +242,7 @@ function useDraftViewSnapshot(
       readOnly: Boolean(entry.readOnly),
       analysisAllowed: tier.analysisAllowed,
       largeFileMiB: tier.analysisAllowed ? 0 : Math.round(entry.byteLength / (1024 * 1024)),
-      dirty: isDraftDirty(entry),
+      dirty: entry.buffer.isDirty(),
       resolvingConflict: entry.resolvingConflict,
       missing: entry.missing,
       conflict: entry.conflict,

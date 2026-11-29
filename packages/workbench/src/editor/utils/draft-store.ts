@@ -3,11 +3,9 @@ import {
   createEditorTextBuffer,
   createSelectionSet,
   getDocumentMutationLeaseState,
-  pieceTableSnapshotsHaveSameText,
   type DocumentTextSnapshot,
   type EditorTextBuffer,
   type EditorTextBufferChange,
-  type PieceTableSnapshot,
   type TextEdit,
 } from "@singapore-editor/core/document";
 import type {
@@ -33,12 +31,10 @@ interface DraftOperationError {
 
 export interface DocumentDraftEntry {
   readonly buffer: EditorTextBuffer;
-  readonly nativeMarkClean: () => void;
   revision: string | undefined;
   languageId?: string;
   byteLength: number;
   readOnly?: boolean;
-  savedSnapshot: PieceTableSnapshot;
   missing: boolean;
   conflict: DocumentConflict | undefined;
   error: DraftOperationError | undefined;
@@ -225,17 +221,6 @@ export function getDocumentDraft(
   return adapterDraftStores.get(adapter)?.entries.get(documentId);
 }
 
-/**
- * Returns whether the shared live `EditorTextBuffer` currently differs from its last acknowledged
- * saved checkpoint (`savedSnapshot`), handling undo back to a saved checkpoint even when newer
- * edits arrived during an async save.
- */
-export function isDraftDirty(entry: DocumentDraftEntry): boolean {
-  const current = entry.buffer.getSnapshot();
-  if (current === entry.savedSnapshot) return false;
-  return !pieceTableSnapshotsHaveSameText(current, entry.savedSnapshot);
-}
-
 function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): void {
   if (store.listenersByDoc.has(documentId)) return;
   const pending = store.loads.get(documentId);
@@ -244,7 +229,7 @@ function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): voi
 
   const entry = store.entries.get(documentId);
   const isOpen = store.openTabs.has(documentId);
-  if (entry && entry.pendingOperations === 0 && !isDraftDirty(entry)) {
+  if (entry && entry.pendingOperations === 0 && !entry.buffer.isDirty()) {
     store.entries.delete(documentId);
     entry.stopWatching?.();
     entry.stopWatching = undefined;
@@ -302,16 +287,19 @@ function subscribeBuffer(
   store: AdapterDraftStore,
   documentId: DocumentId,
   entry: DocumentDraftEntry,
-  nativeIsDirty: () => boolean,
 ): () => void {
   return entry.buffer.subscribe((event: EditorTextBufferChange) => {
-    if (entry.replacingFromDisk || event.change.edits.length === 0) return;
+    if (entry.replacingFromDisk) return;
+    if (event.change.kind === "save-checkpoint") {
+      notifyDoc(store, documentId);
+      return;
+    }
+    if (event.change.edits.length === 0) return;
     entry.byteLength += computeIncrementalUtf8Delta(
       event.textSnapshotBefore,
       event.change.textSnapshot,
       event.change.edits,
     );
-    if (!isDraftDirty(entry) && nativeIsDirty()) entry.nativeMarkClean();
     notifyDoc(store, documentId);
   });
 }
@@ -347,17 +335,12 @@ function createDocumentDraft(
   doc: LoadedDocument | undefined,
 ): DocumentDraftEntry {
   const buffer = createEditorTextBuffer(doc?.text ?? "");
-  const nativeMarkClean = buffer.markClean.bind(buffer);
-  const nativeIsDirty = buffer.isDirty.bind(buffer);
-  nativeMarkClean();
   const entry: DocumentDraftEntry = {
     buffer,
-    nativeMarkClean,
     revision: doc?.revision,
     languageId: doc?.languageId,
     byteLength: utf8ByteLengthOfSnapshot(buffer.getTextSnapshot()),
     readOnly: doc?.readOnly,
-    savedSnapshot: buffer.getSnapshot(),
     missing: !doc,
     conflict: undefined,
     error: undefined,
@@ -367,19 +350,7 @@ function createDocumentDraft(
     queue: Promise.resolve(),
     dispose: () => unsubscribeBuffer(),
   };
-  Object.defineProperty(buffer, "isDirty", {
-    value: () => isDraftDirty(entry),
-    configurable: true,
-  });
-  Object.defineProperty(buffer, "markClean", {
-    value: () => {
-      entry.savedSnapshot = buffer.getSnapshot();
-      nativeMarkClean();
-      notifyDoc(store, documentId);
-    },
-    configurable: true,
-  });
-  const unsubscribeBuffer = subscribeBuffer(store, documentId, entry, nativeIsDirty);
+  const unsubscribeBuffer = subscribeBuffer(store, documentId, entry);
   return entry;
 }
 
@@ -489,9 +460,8 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.languageId = doc?.languageId;
     entry.byteLength = utf8ByteLengthOfSnapshot(entry.buffer.getTextSnapshot());
     entry.readOnly = doc?.readOnly;
-    entry.savedSnapshot = entry.buffer.getSnapshot();
     entry.missing = !doc;
-    entry.nativeMarkClean();
+    entry.buffer.markClean();
     entry.buffer.clearHistory();
   } finally {
     entry.replacingFromDisk = false;
@@ -553,7 +523,7 @@ async function persistSnapshot(
 ): Promise<DraftOperationResult> {
   const previousConflict = entry.conflict;
   entry.buffer.breakTypingRun();
-  const target = entry.buffer.getSnapshot();
+  const checkpoint = entry.buffer.captureSaveCheckpoint();
   const outcome = await adapter.saveDocument(
     documentId,
     entry.buffer.materializeFullText(),
@@ -565,11 +535,10 @@ async function persistSnapshot(
   }
 
   entry.revision = outcome.nextRevision;
-  entry.savedSnapshot = target;
-  if (!isDraftDirty(entry)) entry.nativeMarkClean();
   if (entry.conflict === previousConflict || entry.conflict?.diskRevision === entry.revision) {
     entry.conflict = undefined;
   }
+  entry.buffer.markClean(checkpoint);
   return { status: "saved" };
 }
 

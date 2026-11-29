@@ -183,15 +183,21 @@ test("keeps the protocol URI and diagnostics attached through a conflict reload"
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard input");
-  await page.goto("/?editor-lsp");
+  await page.goto("/?editor-lsp&editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   const events = page.getByTestId("editor-lsp-events");
   const uri = "file:///workspace/project/src/App.tsx";
   await expect(events).toContainText(`"method":"textDocument/didOpen","uri":"${uri}","version":0`);
 
   await editor.getByTestId("wb-editor-surface").click();
-  await page.keyboard.type("// LOCAL_LSP_EDIT\n");
+  await page.keyboard.insertText("// LOCAL_LSP_EDIT\n");
   await expect(events).toContainText(`"method":"textDocument/didChange","uri":"${uri}"`);
+
+  await expect(events).toContainText("LOCAL_LSP_EDIT");
+  const beforeSave = await events.textContent();
+  await page.keyboard.press("Control+s");
+  await expect(page.getByTestId("editor-disk")).toContainText('"revision":"2"');
+  await expect(events).toHaveText(beforeSave ?? "");
 
   await page.getByTestId("editor-trigger-conflict").click();
   await editor.getByTestId("wb-editor-conflict-theirs").click();
