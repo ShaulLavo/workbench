@@ -1,5 +1,11 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { fitPaneGeometry, type GlobalPaneGeometry, type LayoutAdapter, type Space } from "../../core/index";
+import {
+  fitPaneGeometry,
+  type GlobalPaneGeometry,
+  type LayoutAdapter,
+  type Space,
+  type SplitterId,
+} from "../../core/index";
 import { useSubscribable } from "../../core/react/index";
 import { cx } from "../utils/cx";
 import { Splitter } from "./splitter";
@@ -22,6 +28,21 @@ function measureElementSpace(el: HTMLElement | null): Space {
   };
 }
 
+function withPaneGeometry(
+  geometry: GlobalPaneGeometry,
+  pane: SplitterId,
+  next: GlobalPaneGeometry,
+): GlobalPaneGeometry {
+  switch (pane) {
+    case "explorer":
+      return { ...geometry, explorerOpen: next.explorerOpen, explorerWidthPx: next.explorerWidthPx };
+    case "preview":
+      return { ...geometry, previewOpen: next.previewOpen, previewFraction: next.previewFraction };
+    case "terminal":
+      return { ...geometry, terminalOpen: next.terminalOpen, terminalHeightPx: next.terminalHeightPx };
+  }
+}
+
 /**
  * Resizable desktop workbench grid managing explorer, editor, optional preview, and optional
  * terminal panes. Sets `data-wb-dragging="true"` while any splitter moves so embedded iframes
@@ -38,7 +59,15 @@ export function DesktopSplitGrid({
   const geometry = useSubscribable(layout.geometry);
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const [space, setSpace] = useState<Space>({ width: 1200, height: 800 });
-  const [draggingCount, setDraggingCount] = useState(0);
+  const [drafts, setDrafts] = useState<{
+    readonly layout: LayoutAdapter;
+    readonly generation: number;
+    readonly panes: Partial<Record<SplitterId, GlobalPaneGeometry | null>>;
+  }>({ layout, generation: 0, panes: {} });
+  if (drafts.layout !== layout) {
+    setDrafts({ layout, generation: drafts.generation + 1, panes: {} });
+  }
+  const drags = drafts.panes;
 
   const explorerId = useId();
   const previewId = useId();
@@ -54,25 +83,41 @@ export function DesktopSplitGrid({
     return () => observer.disconnect();
   }, [containerEl]);
 
+  let displayed = geometry;
+  const panes: readonly SplitterId[] = ["explorer", "preview", "terminal"];
+  for (const pane of panes) {
+    const draft = drags[pane];
+    if (draft) displayed = withPaneGeometry(displayed, pane, draft);
+  }
   const effectiveGeometry: GlobalPaneGeometry = {
-    ...geometry,
-    explorerOpen: explorer !== undefined && geometry.explorerOpen,
-    previewOpen: preview !== undefined && geometry.previewOpen,
-    terminalOpen: terminal !== undefined && geometry.terminalOpen,
+    ...displayed,
+    explorerOpen: explorer !== undefined && displayed.explorerOpen,
+    previewOpen: preview !== undefined && displayed.previewOpen,
+    terminalOpen: terminal !== undefined && displayed.terminalOpen,
   };
   const fitted = fitPaneGeometry(effectiveGeometry, space);
 
-  function handleDragging(active: boolean): void {
-    setDraggingCount((count) => Math.max(0, count + (active ? 1 : -1)));
+  function setPaneDraft(pane: SplitterId, next: GlobalPaneGeometry | null | undefined): void {
+    setDrafts((previous) => {
+      if (previous.layout !== layout) return previous;
+      return { ...previous, panes: { ...previous.panes, [pane]: next } };
+    });
   }
 
-  function handlePreview(next: GlobalPaneGeometry): void {
-    layout.setGeometry(next);
-  }
-
-  function handleCommit(next: GlobalPaneGeometry): void {
-    layout.setGeometry(next);
-    layout.commitGeometry();
+  function splitterGeometryProps(pane: SplitterId) {
+    return {
+      geometry: effectiveGeometry,
+      onDraggingChange(active: boolean) {
+        setPaneDraft(pane, active ? null : undefined);
+      },
+      onPreviewGeometry(next: GlobalPaneGeometry) {
+        setPaneDraft(pane, next);
+      },
+      onCommitGeometry(next: GlobalPaneGeometry) {
+        layout.setGeometry(withPaneGeometry(layout.geometry.getSnapshot(), pane, next));
+        layout.commitGeometry();
+      },
+    };
   }
 
   const measureSpace = (): Space => measureElementSpace(containerEl);
@@ -85,7 +130,7 @@ export function DesktopSplitGrid({
     <div
       ref={setContainerEl}
       data-wb-split-grid=""
-      data-wb-dragging={draggingCount > 0 ? "true" : undefined}
+      data-wb-dragging={panes.some((pane) => drags[pane] !== undefined) ? "true" : undefined}
       className={cx("wb-split-grid", className)}
     >
       <div className="wb-split-main">
@@ -102,16 +147,14 @@ export function DesktopSplitGrid({
               {explorer}
             </aside>
             <Splitter
+              key={drafts.generation}
               splitter="explorer"
               label="Resize explorer"
               controls={explorerId}
-              geometry={geometry}
+              {...splitterGeometryProps("explorer")}
               valueNow={explorerPercent}
               measureSpace={measureSpace}
               measurePaneSize={() => fitted.explorerPx}
-              onPreviewGeometry={handlePreview}
-              onCommitGeometry={handleCommit}
-              onDraggingChange={handleDragging}
             />
           </>
         ) : null}
@@ -123,16 +166,14 @@ export function DesktopSplitGrid({
         {preview !== undefined ? (
           <>
             <Splitter
+              key={drafts.generation}
               splitter="preview"
               label="Resize preview"
               controls={previewId}
-              geometry={geometry}
+              {...splitterGeometryProps("preview")}
               valueNow={previewPercent}
               measureSpace={measureSpace}
               measurePaneSize={() => fitted.previewPx}
-              onPreviewGeometry={handlePreview}
-              onCommitGeometry={handleCommit}
-              onDraggingChange={handleDragging}
             />
             <section
               id={previewId}
@@ -151,16 +192,14 @@ export function DesktopSplitGrid({
       {terminal !== undefined ? (
         <>
           <Splitter
+            key={drafts.generation}
             splitter="terminal"
             label="Resize terminal"
             controls={terminalId}
-            geometry={geometry}
+            {...splitterGeometryProps("terminal")}
             valueNow={terminalPercent}
             measureSpace={measureSpace}
             measurePaneSize={() => fitted.terminalPx}
-            onPreviewGeometry={handlePreview}
-            onCommitGeometry={handleCommit}
-            onDraggingChange={handleDragging}
           />
           <section
             id={terminalId}

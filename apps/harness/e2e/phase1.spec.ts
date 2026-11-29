@@ -96,7 +96,7 @@ for (const host of [
 test("layout-splitter-mobile resizes desktop panes and switches/collapses mobile shell", async ({
   page,
 }, testInfo) => {
-  await page.goto("/");
+  await page.goto("/?splitter-lifecycle");
   await expect(page.getByTestId("harness-ready")).toBeVisible();
 
   if (testInfo.project.name === "webkit-touch") {
@@ -200,4 +200,87 @@ test("layout-splitter-mobile resizes desktop panes and switches/collapses mobile
   await expect(explorerSplitter).not.toHaveAttribute("data-dragging", "true");
   const afterDrag = await explorerPane.boundingBox();
   expect((afterDrag?.width ?? 0) - (beforeDrag?.width ?? 0)).toBeGreaterThanOrEqual(80);
+
+  const grid = page.locator("[data-wb-split-grid]");
+  const iframe = page.getByTestId("wb-preview-iframe");
+  const toggleExplorer = page.getByRole("button", { name: "Toggle explorer fixture" });
+  const dragOrigin = await explorerSplitter.boundingBox();
+  if (!dragOrigin) throw new Error("Missing explorer splitter");
+  const x = dragOrigin.x + dragOrigin.width / 2;
+  const y = dragOrigin.y + dragOrigin.height / 2;
+
+  await explorerSplitter.evaluate((element) => {
+    element.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event instanceof PointerEvent) element.dataset.testPointerId = String(event.pointerId);
+      },
+      { once: true },
+    );
+  });
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 50, y, { steps: 4 });
+  await expect(iframe).toHaveCSS("pointer-events", "none");
+  await expect
+    .poll(async () => (await explorerPane.boundingBox())?.width)
+    .toBeGreaterThan(afterDrag?.width ?? 0);
+  await explorerSplitter.evaluate((element) => {
+    element.dispatchEvent(
+      new PointerEvent("pointercancel", {
+        bubbles: true,
+        pointerId: Number(element.dataset.testPointerId),
+      }),
+    );
+  });
+  await page.mouse.up();
+  await expect(grid).not.toHaveAttribute("data-wb-dragging", "true");
+  await expect(iframe).toHaveCSS("pointer-events", "auto");
+  expect((await explorerPane.boundingBox())?.width).toBe(afterDrag?.width);
+
+  await toggleExplorer.focus();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 45, y, { steps: 4 });
+  await expect(grid).toHaveAttribute("data-wb-dragging", "true");
+  await page.keyboard.press("Space");
+  await expect(explorerSplitter).toHaveCount(0);
+  await expect(iframe).toHaveCSS("pointer-events", "auto");
+  await page.mouse.up();
+
+  const previewPane = page.locator('[data-wb-pane="preview"]');
+  const previewSplitter = page.getByRole("separator", { name: "Resize preview" });
+  const previewWidth = (await previewPane.boundingBox())?.width ?? 0;
+  await previewSplitter.press("ArrowLeft");
+  const growth = ((await previewPane.boundingBox())?.width ?? 0) - previewWidth;
+  expect(growth).toBeGreaterThanOrEqual(22);
+  expect(growth).toBeLessThanOrEqual(26);
+
+  await toggleExplorer.click();
+  await expect(explorerPane).toBeVisible();
+  expect((await explorerPane.boundingBox())?.width).toBe(afterDrag?.width);
+});
+
+test("cancels an active splitter when its layout adapter is replaced", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Desktop splitter gesture");
+  await page.goto("/?splitter-lifecycle");
+  const shell = page.getByTestId("harness-ready");
+  const grid = page.locator("[data-wb-split-grid]");
+  const originalWidth = await shell.getAttribute("data-original-explorer-width");
+  const splitter = page.locator('[data-wb-splitter="explorer"]');
+  const box = await splitter.boundingBox();
+  if (!box || !originalWidth) throw new Error("Expected a visible explorer and its layout");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 70, y, { steps: 4 });
+  await expect(grid).toHaveAttribute("data-wb-dragging", "true");
+  await page.getByRole("button", { name: "Replace layout fixture" }).evaluate((button) => {
+    if (button instanceof HTMLButtonElement) button.click();
+  });
+  await page.mouse.up();
+  await expect(grid).not.toHaveAttribute("data-wb-dragging");
+  await expect(shell).toHaveAttribute("data-original-explorer-width", originalWidth);
 });

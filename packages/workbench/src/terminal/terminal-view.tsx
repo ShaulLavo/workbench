@@ -49,12 +49,13 @@ export interface TerminalViewProps {
   readonly lowLatency?: boolean;
   readonly screenReader?: boolean;
   readonly accessibilityLabel?: string;
+  /** Changing the padding values reconstructs the renderer and reattaches the session. */
   readonly padding?: NonNullable<Parameters<typeof Terminal.create>[0]>["padding"];
   /** `"auto"` uses `"outline"` on desktop viewports and solid cursor on phones. */
   readonly cursorInactiveStyle?: "outline" | "block" | "bar" | "underline" | "none" | "auto";
   readonly hotkeys?: HotkeyAdapter;
   readonly onHotkeyError?: (cause: unknown, operation: string) => void;
-  /** Optional custom Ghostty runtime loader (e.g. TanStack Query-backed runtime with page lifecycle). */
+  /** Optional Ghostty runtime loader. Changing its identity reconstructs the renderer. */
   readonly loadRuntime?: (signal: AbortSignal) => Promise<GhosttyRuntime>;
   readonly onPasteFailed?: (reason: "unavailable" | "denied") => void;
   readonly showAccessoryBar?: boolean;
@@ -64,6 +65,7 @@ export interface TerminalViewProps {
   readonly canvasHostClassName?: string;
   readonly dataPosition?: "single" | "left" | "right" | "hidden";
   readonly dataSplitFocused?: boolean;
+  /** Called when the Ghostty renderer opens, before the stream attachment is ready. */
   readonly onTerminalReady?: (terminal: Terminal) => void;
   /** Called immediately before `TerminalView` disposes a terminal reported via `onTerminalReady`. */
   readonly onBeforeDispose?: (terminal: Terminal, sessionId: string) => void;
@@ -277,23 +279,45 @@ async function waitForDocumentFonts(): Promise<void> {
   }
 }
 
+function hasTerminalHostSize(host: HTMLElement): boolean {
+  return host.clientWidth > 0 && host.clientHeight > 0;
+}
+
+function waitForTerminalHost(host: HTMLElement, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted || hasTerminalHostSize(host)) {
+      resolve(!signal.aborted);
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (hasTerminalHostSize(host)) finish(true);
+    });
+    const onAbort = () => finish(false);
+    function finish(visible: boolean): void {
+      observer.disconnect();
+      signal.removeEventListener("abort", onAbort);
+      resolve(visible);
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    observer.observe(host);
+  });
+}
+
 function exitDetail(exitCode: number | null): string {
   return exitCode === null ? "Process exited" : `Process exited (${exitCode})`;
 }
 
-function disposeTerminalHost(
-  terminal: Terminal | null,
-  notifyBeforeDispose: ((terminal: Terminal) => void) | null,
-  host: HTMLDivElement,
-): void {
-  try {
-    if (terminal && notifyBeforeDispose) {
-      notifyBeforeDispose(terminal);
+function disposeTerminalResources(disposers: readonly (() => void)[]): void {
+  const failures: unknown[] = [];
+  for (const dispose of disposers) {
+    try {
+      dispose();
+    } catch (cause) {
+      failures.push(cause);
     }
-  } finally {
-    terminal?.dispose();
-    host.replaceChildren();
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Could not release terminal resources");
 }
 
 export interface TerminalStreamTarget {
@@ -351,8 +375,7 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
   }
   if (event.type === "disconnected") {
     if (event.willReconnect) {
-      // Recoverable disconnect disables input until the next ready -> replay-complete -> paint cycle.
-      target.gate.begin();
+      target.gate.suspend();
     } else {
       target.gate.close();
     }
@@ -446,6 +469,12 @@ export function TerminalView({
   const pasteGenerationRef = useRef(0);
   const latestScrollRef = useRef<TerminalSavedScroll | null>(null);
   const teardownRef = useRef<(() => void) | null>(null);
+  const hotkeyCleanupRef = useRef<(() => void) | null>(null);
+  const hasPadding = padding !== undefined;
+  const paddingTop = typeof padding === "number" ? padding : padding?.top;
+  const paddingRight = typeof padding === "number" ? padding : padding?.right;
+  const paddingBottom = typeof padding === "number" ? padding : padding?.bottom;
+  const paddingLeft = typeof padding === "number" ? padding : padding?.left;
 
   useLayoutEffect(() => {
     activeRef.current = active;
@@ -453,7 +482,6 @@ export function TerminalView({
   }, [active]);
 
   const propsRef = useRef({
-    adapter,
     sessionId,
     theme,
     fontSize,
@@ -462,11 +490,9 @@ export function TerminalView({
     cursorBlink,
     screenReader,
     accessibilityLabel,
-    padding,
     cursorInactiveStyle,
     hotkeys,
     onHotkeyError,
-    loadRuntime,
     onPasteFailed,
     onTerminalReady,
     onBeforeDispose,
@@ -484,7 +510,6 @@ export function TerminalView({
   });
   useLayoutEffect(() => {
     propsRef.current = {
-      adapter,
       sessionId,
       theme,
       fontSize,
@@ -493,11 +518,9 @@ export function TerminalView({
       cursorBlink,
       screenReader,
       accessibilityLabel,
-      padding,
       cursorInactiveStyle,
       hotkeys,
       onHotkeyError,
-      loadRuntime,
       onPasteFailed,
       onTerminalReady,
       onBeforeDispose,
@@ -577,13 +600,38 @@ export function TerminalView({
     terminal.setCursorInactiveStyle(mode === "none" ? undefined : mode);
   }
 
+  function syncHotkeys(terminal: Terminal): void {
+    hotkeyCleanupRef.current?.();
+    hotkeyCleanupRef.current = attachConfiguredTerminalHotkeys(terminal, {
+      hotkeys: propsRef.current.hotkeys,
+      getScreenReader: () => propsRef.current.screenReader,
+      getOnError: () => propsRef.current.onHotkeyError,
+    });
+  }
+
+  useLayoutEffect(() => {
+    const terminal = terminalRef.current;
+    if (terminal) syncHotkeys(terminal);
+  }, [hotkeys]);
+
   // Run teardown during layout cleanup while `host` is still connected with live dimensions and
   // `propsRef.current` still holds the outgoing session's callbacks.
   useLayoutEffect(
     () => () => {
       teardownRef.current?.();
     },
-    [adapter, sessionId, scrollbackLimit, lowLatency],
+    [
+      adapter,
+      sessionId,
+      scrollbackLimit,
+      lowLatency,
+      loadRuntime,
+      hasPadding,
+      paddingTop,
+      paddingRight,
+      paddingBottom,
+      paddingLeft,
+    ],
   );
 
   // Primary Ghostty mount + ordered stream attachment lifecycle (StrictMode-safe).
@@ -593,13 +641,11 @@ export function TerminalView({
 
     const controller = new AbortController();
     const { signal } = controller;
-    let cancelled = false;
-    let cleanedUp = false;
     let terminal: Terminal | null = null;
     let terminalNotified = false;
     let attachment: TerminalAttachment | null = null;
-    let hotkeyCleanup: (() => void) | null = null;
     let linkCleanup: (() => void) | null = null;
+    let pendingEvents: TerminalStreamEvent[] | null = [];
     const subs: GhosttyWebGpuTerminalSubscription[] = [];
     const decoder = new TextDecoder();
 
@@ -608,14 +654,16 @@ export function TerminalView({
     inputReadyRef.current = false;
     latestScrollRef.current = null;
 
+    const resize = (cols: number, rows: number): void => {
+      if (hasTerminalHostSize(host) && cols > 0 && rows > 0) attachment?.resize(cols, rows);
+    };
+
     const open = async (): Promise<void> => {
       await waitForDocumentFonts();
-      if (cancelled || signal.aborted) return;
-
-      const runtime = propsRef.current.loadRuntime
-        ? await propsRef.current.loadRuntime(signal)
-        : await getSharedGhosttyRuntime();
-      if (cancelled || signal.aborted) return;
+      if (signal.aborted || (!hasTerminalHostSize(host) && !(await waitForTerminalHost(host, signal))))
+        return;
+      const runtime = await (loadRuntime ? loadRuntime(signal) : getSharedGhosttyRuntime());
+      if (signal.aborted) return;
 
       const current = propsRef.current;
       // Preserve accessibilityLabel in Ghostty's stored options so toggling screenReader on later retains it;
@@ -631,13 +679,14 @@ export function TerminalView({
         renderWhenOffscreen: true,
         presentation: lowLatency ? "immediate" : "frame",
         accessibility,
-        padding: current.padding,
+        padding: hasPadding
+          ? { top: paddingTop, right: paddingRight, bottom: paddingBottom, left: paddingLeft }
+          : undefined,
         links: {
           activateUri: (uri: string) => {
-            if (!isSafeExternalUri(uri)) return;
-            const latestAdapter = propsRef.current.adapter;
-            if (latestAdapter.openExternalUrl) {
-              latestAdapter.openExternalUrl(uri);
+            if (signal.aborted || !isSafeExternalUri(uri)) return;
+            if (adapter.openExternalUrl) {
+              adapter.openExternalUrl(uri);
             } else {
               window.open(uri, "_blank", "noopener,noreferrer");
             }
@@ -649,16 +698,15 @@ export function TerminalView({
           scrollbackLimit,
         },
       });
-      if (cancelled || signal.aborted) {
+      if (signal.aborted) {
         nextTerminal.dispose();
         return;
       }
 
       terminal = nextTerminal;
+      if (!hasTerminalHostSize(host) && !(await waitForTerminalHost(host, signal))) return;
       await nextTerminal.open(host);
-      if (cancelled || signal.aborted) {
-        return;
-      }
+      if (signal.aborted) return;
 
       terminalRef.current = terminal;
 
@@ -668,11 +716,7 @@ export function TerminalView({
       terminal.setAccessibilityEnabled(propsRef.current.screenReader);
       terminal.textarea?.setAttribute("aria-label", propsRef.current.accessibilityLabel ?? "Terminal input");
 
-      hotkeyCleanup = attachConfiguredTerminalHotkeys(terminal, {
-        hotkeys: propsRef.current.hotkeys,
-        getScreenReader: () => propsRef.current.screenReader,
-        getOnError: () => propsRef.current.onHotkeyError,
-      });
+      syncHotkeys(terminal);
 
       if (adapter.resolveFileLink && adapter.openFileLink) {
         const resolveFileLink = adapter.resolveFileLink.bind(adapter);
@@ -694,9 +738,9 @@ export function TerminalView({
           },
           getRowCount: () => terminal?.appearance.grid.rows ?? 0,
         },
-        getSavedScroll: () => propsRef.current.adapter.getSavedScroll?.(sessionId) ?? null,
+        getSavedScroll: () => adapter.getSavedScroll?.(sessionId) ?? null,
         onReadyChange: (isReady) => {
-          if (cancelled || signal.aborted) return;
+          if (signal.aborted) return;
           inputReadyRef.current = isReady;
           setReady(isReady);
           propsRef.current.onReadyChange?.(isReady);
@@ -705,30 +749,28 @@ export function TerminalView({
 
       subs.push(
         terminal.onFrame(() => {
-          if (cancelled || signal.aborted || !terminal) return;
-          gate.paint();
-          attachment?.markRendered?.();
+          if (signal.aborted || !terminal) return;
+          if (attachment) {
+            gate.paint();
+            attachment.markRendered?.();
+          }
           propsRef.current.onFramePainted?.(terminal);
         }),
       );
 
       subs.push(
         terminal.onData(({ bytes }) => {
-          if (bytes.byteLength === 0 || !inputReadyRef.current) return;
-          if (attachment?.writeBytes) {
+          if (bytes.byteLength === 0 || !inputReadyRef.current || !attachment) return;
+          if (attachment.writeBytes) {
             attachment.writeBytes(bytes);
             return;
           }
           const text = decoder.decode(bytes, { stream: true });
-          if (text) attachment?.write(text);
+          if (text) attachment.write(text);
         }),
       );
 
-      subs.push(
-        terminal.onResize(({ cols, rows }) => {
-          attachment?.resize(cols, rows);
-        }),
-      );
+      subs.push(terminal.onResize(({ cols, rows }) => resize(cols, rows)));
 
       subs.push(
         terminal.on("scroll", ({ scrollbar, scrollbackLength }) => {
@@ -754,31 +796,36 @@ export function TerminalView({
       );
 
       const handleStreamEvent = (event: TerminalStreamEvent): void => {
-        if (cancelled || signal.aborted || !terminal) return;
+        if (signal.aborted || !terminal) return;
         applyTerminalStreamEvent(event, {
           gate,
           terminal,
-          onResize: (cols, rows) => {
-            attachment?.resize(cols, rows);
-          },
+          onResize: resize,
           onProcessChange: (process) => propsRef.current.onProcessChange?.(process),
           onTitleChange: (title) => propsRef.current.onTitleChange?.(title),
           onExit: (exitCode) => propsRef.current.onExit?.(exitCode),
         });
       };
 
-      const grid = terminal.appearance.grid;
       const notifyReady = propsRef.current.onTerminalReady;
       if (notifyReady) {
         terminalNotified = true;
         notifyReady(terminal);
       }
+      if (signal.aborted || (!hasTerminalHostSize(host) && !(await waitForTerminalHost(host, signal))))
+        return;
+      const grid = terminal.appearance.grid;
+      if (grid.columns <= 0 || grid.rows <= 0) throw new Error("Terminal host has no usable grid");
       const nextAttachment = await adapter.attach(sessionId, {
         initialSize: { cols: grid.columns, rows: grid.rows },
         signal,
-        onEvent: handleStreamEvent,
+        onEvent(event) {
+          if (signal.aborted) return;
+          if (pendingEvents) pendingEvents.push(event);
+          else handleStreamEvent(event);
+        },
       });
-      if (cancelled || signal.aborted) {
+      if (signal.aborted) {
         nextAttachment.detach();
         return;
       }
@@ -788,48 +835,76 @@ export function TerminalView({
       syncAppearanceNow();
       const latestGrid = terminal.appearance.grid;
       if (latestGrid.columns !== grid.columns || latestGrid.rows !== grid.rows) {
-        nextAttachment.resize(latestGrid.columns, latestGrid.rows);
+        resize(latestGrid.columns, latestGrid.rows);
       }
       propsRef.current.onAttached?.(terminal, nextAttachment);
+      for (const event of pendingEvents ?? []) handleStreamEvent(event);
+      pendingEvents = null;
     };
 
-    void open().catch((cause: unknown) => {
-      if (cancelled || signal.aborted) return;
-      const msg = cause instanceof Error ? cause.message : "Unable to initialize terminal";
-      setErrorMessage(msg);
-      propsRef.current.onError?.(msg, cause);
-    });
-
     const teardown = (): void => {
-      if (cleanedUp) return;
-      cleanedUp = true;
+      if (signal.aborted) return;
       if (teardownRef.current === teardown) teardownRef.current = null;
-      cancelled = true;
       controller.abort();
-      if (latestScrollRef.current) {
-        propsRef.current.adapter.saveScroll?.(sessionId, latestScrollRef.current);
-      }
-      for (const sub of subs) sub.dispose();
-      subs.length = 0;
-      hotkeyCleanup?.();
-      linkCleanup?.();
-      // View detach NEVER kills the underlying PTY session.
-      attachment?.detach();
+      pendingEvents = null;
+      const savedScroll = latestScrollRef.current;
+      const hotkeyCleanup = hotkeyCleanupRef.current;
+      hotkeyCleanupRef.current = null;
       attachmentRef.current = null;
       const terminalToDispose = terminal;
       terminal = null;
       terminalRef.current = null;
+      const wasReady = inputReadyRef.current;
       inputReadyRef.current = false;
-      const onBeforeDisposeHandler = propsRef.current.onBeforeDispose;
-      const notifyBeforeDispose =
-        terminalNotified && onBeforeDisposeHandler
-          ? (instance: Terminal) => onBeforeDisposeHandler(instance, sessionId)
-          : null;
-      disposeTerminalHost(terminalToDispose, notifyBeforeDispose, host);
+      const { onBeforeDispose, onReadyChange } = propsRef.current;
+      const disposers = subs.map((sub) => () => sub.dispose());
+      subs.length = 0;
+      disposers.push(
+        () => {
+          if (savedScroll) adapter.saveScroll?.(sessionId, savedScroll);
+        },
+        () => hotkeyCleanup?.(),
+        () => linkCleanup?.(),
+        () => attachment?.detach(),
+        () => {
+          if (terminalNotified && terminalToDispose) onBeforeDispose?.(terminalToDispose, sessionId);
+        },
+        () => terminalToDispose?.dispose(),
+        () => host.replaceChildren(),
+        () => {
+          if (!wasReady) return;
+          setReady(false);
+          onReadyChange?.(false);
+        },
+      );
+      disposeTerminalResources(disposers);
     };
     teardownRef.current = teardown;
+    void open().catch((cause: unknown) => {
+      if (signal.aborted) return;
+      const msg = cause instanceof Error ? cause.message : "Unable to initialize terminal";
+      let failure = cause;
+      try {
+        teardown();
+      } catch (cleanupError) {
+        failure = new AggregateError([cause, cleanupError], msg);
+      }
+      setErrorMessage(msg);
+      propsRef.current.onError?.(msg, failure);
+    });
     return teardown;
-  }, [adapter, sessionId, scrollbackLimit, lowLatency]);
+  }, [
+    adapter,
+    sessionId,
+    scrollbackLimit,
+    lowLatency,
+    loadRuntime,
+    hasPadding,
+    paddingTop,
+    paddingRight,
+    paddingBottom,
+    paddingLeft,
+  ]);
 
   // Reactive theme, viewport font size, and optional typed-override subscriptions.
   useEffect(() => {
