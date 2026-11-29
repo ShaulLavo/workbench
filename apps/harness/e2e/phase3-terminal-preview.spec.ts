@@ -230,11 +230,20 @@ test("reloads the latest toolbar route when its new document has no bridge", asy
   const address = page.getByTestId("wb-preview-url-input");
   await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
   await expect(address).toHaveValue("/start");
+  await address.fill("/pricing");
+  await address.press("Enter");
+  const back = page.getByTestId("wb-preview-back");
+  await expect(back).toBeEnabled();
   await address.fill("/earlier");
   await address.press("Enter");
   await expect(iframe.contentFrame().locator("#heading")).toHaveText("Preview route: /earlier");
   await address.fill("/toolbar-plain");
-  await address.press("Enter");
+  await back.evaluate((button) => {
+    document
+      .querySelector(".wb-preview-url-form")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    if (button instanceof HTMLButtonElement) button.click();
+  });
 
   const heading = iframe.contentFrame().locator("#remote-heading");
   await expect(heading).toHaveText("Remote route: /toolbar-plain");
@@ -243,6 +252,25 @@ test("reloads the latest toolbar route when its new document has no bridge", asy
   await page.getByTestId("wb-preview-reload").click();
   await expect(iframe).toHaveAttribute("src", /preview-remote.html.*path=%2Ftoolbar-plain/);
   await expect(heading).toHaveText("Remote route: /toolbar-plain");
+});
+
+test("keeps history usable after two quick Back commands", async ({ page }, testInfo) => {
+  await page.goto("/");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  await expect(page.locator("[data-wb-preview]")).toHaveAttribute("data-bridge-state", "bridged");
+  const address = page.getByTestId("wb-preview-url-input");
+  await address.fill("/pricing");
+  await address.press("Enter");
+  const back = page.getByTestId("wb-preview-back");
+  await expect(back).toBeEnabled();
+
+  await back.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement)) return;
+    button.click();
+    button.click();
+  });
+  await expect(address).toHaveValue("/");
+  await expect(page.getByTestId("wb-preview-forward")).toBeEnabled();
 });
 
 test("uses the configured path when returning to a previously selected adapter", async ({

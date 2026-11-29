@@ -45,6 +45,7 @@
       let activeToken = "";
       let parentOrigin = "";
       let heldNavigation;
+      let leaving = false;
 
       const heading = document.getElementById("heading");
       const portEl = document.getElementById("port");
@@ -68,7 +69,7 @@
         };
       }
 
-      function reportNavigation(target, origin, navigationId) {
+      function reportNavigation(target, origin, navigationId, hold = false) {
         const payload = {
           channel: CHANNEL,
           type: "navigate",
@@ -76,7 +77,7 @@
           navigationId,
           ...navigationState(),
         };
-        if (payload.path === "/earlier") {
+        if (hold) {
           heldNavigation = payload;
           return;
         }
@@ -103,10 +104,11 @@
           return;
         }
         if (!parentOrigin || event.origin !== parentOrigin) return;
-        if (data.token !== activeToken) return;
+        if (data.token !== activeToken || leaving) return;
         const replyOrigin = parentOrigin !== "null" ? parentOrigin : "*";
         if (data.type === "navigate" && typeof data.path === "string") {
           if (data.path === "/toolbar-plain") {
+            leaving = true;
             if (heldNavigation) event.source.postMessage(heldNavigation, replyOrigin);
             requestAnimationFrame(() => {
               location.assign("/preview-remote.html?" + new URLSearchParams({ port, path: data.path }));
@@ -118,13 +120,10 @@
             cursor += 1;
             render();
           }
-          reportNavigation(event.source, replyOrigin, data.navigationId);
-        } else if (data.type === "back" && cursor > 0) {
-          cursor -= 1;
-          render();
-          reportNavigation(event.source, replyOrigin, data.navigationId);
-        } else if (data.type === "forward" && cursor < historyStack.length - 1) {
-          cursor += 1;
+          reportNavigation(event.source, replyOrigin, data.navigationId, data.path === "/earlier");
+        } else if (data.type === "back" || data.type === "forward") {
+          const step = data.type === "back" ? -1 : 1;
+          cursor = Math.max(0, Math.min(historyStack.length - 1, cursor + step));
           render();
           reportNavigation(event.source, replyOrigin, data.navigationId);
         } else if (data.type === "reload") {

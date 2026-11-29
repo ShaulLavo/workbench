@@ -93,8 +93,9 @@ function createFrameController(
   let bridgeState: BridgeState = { kind: "unavailable" };
   let path = normalizePreviewPath(initialPath);
   let toolbarHistory = [path];
-  let navigationId = 0;
-  let pendingNavigation: { readonly id: number; readonly fallbackPath?: string } | undefined;
+  let navigationSequence = 0;
+  let pendingNavigationId: number | undefined;
+  let requestedPath: string | undefined;
   let cursor = 0;
 
   function clearBridge(): void {
@@ -159,8 +160,9 @@ function createFrameController(
     }
     if (bridgeState.kind !== "connected") return;
     if (data.type === "navigate" && typeof data.path === "string") {
-      if (data.navigationId !== pendingNavigation?.id) return;
-      pendingNavigation = undefined;
+      if (data.navigationId !== pendingNavigationId) return;
+      pendingNavigationId = undefined;
+      requestedPath = undefined;
       publishBridgeLocation(data);
       return;
     }
@@ -182,9 +184,9 @@ function createFrameController(
     type: "navigate" | "back" | "forward",
     fallbackPath?: string,
   ): void {
-    navigationId += 1;
-    pendingNavigation = { id: navigationId, fallbackPath };
-    post(token, { type, path: fallbackPath, navigationId });
+    pendingNavigationId = ++navigationSequence;
+    if (fallbackPath !== undefined) requestedPath = fallbackPath;
+    post(token, { type, path: fallbackPath, navigationId: pendingNavigationId });
   }
 
   function step(delta: -1 | 1): void {
@@ -206,8 +208,9 @@ function createFrameController(
       if (disposed) return;
       generation += 1;
       clearBridge();
-      const fallbackPath = pendingNavigation?.fallbackPath;
-      pendingNavigation = undefined;
+      const fallbackPath = requestedPath;
+      pendingNavigationId = undefined;
+      requestedPath = undefined;
       if (fallbackPath !== undefined) {
         path = fallbackPath;
         toolbarHistory = [path];
@@ -268,8 +271,8 @@ export function createBridgelessPreviewController(
 /**
  * Discovers the bridge on every document load. The document reports its path and available history
  * actions in hello-ack and navigate messages. A navigate report in response to a toolbar
- * navigate, back, or forward command echoes its navigationId. In-document navigation reports
- * omit the ID. A document that does not acknowledge hello uses toolbar history until the next load.
+ * navigate, back, or forward command echoes its navigationId, including when the path stays
+ * the same. In-document navigation reports omit the ID. A document that does not acknowledge hello uses toolbar history until the next load.
  */
 export function createPreviewBridgeController({
   expectedOrigin,

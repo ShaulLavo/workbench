@@ -221,6 +221,7 @@ describe("@shaulavo/workbench-preview", () => {
       }),
     );
     expect(events).not.toContainEqual(frameSnapshot(5173, "/earlier"));
+    controller.back();
 
     vi.useFakeTimers();
     try {
