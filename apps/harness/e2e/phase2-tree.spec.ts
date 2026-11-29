@@ -124,3 +124,122 @@ for (const host of [
     expect(errors).toEqual([]);
   });
 }
+
+test("replaces the workspace before its first indexed snapshot arrives", async ({ page }, testInfo) => {
+  await page.goto("/?tree-audit=workspaces");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
+  const active = page.getByRole("tree", { name: "Active workspace" });
+  const neighbor = page.getByRole("tree", { name: "Neighbor workspace" });
+
+  await expect(active.getByRole("treeitem", { name: "first.txt" })).toBeVisible();
+  await active.getByRole("treeitem", { name: "shared.txt" }).click();
+  await expect(active.getByRole("treeitem", { name: "shared.txt" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Switch workspace" }).click();
+  await expect(active.getByRole("treeitem")).toHaveCount(0);
+  await expect(neighbor.getByRole("treeitem", { name: "shared.txt" })).toBeVisible();
+  await page.getByRole("button", { name: "Load workspace" }).click();
+  await expect(active.getByRole("treeitem", { name: "second.txt" })).toBeVisible();
+  await expect(active.getByRole("treeitem", { name: "shared.txt" })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
+});
+
+test("touch drag hit testing is scoped to the source workspace", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "webkit-touch");
+  await page.goto("/?tree-audit=workspaces");
+  await page.getByTestId("mobile-pane-explorer").tap();
+  const active = page.getByRole("tree", { name: "Active workspace" });
+  const neighbor = page.getByRole("tree", { name: "Neighbor workspace" });
+  const source = active.getByRole("treeitem", { name: "shared.txt" });
+
+  async function touchDragTo(dest: ReturnType<typeof source.getByRole>, pointerId: number): Promise<void> {
+    const start = await source.boundingBox();
+    const end = await dest.boundingBox();
+    if (!start || !end) throw new Error("Expected visible drag endpoints");
+    const position = (box: typeof start) => ({ clientX: box.x + 24, clientY: box.y + box.height / 2 });
+    const pointer = { bubbles: true, cancelable: true, pointerType: "touch", pointerId };
+    await source.dispatchEvent("pointerdown", { ...pointer, ...position(start) });
+    await expect(active).toHaveAttribute("data-touch-dragging", "true");
+    await source.dispatchEvent("pointermove", { ...pointer, ...position(end) });
+    await source.dispatchEvent("pointerup", { ...pointer, ...position(end) });
+    await expect(active).not.toHaveAttribute("data-touch-dragging", "true");
+  }
+
+  await touchDragTo(neighbor.getByRole("treeitem", { name: "dest" }), 1);
+  await expect(source).toBeVisible();
+  await expect(neighbor.getByRole("treeitem", { name: "shared.txt" })).toBeVisible();
+  await touchDragTo(active.getByRole("treeitem", { name: "dest" }), 2);
+  await expect(active.getByTestId("wb-tree-row-dest/shared.txt")).toBeVisible();
+});
+
+test("context-menu delete uses visible targets and retries only unfinished paths", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch");
+  await page.goto("/?tree-audit=delete");
+  const tree = page.getByRole("tree", { name: "Delete workspace" });
+  const alpha = tree.getByRole("treeitem", { name: "alpha.txt" });
+  const beta = tree.getByRole("treeitem", { name: "beta.txt" });
+  const gamma = tree.getByRole("treeitem", { name: "gamma.txt" });
+  await alpha.focus();
+  await page.keyboard.press("Control+a");
+  await page.getByRole("textbox", { name: "Filter files" }).fill("alpha");
+  await alpha.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const dialog = page.getByRole("alertdialog");
+  const paths = dialog.getByLabel("Paths to delete");
+  await expect(paths).toHaveText("alpha.txt");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("textbox", { name: "Filter files" }).fill("");
+  await gamma.click({ modifiers: ["Control"] });
+  await beta.focus();
+  await page.keyboard.press("Delete");
+  await expect(paths).toHaveText(/alpha.txt\s+beta.txt/);
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Beta is busy");
+  await expect(paths).toHaveText("beta.txt");
+  await dialog.getByRole("button", { name: "Retry" }).click();
+
+  await expect(dialog).toBeHidden();
+  await expect(beta).toHaveCount(0);
+  await expect(alpha).toBeVisible();
+  await expect(gamma).toBeVisible();
+});
+
+test("keeps a 50,000-row selection windowed during a bulk drag", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium-desktop");
+  await page.goto("/?tree-audit=scale");
+  const tree = page.getByRole("tree", { name: "Large workspace" });
+  const source = tree.getByTestId("wb-tree-row-file-00000.txt");
+  const dest = tree.getByTestId("wb-tree-row-dest");
+  await source.focus();
+  await page.keyboard.press("Control+a");
+  await dest.click({ modifiers: ["Control"] });
+  await expect(source).toHaveAttribute("aria-selected", "true");
+  await expect(dest).toHaveAttribute("aria-selected", "false");
+
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+  try {
+    await source.dispatchEvent("dragstart", { dataTransfer });
+    await dest.dispatchEvent("dragover", { dataTransfer });
+    await expect(dest).toHaveAttribute("data-drop-target", "true");
+    expect(await tree.getByRole("treeitem").count()).toBeLessThan(120);
+    await tree.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(tree.getByTestId("wb-tree-row-file-49999.txt")).toBeInViewport();
+    await expect(source).toHaveCount(1);
+    expect(await tree.getByRole("treeitem").count()).toBeLessThan(120);
+    await tree.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await dest.dispatchEvent("drop", { dataTransfer });
+  } finally {
+    await dataTransfer.dispose();
+  }
+  await expect(tree.getByTestId("wb-tree-row-dest/file-00000.txt")).toBeVisible();
+  await expect(source).toHaveCount(0);
+  expect(await tree.getByRole("treeitem").count()).toBeLessThan(120);
+});

@@ -340,4 +340,12 @@
       transition: none;
     }
   }
+  .wb-tree-delete-paths {
+    max-height: 12rem;
+    overflow: auto;
+    margin: 0;
+    font: inherit;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
 }

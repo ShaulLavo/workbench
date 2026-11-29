@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { cx } from "../utils/cx";
 import { useWorkbenchPortalContainer } from "./portal";
@@ -7,6 +7,7 @@ export interface ConfirmDialogProps {
   readonly open: boolean;
   readonly title: string;
   readonly description: string;
+  readonly details?: ReactNode;
   readonly confirmLabel?: string;
   readonly cancelLabel?: string;
   readonly danger?: boolean;
@@ -25,6 +26,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  details,
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
   danger = false,
@@ -52,6 +54,7 @@ export function ConfirmDialog({
         >
           <AlertDialog.Title className="wb-dialog-title">{title}</AlertDialog.Title>
           <AlertDialog.Description className="wb-dialog-description">{description}</AlertDialog.Description>
+          {details}
           {error ? (
             <p className="wb-dialog-error" role="alert" data-testid="wb-confirm-error">
               {error}

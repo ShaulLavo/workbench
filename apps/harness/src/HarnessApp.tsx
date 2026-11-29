@@ -52,6 +52,7 @@ import {
 } from "./editor-fixture";
 import { createBridgedHarnessPreviewAdapter, createRemoteHarnessPreviewAdapter } from "./preview-fixture";
 import { createHarnessTerminalBundle } from "./terminal-fixture";
+import { TreeAuditFixture } from "./tree-audit-fixture";
 import {
   create50kScaleTree,
   createDemoIndexedTree,
@@ -298,6 +299,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
       : match.preview.toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase()),
   );
 
+  const treeAudit = new URLSearchParams(window.location.search).get("tree-audit");
   const explorerPane =
     sidebarView === "search" ? (
       <SearchPanel
@@ -347,18 +349,21 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
           </div>
         }
       >
-        <FileTreeView
-          key={treeMode}
-          model={treeBundle.model}
-          adapter={treeBundle.adapter}
-          onOpenFile={(path, decision) => {
-            onTabActivate(path, decision);
-            if (phoneShell) layout.setMobileActivePane("editor");
-          }}
-          onError={(message) => {
-            toastStore.push({ id: "tree-error", tone: "error", title: message });
-          }}
-        />
+        {treeAudit ? (
+          <TreeAuditFixture scenario={treeAudit} />
+        ) : (
+          <FileTreeView
+            model={treeBundle.model}
+            adapter={treeBundle.adapter}
+            onOpenFile={(path, decision) => {
+              onTabActivate(path, decision);
+              if (phoneShell) layout.setMobileActivePane("editor");
+            }}
+            onError={(message) => {
+              toastStore.push({ id: "tree-error", tone: "error", title: message });
+            }}
+          />
+        )}
       </ToolPane>
     );
 

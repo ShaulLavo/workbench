@@ -1,5 +1,6 @@
 import {
   DEFAULT_PANE_GEOMETRY,
+  createSubscribable,
   type DocumentConflict,
   type EditorDocumentAdapter,
   type EditorGroupAdapter,
@@ -18,22 +19,6 @@ import {
 } from "@shaulavo/workbench/core";
 import type { ComposerMentionItem, ComposerSlashCommand } from "@shaulavo/workbench/editor/composer";
 import { createBridgelessPreviewController } from "@shaulavo/workbench/preview";
-
-function cell<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(fn) {
-      listeners.add(fn);
-      return () => void listeners.delete(fn);
-    },
-    set(next: T) {
-      value = next;
-      for (const fn of listeners) fn();
-    },
-  };
-}
 
 export interface AgentMessage {
   readonly id: string;
@@ -80,53 +65,77 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
   const addParents = (p: string): void => {
     for (let i = p.indexOf("/"); i !== -1; i = p.indexOf("/", i + 1)) dirs.add(p.slice(0, i));
   };
-  const buildSnap = (): IndexedTreeSnapshot => {
+  const buildSnap = (revision = treeRev): IndexedTreeSnapshot => {
     const entries: { readonly path: string; readonly kind: "file" | "directory" }[] = [];
     for (const d of dirs) entries.push({ path: d, kind: "directory" });
     for (const p of files.keys()) entries.push({ path: p, kind: "file" });
-    return { revision: treeRev, entries, loadedDirectoryPaths: new Set(["", ...dirs]) };
+    return { revision, entries, loadedDirectoryPaths: new Set(["", ...dirs]) };
   };
-  const treeSnap = cell(buildSnap());
-  const pushTree = (): void => {
-    treeRev += 1;
-    treeSnap.set(buildSnap());
+  const treeSnap = createSubscribable(buildSnap());
+  const pushTree = () => treeSnap.set(buildSnap(++treeRev));
+  const identities = new Map<string, string>();
+  let nextIdentity = 0;
+  const retireIdentities = (path: string): void => {
+    for (const key of identities.keys()) {
+      if (key === path || key.startsWith(`${path}/`)) identities.delete(key);
+    }
   };
-  const rebasePrefix = (p: string, from: string, to: string): string =>
-    p === from ? to : `${to}${p.slice(from.length)}`;
 
   const fs: FileSystemAdapter = {
     workspaceId: "vibe-builder",
-    writable: cell(true),
+    writable: createSubscribable(true),
     listFiles: async () => Array.from(files.keys()),
     readText: async (p) => files.get(p)?.text,
     createFile: async (p, content = "") => {
+      if (files.has(p) || dirs.has(p)) throw new Error(`${p} already exists`);
       const text = typeof content === "string" ? content : new TextDecoder().decode(content);
       addParents(p);
       files.set(p, { text, rev: 1 });
       pushTree();
     },
     createDirectory: async (p) => {
+      if (files.has(p) || dirs.has(p)) throw new Error(`${p} already exists`);
       addParents(p);
       dirs.add(p);
       pushTree();
     },
     move: async (from, to) => {
+      if (files.has(to) || dirs.has(to)) throw new Error(`${to} already exists`);
       const prefix = `${from}/`;
       const movedFiles = Array.from(files.entries()).filter(([p]) => p === from || p.startsWith(prefix));
       const movedDirs = Array.from(dirs).filter((d) => d === from || d.startsWith(prefix));
       if (movedFiles.length === 0 && movedDirs.length === 0) return;
       addParents(to);
+      retireIdentities(from);
       for (const [p] of movedFiles) files.delete(p);
-      for (const [p, entry] of movedFiles) files.set(rebasePrefix(p, from, to), entry);
+      for (const [p, entry] of movedFiles) files.set(to + p.slice(from.length), entry);
       for (const d of movedDirs) dirs.delete(d);
-      for (const d of movedDirs) dirs.add(rebasePrefix(d, from, to));
+      for (const d of movedDirs) dirs.add(to + d.slice(from.length));
       pushTree();
     },
     remove: async (p) => {
+      retireIdentities(p);
       const prefix = `${p}/`;
       for (const k of Array.from(files.keys())) if (k === p || k.startsWith(prefix)) files.delete(k);
       for (const d of Array.from(dirs)) if (d === p || d.startsWith(prefix)) dirs.delete(d);
       pushTree();
+    },
+    checkedDelete: {
+      async getIdentities(paths) {
+        return new Map(
+          paths.flatMap((path): [string, string][] => {
+            if (!files.has(path) && !dirs.has(path)) return [];
+            const identity = identities.get(path) ?? String(++nextIdentity);
+            identities.set(path, identity);
+            return [[path, identity]];
+          }),
+        );
+      },
+      async remove(path, identity) {
+        if (identities.get(path) !== identity) return "changed";
+        await fs.remove(path);
+        return "removed";
+      },
     },
     indexed: {
       snapshot: treeSnap,
@@ -135,7 +144,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     },
   };
 
-  const noConflict = cell<DocumentConflict | undefined>(undefined);
+  const noConflict = createSubscribable<DocumentConflict | undefined>(undefined);
   const documents: EditorDocumentAdapter = {
     getConflict: () => noConflict,
     loadDocument: async (id) => {
@@ -155,7 +164,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     save: async () => undefined,
   };
 
-  const groupsState = cell<EditorGroupsSnapshot>({
+  const groupsState = createSubscribable<EditorGroupsSnapshot>({
     activeGroupId: "main",
     root: {
       kind: "group",
@@ -187,14 +196,14 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
   };
 
   const termListeners = new Set<(event: TerminalStreamEvent) => void>();
-  const sessions = cell<readonly TerminalSessionInfo[]>([
+  const sessions = createSubscribable<readonly TerminalSessionInfo[]>([
     { id: "sandbox-1", title: "sandbox", status: "running" },
   ]);
-  const activeId = cell<string | undefined>("sandbox-1");
+  const activeId = createSubscribable<string | undefined>("sandbox-1");
   const terminal: TerminalAdapter = {
     sessions,
     activeId,
-    splitId: cell<string | undefined>(undefined),
+    splitId: createSubscribable<string | undefined>(undefined),
     createSession: async () => "sandbox-1",
     closeSession: async () => undefined,
     selectSession: (id) => activeId.set(id),
@@ -219,7 +228,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     `/remote-preview.html?port=${port}&path=${encodeURIComponent(path)}`;
   const preview: PreviewAdapter = {
     kind: "remote",
-    servers: cell([{ port: 3000, label: "sandbox" }]),
+    servers: createSubscribable([{ port: 3000, label: "sandbox" }]),
     whenReady: async () => undefined,
     frameUrl,
     tabUrl: frameUrl,
@@ -229,13 +238,13 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     onReloadNeeded: (fn) => (reloadListeners.add(fn), () => void reloadListeners.delete(fn)),
   };
 
-  const geometry = cell<GlobalPaneGeometry>({
+  const geometry = createSubscribable<GlobalPaneGeometry>({
     ...DEFAULT_PANE_GEOMETRY,
     explorerWidthPx: 220,
     previewFraction: 0.34,
     terminalHeightPx: 180,
   });
-  const mobilePane = cell<WorkbenchPaneId>("editor");
+  const mobilePane = createSubscribable<WorkbenchPaneId>("editor");
   const layout: LayoutAdapter = {
     geometry,
     setGeometry: geometry.set,
@@ -244,7 +253,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     setMobileActivePane: mobilePane.set,
   };
 
-  const messages = cell<readonly AgentMessage[]>([
+  const messages = createSubscribable<readonly AgentMessage[]>([
     {
       id: "welcome",
       role: "assistant",

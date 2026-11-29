@@ -263,6 +263,43 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(host.querySelector('[data-testid="wb-tree-row-new.ts"]')).not.toBeNull();
   });
 
+  it("settles only its own mutation when a shared model's view remounts", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const move = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const adapter: FileSystemAdapter = {
+      ...createDeferredClosedDirAdapter().adapter,
+      lazy: undefined,
+      move,
+    };
+    const model = new FileTreeModel({ paths: ["first.ts", "second.ts"] });
+    const view = (key: string) => <FileTreeView key={key} model={model} adapter={adapter} />;
+    const host = mount(view("first"));
+    function rename(path: string, to: string): void {
+      act(() => model.setDraft({ mode: "rename", path }));
+      const field = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]');
+      expect(field).not.toBeNull();
+      act(() => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setValue?.call(field, to);
+        field?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      act(() => field?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    }
+
+    rename("first.ts", "new-first.ts");
+    rerender(view("second"));
+    rename("second.ts", "new-second.ts");
+    expect(model.index.getPendingOptimistic()).toHaveLength(2);
+    await act(async () => first.reject(new Error("first failed")));
+    expect(model.index.hasPath("first.ts")).toBe(true);
+    expect(model.index.hasPath("new-second.ts")).toBe(true);
+    expect(model.index.getPendingOptimistic()).toHaveLength(1);
+    await act(async () => second.resolve());
+    expect(model.index.getConfirmedKind("new-second.ts")).toBe("file");
+    expect(model.index.getPendingOptimistic()).toHaveLength(0);
+  });
+
   it("renders virtualized rows, navigates with keyboard moving real DOM focus, and opens files", () => {
     const git: FileTreeGitState = {
       statusByPath: new Map([["src/App.tsx", "modified"]]),
@@ -536,7 +573,7 @@ describe("@shaulavo/workbench-tree React view", () => {
         await Promise.resolve();
       });
       expect(move).toHaveBeenCalledTimes(1);
-      expect(move).toHaveBeenCalledWith("note.md", "dest/note.md");
+      expect(move).toHaveBeenCalledWith("note.md", "dest/note.md", { operationId: expect.any(String) });
       elementFromPointSpy.mockRestore();
 
       // Touch drag hovered over dest but released outside tree MUST NOT commit a move.

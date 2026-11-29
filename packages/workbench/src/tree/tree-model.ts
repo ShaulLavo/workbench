@@ -1,6 +1,7 @@
 import type {
   EntryKind,
   FileTreeGitState,
+  FileTreeSourceAdapter,
   GitStatusCode,
   IndexedTreePatch,
   IndexedTreeSnapshot,
@@ -438,7 +439,10 @@ export function rangeBetween(rows: readonly TreeRow[], from: string, to: string)
 
 /** Filters out paths nested inside another path in the same selection. */
 export function topLevelPaths(paths: readonly string[]): string[] {
-  return paths.filter((path) => !paths.some((other) => other !== path && isInside(path, other)));
+  const selected = new Set(paths);
+  return Array.from(selected).filter(
+    (path) => !(path && selected.has("")) && !ancestorsOf(path).some((parent) => selected.has(parent)),
+  );
 }
 
 /** True when every path can legally move into `directory`. */
@@ -484,6 +488,10 @@ export interface FileTreeStateSnapshot {
 export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   readonly index: FileTreeIndex;
   private expanded: Set<string>;
+  private source:
+    | { readonly adapter: FileTreeSourceAdapter | undefined; readonly workspaceId: string | undefined }
+    | undefined;
+  private indexedError: string | undefined;
   private selected: Set<string>;
   private selectionAnchor: string | undefined;
   private focusedPath: string | undefined;
@@ -512,6 +520,35 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.git = options?.git;
   }
 
+  connectSource(adapter: FileTreeSourceAdapter | undefined): void {
+    if (this.source && this.isSource(adapter)) return;
+    const previous = this.source;
+    this.source = { adapter, workspaceId: adapter?.workspaceId };
+    if (!previous) return;
+    this.index.reset();
+    this.expanded = new Set();
+    this.selected = new Set();
+    this.selectionAnchor = undefined;
+    this.focusedPath = undefined;
+    this.focusModality = "pointer";
+    this.filter = "";
+    this.filterIndex = null;
+    this.draft = undefined;
+    this.git = undefined;
+    this.indexedError = undefined;
+    this.emit();
+  }
+
+  isSource(adapter: FileTreeSourceAdapter | undefined): boolean {
+    return this.source?.adapter === adapter && this.source?.workspaceId === adapter?.workspaceId;
+  }
+
+  setIndexedError(message: string | undefined): void {
+    if (message === this.indexedError) return;
+    this.indexedError = message;
+    this.emit();
+  }
+
   getSnapshot = (): FileTreeStateSnapshot => {
     if (this.snapshot) return this.snapshot;
     const rows = computeVisibleRows(this.index, this.expanded, this.draft, {
@@ -522,6 +559,17 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
       selected: this.selected,
       focusedPath: this.focusedPath,
     });
+    if (this.indexedError) {
+      rows.unshift({
+        type: "error",
+        key: "\0indexed-resync",
+        directory: "",
+        depth: 0,
+        ancestorPaths: [],
+        message: this.indexedError,
+        retryable: true,
+      });
+    }
     this.snapshot = {
       rows,
       revision: this.index.revision,
@@ -719,30 +767,33 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   private reconcileSelectionAndFocus(): void {
+    const hasPath = (path: string) =>
+      this.index.hasPath(path) || this.index.getConfirmedKind(path) !== undefined;
     if (this.selected.size > 0) {
       let changed = false;
       const next = new Set<string>();
       for (const path of this.selected) {
-        if (this.index.hasPath(path)) next.add(path);
+        if (hasPath(path)) next.add(path);
         else changed = true;
       }
       if (changed) this.selected = next;
     }
-    if (this.selectionAnchor && !this.index.hasPath(this.selectionAnchor)) {
+    if (this.selectionAnchor && !hasPath(this.selectionAnchor)) {
       this.selectionAnchor = undefined;
     }
-    if (this.focusedPath && !this.index.hasPath(this.focusedPath)) {
+    if (this.focusedPath && !hasPath(this.focusedPath)) {
       this.focusedPath = undefined;
     }
-    if (this.draft?.mode === "rename" && !this.index.hasPath(this.draft.path)) {
+    if (this.draft?.mode === "rename" && !hasPath(this.draft.path)) {
       this.draft = undefined;
     }
   }
 
   private pruneRemovedPaths(removedPaths: readonly string[]): void {
-    const normalized = removedPaths.map(normalizeTreePath).filter(Boolean);
-    if (normalized.length === 0) return;
-    const isRemoved = (path: string): boolean => normalized.some((removed) => isSameOrInside(path, removed));
+    const normalized = new Set(removedPaths.map(normalizeTreePath).filter(Boolean));
+    if (normalized.size === 0) return;
+    const isRemoved = (path: string): boolean =>
+      normalized.has(path) || ancestorsOf(path).some((parent) => normalized.has(parent));
     if (this.selected.size > 0) {
       let changed = false;
       const next = new Set<string>();
@@ -764,18 +815,19 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   private rebaseMovedPaths(moves: readonly { readonly from: string; readonly to: string }[]): void {
-    const normalizedMoves = moves
-      .map((move) => ({ from: normalizeTreePath(move.from), to: normalizeTreePath(move.to) }))
-      .filter((move) => move.from.length > 0 && move.to.length > 0);
-    if (normalizedMoves.length === 0) return;
+    const destinations = new Map<string, string>();
+    for (const move of moves) {
+      const from = normalizeTreePath(move.from);
+      const to = normalizeTreePath(move.to);
+      if (from && to) destinations.set(from, to);
+    }
+    if (destinations.size === 0) return;
     const rebase = (path: string): string => {
-      let current = path;
-      for (const move of normalizedMoves) {
-        if (isSameOrInside(current, move.from)) {
-          current = move.to + current.slice(move.from.length);
-        }
+      for (let source = path; source; source = parentOf(source)) {
+        const target = destinations.get(source);
+        if (target) return target + path.slice(source.length);
       }
-      return current;
+      return path;
     };
     if (this.selected.size > 0) {
       let changed = false;
@@ -801,16 +853,25 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.emit();
   }
 
-  replaceSnapshot(snapshot: IndexedTreeSnapshot): void {
-    this.index.replaceSnapshot(snapshot);
+  replaceSnapshot(snapshot: IndexedTreeSnapshot): boolean {
+    if (!this.index.replaceSnapshot(snapshot)) return false;
     this.reconcileSelectionAndFocus();
     this.emit();
+    return true;
   }
 
   applyPatch(patch: IndexedTreePatch): PatchApplyResult {
     const result = this.index.applyPatch(patch);
     if (result.status === "applied") {
-      if (patch.kind === "move") this.rebaseMovedPaths(patch.moves);
+      if (patch.kind === "move") {
+        this.applyPathOperations(
+          patch.moves.map(({ from, to }) => ({
+            kind: "move",
+            from: normalizeTreePath(from),
+            to: normalizeTreePath(to),
+          })),
+        );
+      }
       this.reconcileSelectionAndFocus();
       this.emit();
     }

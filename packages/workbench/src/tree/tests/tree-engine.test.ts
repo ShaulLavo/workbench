@@ -144,6 +144,19 @@ describe("@shaulavo/workbench-tree engine", () => {
     }
   });
 
+  it("rejects invalid workspace segments while accepting outer path markers", () => {
+    const index = FileTreeIndex.fromPaths([
+      "/src/",
+      "/src/valid.ts",
+      "src/../escape.ts",
+      "src/./wrong.ts",
+      "src//duplicate.ts",
+      "src/back\\slash.ts",
+    ]);
+    expect(index.getChildren("src")).toEqual([{ kind: "file", name: "valid.ts" }]);
+    expect(index.entryCount).toBe(2);
+  });
+
   it("coalesces indexed gaps and ignores an older resync snapshot", async () => {
     const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>({
       revision: 1,
@@ -183,6 +196,146 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(model.index.hasPath("rev-5.ts")).toBe(true);
   });
 
+  it("retires every missing entry when an updated lazy listing removes adjacent siblings", () => {
+    const index = FileTreeIndex.fromPaths(["first/", "first/nested.ts", "second.ts", "stay.ts"]);
+    index.setLazyDirectoryState("", {
+      status: "loaded",
+      entries: [{ name: "stay.ts", kind: "file" }],
+    });
+    expect(index.getChildren("")).toEqual([{ name: "stay.ts", kind: "file" }]);
+    expect(index.hasPath("first/nested.ts")).toBe(false);
+    expect(index.hasPath("second.ts")).toBe(false);
+    expect(index.entryCount).toBe(1);
+  });
+
+  it("keeps a failed lazy reload stale and ignores any result from an invalidated generation", async () => {
+    const root = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "folder", kind: "directory" }],
+    });
+    const folder = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "old.ts", kind: "file" }],
+    });
+    let invalidate: (event: LazyInvalidationEvent) => void = () => {};
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const loadDirectory = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockImplementation(async () => {
+        folder.set({ status: "loaded", entries: [{ name: "current.ts", kind: "file" }] });
+      });
+    const model = new FileTreeModel({ initialExpanded: ["folder"] });
+    const bound = bindFileSystemAdapter(model, {
+      listFiles: async () => [],
+      lazy: {
+        getDirectoryState: (dir) => (dir ? folder : root),
+        loadDirectory,
+        subscribeInvalidation(listener) {
+          invalidate = listener;
+          return () => {};
+        },
+      },
+    });
+    expect(model.index.hasPath("folder/old.ts")).toBe(true);
+    const event = { directories: ["folder"], moves: [], removed: [], reset: false };
+    invalidate(event);
+    const pending = bound.ensureDirectoryLoaded("folder");
+    invalidate(event);
+    folder.set({ status: "loaded", entries: [{ name: "obsolete.ts", kind: "file" }] });
+    first.resolve();
+    await vi.waitFor(() => expect(loadDirectory).toHaveBeenCalledTimes(2));
+    expect(model.index.hasPath("folder/obsolete.ts")).toBe(false);
+    second.reject(new Error("offline"));
+    await pending;
+    expect(bound.isDirectoryStale("folder")).toBe(true);
+    expect(model.index.getDirectoryLoadState("folder")).toEqual({
+      status: "error",
+      message: "offline",
+      retryable: true,
+    });
+    await bound.ensureDirectoryLoaded("folder", { force: true });
+    expect(bound.isDirectoryStale("folder")).toBe(false);
+    expect(model.index.hasPath("folder/current.ts")).toBe(true);
+    bound.dispose();
+  });
+
+  it("reports a rejected indexed resync, retries it once, and ignores completion after disposal", async () => {
+    const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>({
+      revision: 1,
+      entries: [],
+      loadedDirectoryPaths: new Set([""]),
+    });
+    const retry = Promise.withResolvers<void>();
+    const requestResync = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(retry.promise);
+    let emit: (patch: IndexedTreePatch) => void = () => {};
+    const model = new FileTreeModel();
+    const bound = bindFileSystemAdapter(model, {
+      listFiles: async () => [],
+      indexed: {
+        snapshot,
+        subscribePatches(listener) {
+          emit = listener;
+          return () => {};
+        },
+        requestResync,
+      },
+    });
+    emit({ kind: "reset", nextRevision: 3 });
+    await bound.requestResync();
+    expect(model.getSnapshot().rows).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        message: "offline",
+        retryable: true,
+      }),
+    );
+    const pending = bound.requestResync();
+    expect(requestResync).toHaveBeenCalledTimes(2);
+    bound.dispose();
+    snapshot.set({ revision: 3, entries: [], loadedDirectoryPaths: new Set([""]) });
+    retry.reject(new Error("after disposal"));
+    await pending;
+    expect(model.index.revision).toBe(1);
+    expect(model.getSnapshot().rows).toContainEqual(expect.objectContaining({ message: "offline" }));
+  });
+
+  it("keeps two batches on the same path independent through matching and unrelated patches", () => {
+    const index = FileTreeIndex.fromPaths(["same.ts"], { revision: 1 });
+    const first = index.beginOptimistic([{ kind: "delete", path: "same.ts" }]);
+    const second = index.beginOptimistic([{ kind: "create", path: "same.ts", entryKind: "file" }]);
+    index.applyPatch({ kind: "delete", baseRevision: 1, nextRevision: 2, path: "same.ts" });
+    index.replaceSnapshot({ revision: 3, entries: [], loadedDirectoryPaths: new Set([""]) });
+    expect(index.getPendingOptimistic().map(({ id }) => id)).toEqual([first, second]);
+    index.finishOptimistic(first);
+    expect(index.hasPath("same.ts")).toBe(true);
+    expect(index.getPendingOptimistic().map(({ id }) => id)).toEqual([second]);
+    index.finishOptimistic(second);
+    expect(index.hasPath("same.ts")).toBe(false);
+  });
+
+  it("preserves the projected child list through all echoed patches in a bulk edit", () => {
+    const paths = Array.from({ length: 200 }, (_, i) => `item-${i}.ts`);
+    const index = FileTreeIndex.fromPaths(paths);
+    const operationId = index.beginOptimistic(paths.map((path) => ({ kind: "delete", path })));
+    const projected = index.getChildren("");
+    for (const path of paths) {
+      const baseRevision = index.revision;
+      expect(
+        index.applyPatch({ kind: "delete", path, operationId, baseRevision, nextRevision: baseRevision + 1 })
+          .status,
+      ).toBe("acknowledged");
+      expect(index.getChildren("")).toBe(projected);
+    }
+    index.finishOptimistic(operationId);
+    expect(index.entryCount).toBe(0);
+  });
+
   it("prepares deterministic sorted trees, preserves empty directories, and remounts in O(1)", () => {
     const prepared = prepareFileTreeInput([
       "src/z.ts",
@@ -216,7 +369,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     });
 
     // Apply an optimistic create alongside a concurrent confirmed server patch.
-    index.applyOptimistic("opt-1", { kind: "create", path: "draft.ts", entryKind: "file" });
+    const draftId = index.beginOptimistic([{ kind: "create", path: "draft.ts", entryKind: "file" }]);
     expect(index.hasPath("draft.ts")).toBe(true);
 
     const patchResult = index.applyPatch({
@@ -230,12 +383,11 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(index.getPendingOptimistic()).toHaveLength(1);
 
     // Roll back the failed optimistic mutation: confirmed server.ts MUST survive.
-    index.rollbackOptimistic("opt-1");
+    index.finishOptimistic(draftId);
     expect(index.hasPath("draft.ts")).toBe(false);
     expect(index.hasPath("src/server.ts")).toBe(true);
 
-    // Root-level create settles once confirmed patch arrives.
-    index.applyOptimistic("opt-2", { kind: "create", path: "notes.md", entryKind: "file" });
+    const noteId = index.beginOptimistic([{ kind: "create", path: "notes.md", entryKind: "file" }]);
     expect(index.getPendingOptimistic()).toHaveLength(1);
     index.applyPatch({
       kind: "create",
@@ -244,6 +396,8 @@ describe("@shaulavo/workbench-tree engine", () => {
       path: "notes.md",
       entryKind: "file",
     });
+    expect(index.getPendingOptimistic()).toHaveLength(1);
+    index.finishOptimistic(noteId);
     expect(index.getPendingOptimistic()).toHaveLength(0);
     expect(index.hasPath("notes.md")).toBe(true);
 
@@ -441,11 +595,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       entries: [{ path: "remote", kind: "directory" }],
       loadedDirectoryPaths: new Set([""]),
     });
-    index.applyOptimistic(
-      "opt-remote",
-      { kind: "create", path: "remote/new.ts", entryKind: "file" },
-      { inFlight: true },
-    );
+    index.beginOptimistic([{ kind: "create", path: "remote/new.ts", entryKind: "file" }]);
     expect(index.hasPath("remote/new.ts")).toBe(true);
 
     // Unrelated patch adding README.md must NOT discard pending remote/new.ts.
@@ -570,7 +720,7 @@ describe("@shaulavo/workbench-tree engine", () => {
 
     // Optimistic delete of `docs` must NOT retire `docs` lazy subscription on parent refresh.
     await bound.ensureDirectoryLoaded("docs");
-    model.index.applyOptimistic("opt-del-docs", { kind: "delete", path: "docs" }, { inFlight: true });
+    const deleteId = model.index.beginOptimistic([{ kind: "delete", path: "docs" }]);
     rootState.set({
       status: "loaded",
       entries: [
@@ -578,7 +728,7 @@ describe("@shaulavo/workbench-tree engine", () => {
         { name: "sub", kind: "file" },
       ],
     });
-    model.index.rollbackOptimistic("opt-del-docs");
+    model.index.finishOptimistic(deleteId);
     docsState.set({ status: "loaded", entries: [{ name: "after-rollback.md", kind: "file" }] });
     expect(model.index.hasPath("docs/after-rollback.md")).toBe(true);
 
@@ -643,6 +793,8 @@ describe("@shaulavo/workbench-tree engine", () => {
             rootState.set({ status: "loaded", entries });
           } else if (dir === "guide") {
             guideState.set({ status: "loaded", entries: [{ name: "readme.md", kind: "file" }] });
+          } else if (dir === "seeded") {
+            seededState.set({ status: "loaded", entries: [{ name: "auto.ts", kind: "file" }] });
           } else if (dir === "late") {
             lateState.set({ status: "loaded", entries: [{ name: "arrived.ts", kind: "file" }] });
           }
@@ -665,7 +817,7 @@ describe("@shaulavo/workbench-tree engine", () => {
 
     // Expanding a confirmed directory programmatically (e.g., rebased after rename) loads it.
     model.setExpanded("guide", true);
-    await Promise.resolve();
+    await bound.ensureDirectoryLoaded("guide");
     expect(loaded).toEqual(["guide"]);
     expect(model.index.hasPath("guide/readme.md")).toBe(true);
 
@@ -680,7 +832,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     for (const listener of invListeners) {
       listener({ directories: [], reset: true, moves: [], removed: [] });
     }
-    await Promise.resolve();
+    await bound.ensureDirectoryLoaded("");
     expect(loaded).toEqual(["", "guide", "seeded"]);
 
     // Root-only invalidation publishing a previously absent expanded directory subscribes and loads it once.
@@ -690,7 +842,8 @@ describe("@shaulavo/workbench-tree engine", () => {
     for (const listener of invListeners) {
       listener({ directories: [""], reset: false, moves: [], removed: [] });
     }
-    await Promise.resolve();
+    await bound.ensureDirectoryLoaded("");
+    await bound.ensureDirectoryLoaded("late");
     expect(loaded).toEqual(["", "late"]);
     expect(model.index.hasPath("late/arrived.ts")).toBe(true);
 
@@ -740,9 +893,9 @@ describe("@shaulavo/workbench-tree engine", () => {
     // Temporary absence via notifyIndexChange (e.g., optimistic delete rollback or lazy reset) preserves state.
     model.select("other.ts", "replace", "keyboard");
     model.setDraft({ mode: "rename", path: "other.ts" });
-    model.index.applyOptimistic("opt-del", { kind: "delete", path: "other.ts" }, { inFlight: true });
+    const deleteId = model.index.beginOptimistic([{ kind: "delete", path: "other.ts" }]);
     model.notifyIndexChange();
-    model.index.rollbackOptimistic("opt-del");
+    model.index.finishOptimistic(deleteId);
     model.notifyIndexChange();
     expect(model.getSnapshot().focusedPath).toBe("other.ts");
     expect(model.getSelectedPaths()).toEqual(["other.ts"]);
