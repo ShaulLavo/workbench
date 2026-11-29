@@ -44,6 +44,9 @@ export function createDerivedSubscribable<TInput, TOutput>(
 ): Subscribable<TOutput> {
   let lastInput = source.getSnapshot();
   let lastOutput = project(lastInput);
+  let published = lastOutput;
+  let stopSource: (() => void) | undefined;
+  const listeners = new Set<() => void>();
 
   const recompute = (): TOutput => {
     const currentInput = source.getSnapshot();
@@ -54,14 +57,29 @@ export function createDerivedSubscribable<TInput, TOutput>(
     return lastOutput;
   };
 
+  const publish = (): void => {
+    const next = recompute();
+    if (equals(published, next)) return;
+    published = next;
+    for (const listener of Array.from(listeners)) {
+      if (listeners.has(listener)) listener();
+    }
+  };
+
   return {
     getSnapshot: recompute,
     subscribe(listener) {
-      return source.subscribe(() => {
-        const previous = lastOutput;
-        const next = recompute();
-        if (!equals(previous, next)) listener();
-      });
+      const notify = () => listener();
+      listeners.add(notify);
+      if (listeners.size === 1) {
+        published = recompute();
+        stopSource = source.subscribe(publish);
+      }
+      return () => {
+        if (!listeners.delete(notify) || listeners.size > 0) return;
+        stopSource?.();
+        stopSource = undefined;
+      };
     },
   };
 }

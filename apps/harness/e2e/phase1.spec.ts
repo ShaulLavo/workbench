@@ -14,19 +14,19 @@ for (const host of [
     await page.goto(host.path);
     await expect(page.getByTestId("harness-ready")).toBeVisible();
 
-    // Verify [data-wb-theme-scope] inherits explicit <html data-theme="dark"> even when OS prefers light.
+    // Verify [data-wb-theme-scope] inherits explicit <html data-wb-color-scheme="dark"> even when OS prefers light.
     await page.emulateMedia({ colorScheme: "light" });
     const inheritedScheme = await page.evaluate(() => {
-      const prev = document.documentElement.getAttribute("data-theme");
-      document.documentElement.setAttribute("data-theme", "dark");
+      const prev = document.documentElement.getAttribute("data-wb-color-scheme");
+      document.documentElement.setAttribute("data-wb-color-scheme", "dark");
       const probe = document.createElement("div");
       probe.setAttribute("data-wb-theme-scope", "");
       document.body.append(probe);
       const scheme = getComputedStyle(probe).colorScheme;
       const bg = getComputedStyle(probe).getPropertyValue("--wb-bg").trim();
       probe.remove();
-      if (prev === null) document.documentElement.removeAttribute("data-theme");
-      else document.documentElement.setAttribute("data-theme", prev);
+      if (prev === null) document.documentElement.removeAttribute("data-wb-color-scheme");
+      else document.documentElement.setAttribute("data-wb-color-scheme", prev);
       return { scheme, bg };
     });
     expect(inheritedScheme.scheme).toBe("dark");

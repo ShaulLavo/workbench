@@ -14,6 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import type { CandidateManifest } from "./pack-release";
 import { runPackedBrowserChecks } from "./pack-check-browser";
+import { readPackage, verifyDependencyLicenses, verifyPackedNotices } from "./package-licenses";
+import { readChunkGraph } from "./packed-chunks";
 
 interface PackCheckRecord {
   readonly ciRunId: string | null;
@@ -199,37 +201,23 @@ function verifyTransitiveTreeModelPortability(pkgRoot: string): void {
   checkGraph("tree/model.d.ts", true);
 }
 
-function collectTransitiveJsSpecs(
-  distDir: string,
-  entryRel: string,
-  jsTranspiler: Bun.Transpiler,
-): Set<string> {
-  const seenFiles = new Set<string>();
-  const specs = new Set<string>();
-  const queue = [path.join(distDir, entryRel)];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (seenFiles.has(current) || !existsSync(current)) continue;
-    seenFiles.add(current);
-    const imported = jsTranspiler.scanImports(readFileSync(current, "utf8")).map((i) => i.path);
-    for (const spec of imported) {
-      specs.add(spec);
-      if (!spec.startsWith(".") || spec.endsWith(".css")) continue;
-      const next = path.resolve(path.dirname(current), spec);
-      if (existsSync(next)) queue.push(next);
-    }
-  }
-  return specs;
-}
-
 function verifyDistExternalImports(pkgRoot: string): void {
-  const distDir = path.join(pkgRoot, "dist");
-  const jsTranspiler = new Bun.Transpiler({ loader: "js" });
-  const scanFile = (rel: string): Set<string> =>
-    new Set(jsTranspiler.scanImports(readFileSync(path.join(distDir, rel), "utf8")).map((i) => i.path));
+  const { dependencies, peerDependencies } = readPackage(pkgRoot).manifest;
+  const declared = Object.assign({}, dependencies, peerDependencies);
+  const graph = readChunkGraph(path.join(pkgRoot, "dist"));
 
-  const collectTransitiveSpecs = (entryRel: string): Set<string> =>
-    collectTransitiveJsSpecs(distDir, entryRel, jsTranspiler);
+  const collectTransitiveSpecs = (entry: string): Set<string> => {
+    const specs = new Set(graph(entry).flatMap((chunk) => Array.from(chunk.specifiers)));
+    for (const spec of specs) {
+      if (spec.startsWith(".")) continue;
+      const [scope, name] = spec.split("/");
+      const pkg = spec.startsWith("@") ? `${scope}/${name}` : scope;
+      if (!pkg || !Object.hasOwn(declared, pkg)) {
+        throw new Error(`${entry} imports undeclared dependency ${spec}`);
+      }
+    }
+    return specs;
+  };
 
   for (const headless of ["core/index.js", "tokens/index.js", "icons/core.js", "tree/model.js"]) {
     const specs = collectTransitiveSpecs(headless);
@@ -282,17 +270,52 @@ function verifyDistExternalImports(pkgRoot: string): void {
     }
   }
 
-  const editorRootDirect = scanFile("editor/index.js");
+  const editor = graph("editor/index.js");
+  if (
+    !editor.some(
+      ({ sources, specifiers }) =>
+        sources.some((source) => source.endsWith("/editor/code-editor.tsx")) &&
+        specifiers.has("react/compiler-runtime"),
+    )
+  ) {
+    throw new Error("Packed CodeEditor chunk is missing React Compiler output");
+  }
+  const editorSpecs = collectTransitiveSpecs("editor/index.js");
   for (const forbidden of [
     "@dnd-kit/core",
     "@singapore-editor/diff",
     "@singapore-editor/markdown",
     "@singapore-editor/lsp-plugin",
   ]) {
-    if (editorRootDirect.has(forbidden)) {
-      throw new Error(`editor/index.js must not directly import optional subpath dep ${forbidden}`);
+    if (Array.from(editorSpecs).some((spec) => spec === forbidden || spec.startsWith(`${forbidden}/`))) {
+      throw new Error(`editor/index.js must not reach optional subpath dependency ${forbidden}`);
     }
   }
+}
+
+function packageFloor(name: string, range: string): string {
+  const match = range.match(/^\^?(\d+\.\d+\.\d+)$/);
+  if (!match?.[1]) throw new Error(`Expected an exact version or caret floor for ${name}: ${range}`);
+  return match[1];
+}
+
+function verifyDomFreeImports(cwd: string, entries: readonly string[]): void {
+  const script = path.join(cwd, "import-without-dom.ts");
+  writeFileSync(
+    script,
+    `
+function assertNoDom() {
+  if (typeof document !== "undefined" || typeof window !== "undefined") throw new Error("Expected a DOM-free runtime");
+}
+assertNoDom();
+for (const entry of ${JSON.stringify(entries)}) {
+  const exported = await import(entry);
+  if (!Object.keys(exported).length) throw new Error("No exports for " + entry);
+  assertNoDom();
+}
+`,
+  );
+  run("bun", [script], cwd);
 }
 
 function runTsc(
@@ -329,7 +352,8 @@ const minReactDir = path.join(tempRoot, "fixture-min-react");
 const iconsOnlyDir = path.join(tempRoot, "fixture-icons-only");
 const bareEditorDir = path.join(tempRoot, "fixture-bare-editor");
 const fullPeerDir = path.join(tempRoot, "fixture-full-peers");
-for (const dir of [standaloneDir, minReactDir, iconsOnlyDir, bareEditorDir, fullPeerDir]) {
+const fullRuntimeDir = path.join(tempRoot, "fixture-full-runtime");
+for (const dir of [standaloneDir, minReactDir, iconsOnlyDir, bareEditorDir, fullPeerDir, fullRuntimeDir]) {
   mkdirSync(dir, { recursive: true });
 }
 
@@ -369,20 +393,12 @@ try {
   }
 
   const installedPkgRoot = realpathSync(path.join(standaloneNm, "@shaulavo/workbench"));
-  const noticesPath = path.join(installedPkgRoot, "THIRD_PARTY_NOTICES.txt");
-  if (!existsSync(noticesPath)) throw new Error("Installed package missing THIRD_PARTY_NOTICES.txt");
-  const noticesText = readFileSync(noticesPath, "utf8");
-  for (const required of [
-    "@pierre/vscode-icons",
-    "@iconify-json/catppuccin",
-    "simple-icons",
-    "@tanstack/react-virtual",
-    "@tanstack/virtual-core",
-  ]) {
-    if (!noticesText.includes(required)) {
-      throw new Error(`Installed THIRD_PARTY_NOTICES.txt missing ${required}`);
-    }
-  }
+  verifyPackedNotices(installedPkgRoot);
+  verifyDependencyLicenses(installedPkgRoot);
+  const declaredPeers = readPackage(installedPkgRoot).manifest.peerDependencies ?? {};
+  const peerFloor = Object.fromEntries(
+    Object.entries(declaredPeers).map(([name, range]) => [name, packageFloor(name, range)]),
+  );
 
   verifyTransitiveTreeModelPortability(installedPkgRoot);
   verifyDistExternalImports(installedPkgRoot);
@@ -697,57 +713,28 @@ export function MinReactCheck(props: {
   if (existsSync(path.join(bareEditorDir, "node_modules/@singapore-editor/diff"))) {
     throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
-  writeFileSync(
-    path.join(bareEditorDir, "bare-entry.ts"),
-    `import { EditorWorkbench, CodeEditor, EditorTabBar, buildWorkbenchEditorTheme, capOverscrollTop, createWorkbenchEditorPlugins, documentFeatureTier, languageIdForPath } from "@shaulavo/workbench/editor";\nexport const bare = { EditorWorkbench, CodeEditor, EditorTabBar, buildWorkbenchEditorTheme, capOverscrollTop, createWorkbenchEditorPlugins, documentFeatureTier, languageIdForPath };\n`,
-  );
-  run(
-    "bun",
-    [
-      "-e",
-      `const built = await Bun.build({ entrypoints: ["./bare-entry.ts"], target: "browser", outdir: "./bun-dist", format: "esm" });
-       if (!built.success) { console.error(built.logs); process.exit(1); }
-       const js = built.outputs.find((o) => o.path.endsWith(".js"));
-       const css = built.outputs.find((o) => o.path.endsWith(".css"));
-       if (!js || !css) throw new Error("Bare editor bundle missing JS or auto-imported CSS output");
-       const text = await js.text();
-       if (!text.includes("wb-editor-view")) throw new Error("Bare editor bundle missing CodeEditor");
-       for (const forbidden of ["@dnd-kit", "ghostty-webgpu", "wb-markdown-composer", "wb-diagnostic-peek"]) {
-         if (text.includes(forbidden)) throw new Error("Bare editor bundle unexpectedly included " + forbidden);
-       }`,
-    ],
-    bareEditorDir,
+  // Fixture D: Full consumer at the declared peer floor, with Tailwind v4.
+  const fullRuntimeManifest = {
+    name: "pack-consumer-full-peers",
+    private: true,
+    type: "module",
+    dependencies: {
+      "@shaulavo/workbench": `file:${tarballPath}`,
+      ...peerFloor,
+      "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
+    },
+  };
+  writeFileSync(path.join(fullRuntimeDir, "package.json"), JSON.stringify(fullRuntimeManifest, null, 2));
+  run("bun", ["install", "--linker=isolated"], fullRuntimeDir);
+  const dependencyCount = verifyDependencyLicenses(
+    path.join(fullRuntimeDir, "node_modules/@shaulavo/workbench"),
   );
 
-  // Fixture D: Full peer consumer (all catalog peers + Tailwind v4) + live consumer inventory typecheck
   writeFileSync(
     path.join(fullPeerDir, "package.json"),
     JSON.stringify(
       {
-        name: "pack-consumer-full-peers",
-        private: true,
-        type: "module",
-        dependencies: {
-          "@shaulavo/workbench": `file:${tarballPath}`,
-          "@base-ui/react": catalogPin("@base-ui/react"),
-          "@dnd-kit/core": catalogPin("@dnd-kit/core"),
-          "@dnd-kit/sortable": catalogPin("@dnd-kit/sortable"),
-          "@dnd-kit/utilities": catalogPin("@dnd-kit/utilities"),
-          "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
-          "@singapore-editor/core": catalogPin("@singapore-editor/core"),
-          "@singapore-editor/diff": catalogPin("@singapore-editor/diff"),
-          "@singapore-editor/find": catalogPin("@singapore-editor/find"),
-          "@singapore-editor/gutters": catalogPin("@singapore-editor/gutters"),
-          "@singapore-editor/highlighting": catalogPin("@singapore-editor/highlighting"),
-          "@singapore-editor/lsp": catalogPin("@singapore-editor/lsp"),
-          "@singapore-editor/lsp-plugin": catalogPin("@singapore-editor/lsp-plugin"),
-          "@singapore-editor/markdown": catalogPin("@singapore-editor/markdown"),
-          "@singapore-editor/plugin-ui": catalogPin("@singapore-editor/plugin-ui"),
-          "@singapore-editor/react": catalogPin("@singapore-editor/react"),
-          "ghostty-webgpu": catalogPin("ghostty-webgpu"),
-          react: catalogPin("react"),
-          "react-dom": catalogPin("react-dom"),
-        },
+        ...fullRuntimeManifest,
         devDependencies: {
           "@tailwindcss/vite": catalogPin("@tailwindcss/vite"),
           "@types/react": catalogPin("@types/react"),
@@ -762,19 +749,22 @@ export function MinReactCheck(props: {
       2,
     ),
   );
-  run("bun", ["install"], fullPeerDir);
+  run("bun", ["install", "--linker=isolated"], fullPeerDir);
+  const fullNodeModules = path.join(fullPeerDir, "node_modules");
 
-  for (const singleton of [
-    "@shaulavo/hotkeys",
-    "@base-ui/react",
-    "ghostty-webgpu",
-    "@singapore-editor/core",
-  ]) {
-    const dirs = findPhysicalPackageDirs(path.join(fullPeerDir, "node_modules"), singleton);
-    if (dirs.size !== 1) {
-      throw new Error(`Expected 1 deduplicated ${singleton} in full-peer fixture, got ${dirs.size}`);
+  for (const [name, version] of Object.entries(peerFloor)) {
+    const installed = readPackage(path.join(fullNodeModules, name));
+    if (installed.manifest.version !== version) {
+      throw new Error(`Full fixture expected ${name}@${version}, got ${installed.manifest.version}`);
     }
   }
+  for (const singleton of Object.keys(peerFloor).concat("@shaulavo/hotkeys")) {
+    const copies = findPhysicalPackageDirs(fullNodeModules, singleton).size;
+    if (copies !== 1) throw new Error(`Expected 1 deduplicated ${singleton}, got ${copies}`);
+  }
+
+  verifyDomFreeImports(bareEditorDir, ["@shaulavo/workbench/editor"]);
+  verifyDomFreeImports(fullPeerDir, ALL_JS_SUBPATHS);
 
   // Gate 2d: Full import inventory typecheck against the published entry points
   runTsc(
@@ -993,7 +983,7 @@ export const allConsumerValues = [
   }
 
   console.log(
-    `pack-check: ok (${manifest.packageName}@${manifest.packageVersion} sha256=${verifiedSha256.slice(0, 12)}: standalone Node/Bun + NodeNext/Bundler strict tsc + external-runtime guard + 10 isolated named-import browser entries + Tailwind v4 oklch exact-match + dark-phone SSR hydrateRoot in Chromium & WebKit)`,
+    `pack-check: ok (${manifest.packageName}@${manifest.packageVersion} sha256=${verifiedSha256.slice(0, 12)}: ${dependencyCount} dependency licenses + DOM-free imports + peer floors and singletons + browser mounts and hydration in Chromium & WebKit)`,
   );
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });

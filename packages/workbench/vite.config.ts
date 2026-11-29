@@ -1,6 +1,7 @@
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { reactOptions } from "../../scripts/react-compiler-config.ts";
 
 const EXTERNAL_PACKAGES = [
   "react",
@@ -23,7 +24,7 @@ function isExternal(id: string): boolean {
 }
 
 export default defineConfig({
-  plugins: [react({ compiler: true })],
+  plugins: [react(reactOptions)],
   build: {
     target: "esnext",
     emptyOutDir: true,

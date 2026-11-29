@@ -2,9 +2,10 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { reactOptions } from "../../scripts/react-compiler-config.ts";
 
 export default defineConfig({
-  plugins: [react({ compiler: true }), tailwindcss()],
+  plugins: [react(reactOptions), tailwindcss()],
   resolve: {
     dedupe: [
       "react",
