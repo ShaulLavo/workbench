@@ -1043,6 +1043,68 @@ describe("@shaulavo/workbench-editor", () => {
     unsubLone();
   });
 
+  it("reopens an absent clean document as missing instead of editing its cached text", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: vi.fn(async (id: string) =>
+        id === "closed.ts" ? { text: "before deletion", revision: "1", byteLength: 15 } : undefined,
+      ),
+      writeIfUnchanged: async () => ({ written: false, currentText: undefined, currentRevision: undefined }),
+      save: async () => undefined,
+    };
+    const render = (id: string) => (
+      <WorkbenchPortalProvider>
+        <CodeEditor adapter={adapter} documentId={id} highlighting={false} />
+      </WorkbenchPortalProvider>
+    );
+    const host = mount(<CodeEditor adapter={adapter} documentId="closed.ts" highlighting={false} />);
+    await act(async () => {});
+    expect(host.querySelector("[data-wb-editor]")?.getAttribute("data-status")).toBe("ready");
+
+    vi.mocked(adapter.loadDocument).mockResolvedValue(undefined);
+    await act(async () => {
+      activeRoot?.render(render("other.ts"));
+    });
+    await act(async () => {
+      activeRoot?.render(render("closed.ts"));
+    });
+    expect(host.querySelector("[data-wb-editor]")?.getAttribute("data-status")).toBe("missing");
+    expect(host.textContent).not.toContain("before deletion");
+  });
+
+  it("announces a refused save even if the adapter publishes no conflict event", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "original", revision: "1", byteLength: 8 }),
+      writeIfUnchanged: async () => ({ written: false, currentText: "external", currentRevision: "2" }),
+      save: async () => undefined,
+    };
+    let editor: Editor | null = null;
+    const host = mount(
+      <CodeEditor
+        adapter={adapter}
+        documentId="refused.ts"
+        highlighting={false}
+        onEditorReady={(value) => {
+          editor = value;
+        }}
+      />,
+    );
+    await act(async () => {});
+    act(() => {
+      editor!.edit({ from: 0, to: 8, text: "draft" });
+    });
+    await act(async () => {
+      host
+        .querySelector("[data-wb-editor]")
+        ?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+    });
+    expect(host.querySelector('[data-testid="wb-editor-conflict-bar"]')).not.toBeNull();
+    expect(editor!.getTextSnapshot().materializeFullText()).toBe("draft");
+  });
+
   it("shares one live EditorTextBuffer across split CodeEditor panes with independent views and flips maxAnalysisBytes live", async () => {
     const conflictSub = createSubscribable<DocumentConflict | undefined>(undefined);
     const adapter: EditorDocumentAdapter = {
