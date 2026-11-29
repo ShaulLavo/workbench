@@ -40,6 +40,7 @@ export interface PreparedFileTreeInput {
 export interface PendingOptimisticEntry {
   readonly id: TreeOperationId;
   readonly mutations: readonly OptimisticTreeMutation[];
+  readonly confirmedCount: number;
 }
 
 export type PatchApplyResult =
@@ -499,7 +500,11 @@ export class FileTreeIndex {
   }
 
   getPendingOptimistic(): readonly PendingOptimisticEntry[] {
-    return Array.from(this.pendingOptimistic.values());
+    return Array.from(this.pendingOptimistic.values(), ({ id, mutations, confirmedCount }) => ({
+      id,
+      mutations,
+      confirmedCount,
+    }));
   }
 
   private confirmedChildren(): ReadonlyMap<string, readonly DirEntry[]> {
