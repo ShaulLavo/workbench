@@ -92,7 +92,7 @@
     },
     "packages/workbench": {
       "name": "@shaulavo/workbench",
-      "version": "0.1.23",
+      "version": "0.1.24",
       "dependencies": {
         "@shaulavo/hotkeys": "catalog:",
       },

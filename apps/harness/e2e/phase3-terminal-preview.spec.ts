@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 for (const host of [
-  { name: "plain-CSS (Sprockt)", path: "/" },
-  { name: "Tailwind v4 (Fregat)", path: "/tailwind.html" },
+  { name: "plain CSS", path: "/" },
+  { name: "Tailwind v4", path: "/tailwind.html" },
 ] as const) {
   test(`terminal-theme-and-replay on ${host.name}`, async ({ page }, testInfo) => {
     const errors: string[] = [];
@@ -24,7 +24,7 @@ for (const host of [
     await expect(termView).toHaveAttribute("data-ready", "true", { timeout: 15000 });
     await expect(termView.locator("canvas").first()).toBeVisible();
 
-    // Verify initial scheme matches host (light for plain Sprockt, dark for Tailwind Fregat).
+    // Verify initial scheme matches host (light for plain CSS, dark for Tailwind).
     const initialScheme = host.path === "/" ? "light" : "dark";
     await expect(termView).toHaveAttribute("data-color-scheme", initialScheme);
 
@@ -55,7 +55,7 @@ for (const host of [
       await expect(termView).toHaveAttribute("data-color-scheme", toggledScheme);
     }
 
-    // Toggle Fregat transparent typed palette override (`backgroundOpacity: 0`, `bg=28,28,26`).
+    // Toggle the transparent palette override (`backgroundOpacity: 0`, `bg=28,28,26`).
     await page.getByTestId("toggle-terminal-override").click();
     await expect(page.getByTestId("terminal-appearance-probe")).toContainText("opacity=0");
     await expect(page.getByTestId("terminal-appearance-probe")).toContainText("bg=28,28,26");
@@ -168,7 +168,7 @@ for (const host of [
     await page.getByTestId("wb-preview-viewport-mobile").click();
     await expect(previewPane).toHaveAttribute("data-viewport-preset", "mobile");
 
-    // Switch to bridge-less Remote preview mode (Consumer 3 / Fregat localhost style).
+    // Switch to bridge-less Remote preview mode.
     await page.getByTestId("toggle-preview-mode").click();
     await expect(previewPane).toHaveAttribute("data-bridge-state", "bridgeless", { timeout: 10000 });
     await expect(frame.locator("#remote-heading")).toHaveText("Remote route: /");

@@ -2,7 +2,7 @@
 
 ## Mission and license
 
-`ShaulLavo/workbench` is a 100% MIT React 19 workbench UI library (`@shaulavo/workbench`) shared across Sprockt, Fregat, and browser IDEs.
+`ShaulLavo/workbench` is a 100% MIT React 19 workbench UI library (`@shaulavo/workbench`) for browser IDEs and developer tools.
 
 - Workbench's own code and artwork are MIT. Do not copy Pierre-derived source, Apache-2.0 code or artwork, or CC-BY-4.0 code or artwork into this repository. Separately approved, permissively licensed icon inputs remain allowed through `packages/workbench/src/icons/manifest.ts` and `packages/workbench/THIRD_PARTY_NOTICES.txt`.
 - Third-party dependencies, including transitive packages and grammars, may use Apache-2.0 if they carry their required notices. TypeScript and Singapore's separately packaged grammars are examples.
@@ -14,7 +14,7 @@
 - `@shaulavo/workbench` is a single MIT package with clean subpaths:
   - Headless React-free, CSS-free entries: `./core`, `./tokens`, `./icons/core` (DOM-free), `./tree/model` (DOM-free).
   - Browser React entries with auto-imported CSS: `.`, `./icons`, `./tree`, `./terminal`, `./preview`, `./editor`, `./editor/groups`, `./editor/lsp`, `./editor/composer`, `./editor/diff`.
-  - Opt-in CSS exports: `./layers.css`, `./reset.css`, `./tailwind.css`, `./themes/fregat.css`, `./themes/sprockt.css`.
+  - Opt-in CSS exports: `./layers.css`, `./reset.css`, `./tailwind.css`.
 - Stylesheets declare `@layer theme, base, components, workbench, utilities, workbench-app;`.
 - Shared stateful runtimes (`react`, `react-dom`, `react/jsx-runtime`, `react/compiler-runtime`, `@shaulavo/hotkeys`, `@base-ui/react`, `@singapore-editor/*`, `@dnd-kit/*`, `ghostty-webgpu`) are strictly externalized.
 

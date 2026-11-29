@@ -685,7 +685,7 @@ export class FileTreeIndex {
     }
   }
 
-  /** Updates a single directory's lazy load state (Sprockt lazy mode). */
+  /** Updates a single directory's lazy load state. */
   setLazyDirectoryState(dirPath: string, state: DirectoryLoadState): void {
     const normalized = normalizeTreePath(dirPath);
     if (this.isStaleLazyDirectoryTarget(normalized)) return;

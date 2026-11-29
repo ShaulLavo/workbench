@@ -61,7 +61,6 @@ import {
 
 export interface HarnessAppProps {
   readonly hostKind: "plain" | "tailwind";
-  readonly initialPreset: "sprockt" | "fregat";
   readonly initialMode: "light" | "dark";
 }
 
@@ -138,12 +137,11 @@ function readRootTerminalBg(): string {
   return `rgb(${colors.background.r}, ${colors.background.g}, ${colors.background.b})`;
 }
 
-export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppProps) {
+export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const [layout] = useState<LayoutAdapter>(() => createInMemoryLayoutAdapter());
   const [toastStore] = useState(() => createToastStore());
   const mobilePane = useSubscribable(layout.mobileActivePane);
 
-  const [preset, setPreset] = useState<"sprockt" | "fregat">(initialPreset);
   const [mode, setMode] = useState<"light" | "dark">(initialMode);
   const [density, setDensity] = useState<"default" | "compact">("default");
   const [scopedMode, setScopedMode] = useState<"light" | "dark">(initialMode === "light" ? "dark" : "light");
@@ -211,12 +209,11 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
 
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.wbTheme = preset;
     root.dataset.theme = mode;
     root.classList.toggle("dark", mode === "dark");
     if (density === "compact") root.dataset.wbDensity = "compact";
     else delete root.dataset.wbDensity;
-  }, [preset, mode, density]);
+  }, [mode, density]);
 
   function onTabActivate(
     tabId: string,
@@ -569,7 +566,6 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
             <div className="harness-well" data-testid="root-theme-probe">
               <div>observedScheme: {rootTheme.scheme}</div>
               <div>terminalBg: {termBg}</div>
-              <div>preset: {preset}</div>
               <div data-testid="terminal-appearance-probe">ghostty: {ghosttyProbe}</div>
               <div data-testid="terminal-stats-probe">
                 lastInput: {terminalStats.lastInput || "none"} · detaches: {terminalStats.detachCount} ·
@@ -592,7 +588,6 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
             ref={setScopedNode}
             className="harness-card"
             data-wb-theme-scope=""
-            data-wb-theme={preset}
             data-theme={scopedMode}
             data-testid="scoped-theme-card"
           >
@@ -674,7 +669,6 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
 
   return (
     <WorkbenchShell
-      theme={preset}
       colorScheme={mode}
       density={density}
       shell={phoneShell ? "phone" : "desktop"}
@@ -688,24 +682,6 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
           leading={<strong>Workbench ({hostKind})</strong>}
           trailing={
             <div className="harness-toolbar-group">
-              <button
-                type="button"
-                className="harness-btn"
-                data-testid="preset-sprockt"
-                data-active={preset === "sprockt"}
-                onClick={() => setPreset("sprockt")}
-              >
-                Sprockt
-              </button>
-              <button
-                type="button"
-                className="harness-btn"
-                data-testid="preset-fregat"
-                data-active={preset === "fregat"}
-                onClick={() => setPreset("fregat")}
-              >
-                Fregat
-              </button>
               <button
                 type="button"
                 className="harness-btn"
@@ -757,7 +733,6 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
           trailing={
             <>
               <LspStatusBadge adapter={editorBundle.lsp} />
-              <span>{preset}</span>
               <span>{mode}</span>
             </>
           }

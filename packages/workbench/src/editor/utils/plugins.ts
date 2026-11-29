@@ -55,7 +55,7 @@ function buildSyntaxPlugins(
 }
 
 /**
- * Builds the baseline Singapore plugin stack shared across Sprockt, Fregat, and Consumer 3.
+ * Builds the baseline Singapore plugin stack.
  * Always mounts `createTouchSelectionPlugin()` and line gutter; collapses fold gutter on narrow
  * viewports; disables syntax/bracket/occurrence/merge-conflict analysis above large-file thresholds.
  */

@@ -8,11 +8,11 @@ import {
 } from "../index";
 
 /**
- * Pre-freeze contract validation spike for Consumer 3 (future vibe-coding platform):
+ * Contract coverage for the vibe-builder example:
  * exercises an agent prompt flow (@file mention lookup -> /slash command -> submit round trip)
  * and a bridge-less remote preview controller.
  */
-describe("Consumer 3 vibe-builder pre-freeze contract spike", () => {
+describe("Vibe-builder adapter contracts", () => {
   test("exercises @file mention resolution, /slash command, submit round trip, and bridge-less remote preview", async () => {
     const files = new Map<string, string>([
       ["src/App.tsx", "export function App() { return <h1>Hello</h1>; }\n"],

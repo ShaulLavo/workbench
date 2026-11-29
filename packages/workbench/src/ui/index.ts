@@ -79,7 +79,6 @@ export {
   type WorkbenchDensity,
   type WorkbenchShellMode,
   type WorkbenchShellProps,
-  type WorkbenchThemePreset,
 } from "./components/workbench-shell";
 export { cx } from "./utils/cx";
 export { resolveListboxKeyAction, type ListboxKeyAction, type ListboxKeyInput } from "./utils/listbox";

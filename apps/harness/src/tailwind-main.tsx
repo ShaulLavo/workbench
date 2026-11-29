@@ -9,7 +9,7 @@ const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <HarnessApp hostKind="tailwind" initialPreset="fregat" initialMode="dark" />
+      <HarnessApp hostKind="tailwind" initialMode="dark" />
     </StrictMode>,
   );
 }

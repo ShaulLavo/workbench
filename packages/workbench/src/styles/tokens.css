@@ -10,7 +10,7 @@
     color-scheme: light dark;
   }
 
-  /* Zero-specificity base defaults so presets (0,1,0) always override defaults, and density/shell (0,2,0) always override presets. */
+  /* Each theme scope establishes its own low-specificity defaults. */
   :where(:root, [data-wb-theme-scope]) {
     /* ── Typography ── */
     --wb-font-ui: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -76,7 +76,7 @@
     --wb-tree-guide: var(--wb-border);
     --wb-tree-guide-active: var(--wb-accent);
 
-    /* ── Tab accent (opt-in per theme) ── */
+    /* ── Tab accent ── */
     --wb-tab-accent: transparent;
 
     /* ── Motion ── */

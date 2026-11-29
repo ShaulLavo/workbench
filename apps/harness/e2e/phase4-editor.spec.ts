@@ -39,8 +39,8 @@ test("paints TSX and SCSS syntax with an imported VS Code theme", async ({ page,
 });
 
 for (const host of [
-  { name: "plain-CSS (Sprockt)", path: "/" },
-  { name: "Tailwind v4 (Fregat)", path: "/tailwind.html" },
+  { name: "plain CSS", path: "/" },
+  { name: "Tailwind v4", path: "/tailwind.html" },
 ] as const) {
   test(`editor-theme-and-groups on ${host.name}`, async ({ page }, testInfo) => {
     const errors: string[] = [];

@@ -1,4 +1,4 @@
-/* Base control defaults for plain-CSS consumers (e.g. Sprockt).
+/* Base control defaults for plain CSS hosts.
  * Lives inside `@layer base` so Tailwind Preflight and `@layer workbench` compose predictably. */
 @layer theme, base, components, workbench, utilities, workbench-app;
 

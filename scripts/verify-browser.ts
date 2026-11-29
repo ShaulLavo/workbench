@@ -82,7 +82,7 @@ async function main(): Promise<void> {
       errors.push(`requestfailed: ${req.url()} (${req.failure()?.errorText ?? "unknown"})`),
     );
 
-    // Capture plain-CSS host (Sprockt-like) and Tailwind v4 host (Fregat-like).
+    // Capture plain CSS and Tailwind v4 hosts.
     await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="harness-ready"]');
     await page.screenshot({ path: path.join(evidenceDir, "plain-host.png") });

@@ -36,7 +36,7 @@ export interface HarnessTerminalBundle {
   readonly transparentOverride: Subscribable<TerminalThemeInput>;
 }
 
-const FREGAT_TRANSPARENT_PALETTE: TerminalThemeInput = {
+const TRANSPARENT_PALETTE: TerminalThemeInput = {
   colorScheme: "dark",
   background: { r: 18, g: 18, b: 17 },
   foreground: { r: 235, g: 235, b: 230 },
@@ -80,7 +80,7 @@ export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => v
   const splitId = createSubscribable<string | undefined>(undefined);
   const splitPair = createSubscribable<readonly [string, string] | undefined>(undefined);
   const stats = createSubscribable({ lastInput: "", detachCount: 0, closeCount: 0 });
-  const transparentOverride = createSubscribable<TerminalThemeInput>(FREGAT_TRANSPARENT_PALETTE);
+  const transparentOverride = createSubscribable<TerminalThemeInput>(TRANSPARENT_PALETTE);
   const savedScrolls = new Map<string, TerminalSavedScroll>();
   const activeStreams = new Map<string, (event: TerminalStreamEvent) => void>();
 

@@ -8,7 +8,7 @@ function readVar(style: CSSStyleDeclaration, name: string, fallback: string): st
 
 /**
  * Projects `--wb-*` and `--wb-syn-*` CSS custom properties from `host` onto a Singapore
- * `EditorTheme` so plain-CSS (Sprockt) and Tailwind v4 (Fregat) hosts style Singapore identically.
+ * `EditorTheme`.
  * Preserves CSS color syntax (`oklch()`, `light-dark()`, `color-mix()`, alpha) intact for DOM rendering.
  */
 export function buildWorkbenchEditorTheme(host: Element | null): EditorTheme {

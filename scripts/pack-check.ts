@@ -50,8 +50,6 @@ const REQUIRED_CSS_EXPORTS = [
   "@shaulavo/workbench/layers.css",
   "@shaulavo/workbench/reset.css",
   "@shaulavo/workbench/tailwind.css",
-  "@shaulavo/workbench/themes/fregat.css",
-  "@shaulavo/workbench/themes/sprockt.css",
 ] as const;
 
 function argValue(flag: string): string | undefined {
@@ -652,7 +650,7 @@ export function MinReactCheck(props: {
     throw new Error("Icons-only fixture unexpectedly installed @base-ui/react");
   }
 
-  // Fixture C: Bare Sprockt-like consumer (editor root without @dnd-kit/*, diff, markdown, lsp)
+  // Fixture C: Bare editor without optional groups, diff, markdown, or LSP peers
   writeFileSync(
     path.join(bareEditorDir, "package.json"),
     JSON.stringify(
@@ -778,7 +776,7 @@ export function MinReactCheck(props: {
     }
   }
 
-  // Gate 2d: Full live consumer import-inventory check (vibe-builder, harness, Sprockt, Fregat)
+  // Gate 2d: Full import inventory typecheck against the published entry points
   runTsc(
     fullPeerDir,
     "tsconfig.inventory.json",
@@ -969,7 +967,7 @@ export const allConsumerValues = [
     },
   );
 
-  // Independent per-entry browser checks + Tailwind v4 Fregat oklch() + dark-phone SSR hydrateRoot (Chromium & WebKit)
+  // Per-entry browser checks, Tailwind token overrides, and dark-phone hydration in Chromium and WebKit
   await runPackedBrowserChecks({
     minReactDir,
     iconsOnlyDir,

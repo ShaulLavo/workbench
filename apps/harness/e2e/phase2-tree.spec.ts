@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 for (const host of [
-  { name: "plain-CSS (Sprockt)", path: "/" },
-  { name: "Tailwind v4 (Fregat)", path: "/tailwind.html" },
+  { name: "plain CSS", path: "/" },
+  { name: "Tailwind v4", path: "/tailwind.html" },
 ] as const) {
   test(`tree-interactions on ${host.name}`, async ({ page }, testInfo) => {
     const errors: string[] = [];
