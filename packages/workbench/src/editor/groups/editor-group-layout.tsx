@@ -30,6 +30,7 @@ import type { EditorPlugin } from "@singapore-editor/core/extensions";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "../code-editor";
 import type { GroupDropEdge } from "./model";
+import { useOpenDocumentDrafts } from "./use-open-drafts";
 
 export interface EditorGroupLayoutProps {
   readonly documents: EditorDocumentAdapter;
@@ -281,6 +282,7 @@ export function EditorGroupLayout({
   className,
 }: EditorGroupLayoutProps) {
   const snapshot = useSubscribable(groups.groups);
+  useOpenDocumentDrafts(documents, groups.groups);
   const [draggingTabId, setDraggingTabId] = useState<TabId | null>(null);
   const sensors = useSensors(
     useSensor(NonTouchPointerSensor, {

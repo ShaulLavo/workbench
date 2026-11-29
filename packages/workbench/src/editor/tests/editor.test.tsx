@@ -1102,7 +1102,7 @@ describe("@shaulavo/workbench-editor", () => {
     const stopped = vi.fn();
     let watching = false;
     fixture.adapter.getConflict = () => ({
-      getSnapshot: source.getSnapshot,
+      ...source,
       subscribe(listener) {
         watching = true;
         const unsubscribe = source.subscribe(listener);
@@ -1169,10 +1169,7 @@ describe("@shaulavo/workbench-editor", () => {
     const id = "file.ts";
     const file = { id, documentId: id, kind: "file", label: id, title: id } as const;
     const other = { ...file, id: "other.ts", documentId: "other.ts" };
-    const snapshot = (
-      tabs: readonly EditorTabDescriptor[],
-      selectedTabId: string,
-    ): EditorGroupsSnapshot => ({
+    const snapshot = (tabs: readonly EditorTabDescriptor[], selectedTabId: string): EditorGroupsSnapshot => ({
       activeGroupId: "main",
       root: { kind: "group", id: "main", tabs, selectedTabId },
     });

@@ -15,7 +15,6 @@ import type {
   DocumentId,
   EditorDocumentAdapter,
   LoadedDocument,
-  Subscribable,
   WriteOutcome,
 } from "../../core/index";
 
@@ -47,13 +46,21 @@ export interface DocumentDraftEntry {
   replacingFromDisk: boolean;
   pendingOperations: number;
   queue: Promise<void>;
+  stopWatching?: () => void;
   dispose: () => void;
+}
+
+interface PendingDraftLoad {
+  readonly promise: Promise<DocumentDraftEntry | undefined>;
+  stopWatching?: () => void;
 }
 
 interface AdapterDraftStore {
   readonly entries: Map<DocumentId, DocumentDraftEntry>;
+  readonly detached: Map<DocumentId, DocumentDraftEntry>;
+  readonly openTabs: Map<DocumentId, number>;
   readonly listenersByDoc: Map<DocumentId, Set<() => void>>;
-  readonly loads: Map<DocumentId, Promise<DocumentDraftEntry | undefined>>;
+  readonly loads: Map<DocumentId, PendingDraftLoad>;
 }
 
 interface ExpandedEditWindow {
@@ -70,6 +77,8 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
   if (!store) {
     store = {
       entries: new Map<DocumentId, DocumentDraftEntry>(),
+      detached: new Map(),
+      openTabs: new Map(),
       listenersByDoc: new Map<DocumentId, Set<() => void>>(),
       loads: new Map(),
     };
@@ -229,11 +238,44 @@ export function isDraftDirty(entry: DocumentDraftEntry): boolean {
 
 function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): void {
   if (store.listenersByDoc.has(documentId)) return;
+  const pending = store.loads.get(documentId);
   store.loads.delete(documentId);
+  pending?.stopWatching?.();
+
   const entry = store.entries.get(documentId);
-  if (!entry || entry.pendingOperations > 0 || (!entry.missing && isDraftDirty(entry))) return;
-  store.entries.delete(documentId);
-  entry.dispose();
+  const isOpen = store.openTabs.has(documentId);
+  if (entry && entry.pendingOperations === 0 && !isDraftDirty(entry)) {
+    store.entries.delete(documentId);
+    entry.stopWatching?.();
+    entry.stopWatching = undefined;
+    if (isOpen) store.detached.set(documentId, entry);
+    else entry.dispose();
+  }
+  if (isOpen) return;
+  store.detached.get(documentId)?.dispose();
+  store.detached.delete(documentId);
+}
+
+export function trackOpenDocumentDrafts(adapter: EditorDocumentAdapter) {
+  const store = getAdapterStore(adapter);
+  let openIds: ReadonlySet<DocumentId> = new Set();
+  return (nextIds: ReadonlySet<DocumentId>) => {
+    for (const id of nextIds) {
+      if (openIds.has(id)) continue;
+      store.openTabs.set(id, (store.openTabs.get(id) ?? 0) + 1);
+    }
+    for (const id of openIds) {
+      if (nextIds.has(id)) continue;
+      const remaining = (store.openTabs.get(id) ?? 1) - 1;
+      if (remaining > 0) {
+        store.openTabs.set(id, remaining);
+        continue;
+      }
+      store.openTabs.delete(id);
+      queueMicrotask(() => pruneClosedDraft(store, id));
+    }
+    openIds = nextIds;
+  };
 }
 
 export function subscribeDocumentDraft(
@@ -274,70 +316,56 @@ function subscribeBuffer(
   });
 }
 
-interface DraftConflictWatch {
-  readonly source: Subscribable<DocumentConflict | undefined>;
-  readonly initial: DocumentConflict | undefined;
-}
-
-function readConflictSource(adapter: EditorDocumentAdapter, documentId: DocumentId): DraftConflictWatch {
-  const source = adapter.getConflict(documentId);
-  return { source, initial: source.getSnapshot() };
-}
-
-function subscribeConflict(
-  store: AdapterDraftStore,
+function watchDocumentConflicts(
+  adapter: EditorDocumentAdapter,
   documentId: DocumentId,
-  entry: DocumentDraftEntry,
-  watch: DraftConflictWatch,
+  onConflict: (conflict: DocumentConflict) => void,
 ): () => void {
-  let observed = watch.initial;
+  const source = adapter.getConflict(documentId);
+  let observed = source.getSnapshot();
   const sync = () => {
-    const next = watch.source.getSnapshot();
+    const next = source.getSnapshot();
     if (next === observed) return;
     observed = next;
-    if (!next || next.diskRevision === entry.revision) return;
-    if (entry.conflict && entry.conflict.diskRevision === next.diskRevision) return;
-    entry.conflict = next;
-    notifyDoc(store, documentId);
+    if (next) onConflict(next);
   };
-  const stop = watch.source.subscribe(sync);
+  const stop = source.subscribe(sync);
   sync();
   return stop;
 }
 
-export function seedDocumentDraft(
-  adapter: EditorDocumentAdapter,
-  documentId: DocumentId,
-  doc: LoadedDocument,
-  conflictWatch?: DraftConflictWatch,
-): DocumentDraftEntry {
-  const store = getAdapterStore(adapter);
-  const existing = store.entries.get(documentId);
-  if (existing) return existing;
+function updateDraftConflict(entry: DocumentDraftEntry, conflict: DocumentConflict): boolean {
+  if (conflict.diskRevision === entry.revision) return false;
+  if (entry.conflict && entry.conflict.diskRevision === conflict.diskRevision) return false;
+  entry.conflict = conflict;
+  return true;
+}
 
-  const buffer = createEditorTextBuffer(doc.text);
+function createDocumentDraft(
+  store: AdapterDraftStore,
+  documentId: DocumentId,
+  doc: LoadedDocument | undefined,
+): DocumentDraftEntry {
+  const buffer = createEditorTextBuffer(doc?.text ?? "");
   const nativeMarkClean = buffer.markClean.bind(buffer);
   const nativeIsDirty = buffer.isDirty.bind(buffer);
   nativeMarkClean();
   const entry: DocumentDraftEntry = {
     buffer,
     nativeMarkClean,
-    revision: doc.revision,
-    languageId: doc.languageId,
+    revision: doc?.revision,
+    languageId: doc?.languageId,
     byteLength: utf8ByteLengthOfSnapshot(buffer.getTextSnapshot()),
-    readOnly: doc.readOnly,
+    readOnly: doc?.readOnly,
     savedSnapshot: buffer.getSnapshot(),
-    missing: false,
+    missing: !doc,
     conflict: undefined,
     error: undefined,
     resolvingConflict: false,
     replacingFromDisk: false,
     pendingOperations: 0,
     queue: Promise.resolve(),
-    dispose: () => {
-      unsubscribeBuffer();
-      unsubscribeConflict();
-    },
+    dispose: () => unsubscribeBuffer(),
   };
   Object.defineProperty(buffer, "isDirty", {
     value: () => isDraftDirty(entry),
@@ -351,14 +379,70 @@ export function seedDocumentDraft(
     },
     configurable: true,
   });
-  store.entries.set(documentId, entry);
   const unsubscribeBuffer = subscribeBuffer(store, documentId, entry, nativeIsDirty);
-  const unsubscribeConflict = subscribeConflict(
-    store,
-    documentId,
-    entry,
-    conflictWatch ?? readConflictSource(adapter, documentId),
-  );
+  return entry;
+}
+
+export function seedDocumentDraft(
+  adapter: EditorDocumentAdapter,
+  documentId: DocumentId,
+  doc: LoadedDocument,
+): DocumentDraftEntry {
+  const store = getAdapterStore(adapter);
+  const existing = store.entries.get(documentId);
+  if (existing) return existing;
+  const entry = createDocumentDraft(store, documentId, doc);
+  entry.stopWatching = watchDocumentConflicts(adapter, documentId, (conflict) => {
+    if (updateDraftConflict(entry, conflict)) notifyDoc(store, documentId);
+  });
+  store.entries.set(documentId, entry);
+  notifyDoc(store, documentId);
+  return entry;
+}
+
+function reuseDetachedDraft(
+  store: AdapterDraftStore,
+  documentId: DocumentId,
+  doc: LoadedDocument | undefined,
+): DocumentDraftEntry {
+  const detached = store.detached.get(documentId);
+  store.detached.delete(documentId);
+  if (detached && detached.revision === doc?.revision) {
+    detached.conflict = undefined;
+    detached.languageId = doc?.languageId;
+    detached.readOnly = doc?.readOnly;
+    return detached;
+  }
+  detached?.dispose();
+  return createDocumentDraft(store, documentId, doc);
+}
+
+async function readDocumentDraft(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  documentId: DocumentId,
+  loading: PendingDraftLoad,
+): Promise<DocumentDraftEntry | undefined> {
+  if (store.loads.get(documentId) !== loading) return undefined;
+  let entry: DocumentDraftEntry | undefined;
+  let pendingConflict: DocumentConflict | undefined;
+  const stopWatching = watchDocumentConflicts(adapter, documentId, (conflict) => {
+    if (!entry) {
+      pendingConflict = conflict;
+      return;
+    }
+    if (updateDraftConflict(entry, conflict)) notifyDoc(store, documentId);
+  });
+  loading.stopWatching = stopWatching;
+  const doc = await adapter.loadDocument(documentId);
+  if (store.loads.get(documentId) !== loading) return undefined;
+  const existing = store.entries.get(documentId);
+  if (existing) return existing;
+  entry = reuseDetachedDraft(store, documentId, doc);
+  entry.stopWatching = stopWatching;
+  loading.stopWatching = undefined;
+  if (pendingConflict) updateDraftConflict(entry, pendingConflict);
+  store.entries.set(documentId, entry);
   notifyDoc(store, documentId);
   return entry;
 }
@@ -371,20 +455,19 @@ export function loadDocumentDraft(
   const entry = store.entries.get(documentId);
   if (entry) return Promise.resolve(entry);
   const pending = store.loads.get(documentId);
-  if (pending) return pending;
+  if (pending) return pending.promise;
 
-  const loading = Promise.resolve()
-    .then(async () => {
-      const conflicts = readConflictSource(adapter, documentId);
-      const doc = await adapter.loadDocument(documentId);
-      if (store.loads.get(documentId) !== loading || !doc) return undefined;
-      return seedDocumentDraft(adapter, documentId, doc, conflicts);
-    })
-    .finally(() => {
-      if (store.loads.get(documentId) === loading) store.loads.delete(documentId);
-    });
+  const loading: PendingDraftLoad = {
+    promise: Promise.resolve()
+      .then(() => readDocumentDraft(store, adapter, documentId, loading))
+      .finally(() => {
+        if (store.loads.get(documentId) !== loading) return;
+        store.loads.delete(documentId);
+        loading.stopWatching?.();
+      }),
+  };
   store.loads.set(documentId, loading);
-  return loading;
+  return loading.promise;
 }
 
 function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
@@ -540,7 +623,9 @@ export function resolveDocumentConflict(
   if (!entry || entry.conflict !== conflict || entry.resolvingConflict) {
     return Promise.resolve({ status: "skipped" });
   }
-  if (choice === "keep-mine" && entry.readOnly) return Promise.resolve({ status: "skipped" });
+  if (choice === "keep-mine" && (entry.readOnly || entry.missing)) {
+    return Promise.resolve({ status: "skipped" });
+  }
 
   const bufferRevision = entry.buffer.getRevision();
   entry.resolvingConflict = true;

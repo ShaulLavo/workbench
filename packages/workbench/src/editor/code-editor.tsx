@@ -35,6 +35,7 @@ import type { EditorTheme } from "@singapore-editor/core/rendering";
 import type { FoldGutterIcon } from "@singapore-editor/gutters/fold-gutter";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@singapore-editor/react";
+import { bindLspDocumentPaths } from "./lsp/document-path";
 import {
   getDocumentDraft,
   isDraftDirty,
@@ -52,8 +53,10 @@ import { buildWorkbenchEditorTheme } from "./utils/theme";
 
 export interface EditorSessionAttachment {
   readonly session: EditorBufferSession;
-  /** Document URI/path passed to Singapore (null for detached drafts so LSP ignores them). */
+  /** Stable identity passed to Singapore (null for detached drafts so LSP ignores them). */
   readonly documentId: string | null;
+  /** Canonical path used for default Workbench LSP URI resolution. */
+  readonly path?: string;
   readonly languageId?: string | null;
   readonly scrollPosition?: EditorScrollPosition;
 }
@@ -149,11 +152,6 @@ interface DraftViewSnapshot {
   readonly missing: boolean;
   readonly conflict: DocumentConflict | undefined;
   readonly error: DocumentDraftEntry["error"];
-}
-
-interface LoadFailureState {
-  readonly status: "missing" | "error";
-  readonly error?: string;
 }
 
 interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
@@ -261,6 +259,19 @@ function useDraftViewSnapshot(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+function createAttachmentState() {
+  let attachment: EditorSessionAttachment | null = null;
+  return {
+    get: () => attachment,
+    set(next: EditorSessionAttachment | null) {
+      attachment = next;
+    },
+    resolvePath(documentId: string) {
+      return attachment?.documentId === documentId ? attachment.path : undefined;
+    },
+  };
+}
+
 function CodeEditorSurface({
   attachment,
   documentIdAttr,
@@ -310,7 +321,7 @@ function CodeEditorSurface({
   const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
   const detectedNarrow = useViewportMode() === "phone";
   const [tokenTheme, setTokenTheme] = useState<EditorTheme>(() => buildWorkbenchEditorTheme(null));
-  const attachedRef = useRef<EditorSessionAttachment | null>(null);
+  const [attachmentState] = useState(createAttachmentState);
   const handledRevealRef = useRef<number | null>(null);
   const appliedFocusSeqRef = useRef<number>(-1);
 
@@ -341,6 +352,10 @@ function CodeEditorSurface({
     onScroll?.(position);
   });
 
+  const boundExtraPlugins = useMemo(
+    () => bindLspDocumentPaths(extraPlugins, attachmentState.resolvePath),
+    [extraPlugins, attachmentState],
+  );
   const plugins = useMemo(
     () =>
       createWorkbenchEditorPlugins({
@@ -351,7 +366,7 @@ function CodeEditorSurface({
         highlightingTheme,
         foldIcons,
         includeMergeConflict,
-        extraPlugins,
+        extraPlugins: boundExtraPlugins,
       }),
     [
       analysisAllowed,
@@ -361,7 +376,7 @@ function CodeEditorSurface({
       highlightingTheme,
       foldIcons,
       includeMergeConflict,
-      extraPlugins,
+      boundExtraPlugins,
     ],
   );
 
@@ -421,14 +436,14 @@ function CodeEditorSurface({
   useLayoutEffect(() => {
     if (!editor) return;
     return () => {
-      const current = attachedRef.current;
+      const current = attachmentState.get();
       if (!current) return;
-      attachedRef.current = null;
+      attachmentState.set(null);
       emitBeforeDetach(current, editor.getScrollPosition());
       editor.detachSession();
       emitDetached(editor);
     };
-  }, [editor]);
+  }, [editor, attachmentState]);
 
   useEffect(() => {
     emitEditorReady(editor);
@@ -444,11 +459,11 @@ function CodeEditorSurface({
   // Detach before paint so stale text and input cannot outlive the selected document.
   useLayoutEffect(() => {
     if (!editor) return;
-    const current = attachedRef.current;
+    const current = attachmentState.get();
 
     if (!attachment) {
       if (!current) return;
-      attachedRef.current = null;
+      attachmentState.set(null);
       emitBeforeDetach(current, editor.getScrollPosition());
       editor.detachSession();
       editor.clear();
@@ -459,6 +474,7 @@ function CodeEditorSurface({
     const sameSession =
       current?.session === attachment.session &&
       current.documentId === attachment.documentId &&
+      current.path === attachment.path &&
       current.languageId === attachment.languageId;
     if (sameSession) return;
 
@@ -470,27 +486,28 @@ function CodeEditorSurface({
       emitBeforeDetach(current, editor.getScrollPosition());
     }
 
+    attachmentState.set(attachment);
     editor.attachSession(attachment.session, {
       documentId: attachment.documentId,
       languageId: attachment.languageId ?? null,
       scrollPosition: scrollToRestore,
     });
     applyClampedRestoredScroll(editor, scrollToRestore, hostElRef.current?.clientHeight ?? 0);
-    attachedRef.current = attachment;
     emitAttached(editor, attachment);
-  }, [editor, attachment]);
+  }, [editor, attachment, attachmentState]);
 
   // Apply reveal requests (jump to 1-based line/column and optional focus) strictly monotonically.
   useEffect(() => {
-    if (!editor || !reveal || !attachedRef.current) return;
+    const current = attachmentState.get();
+    if (!editor || !reveal || !current) return;
     if (handledRevealRef.current !== null && reveal.seq <= handledRevealRef.current) return;
     handledRevealRef.current = reveal.seq;
     if (reveal.line !== undefined) {
-      const offset = computeRevealOffset(attachedRef.current.session, reveal.line, reveal.column);
+      const offset = computeRevealOffset(current.session, reveal.line, reveal.column);
       editor.jumpTo(offset, undefined, "go-to-line");
     }
     if (reveal.focus) editor.focus();
-  }, [editor, reveal, attachment]);
+  }, [editor, reveal, attachment, attachmentState]);
 
   // Apply immutable per-activation focus decision after session attachment settles.
   useEffect(() => {
@@ -587,10 +604,10 @@ function AdapterCodeEditor({
   const draft = useDraftViewSnapshot(adapter, documentId, maxBytes);
   const [loadState, setLoadState] = useState<{
     readonly documentId: DocumentId;
-    readonly failure: LoadFailureState | null;
-  }>({ documentId, failure: null });
+    readonly error: string | null;
+  }>({ documentId, error: null });
   if (loadState.documentId !== documentId) {
-    setLoadState({ documentId, failure: null });
+    setLoadState({ documentId, error: null });
   }
 
   const conflict = draft?.conflict;
@@ -613,23 +630,13 @@ function AdapterCodeEditor({
   useEffect(() => {
     if (hasDraft) return;
     let cancelled = false;
-    void loadDocumentDraft(adapter, documentId)
-      .then((loaded) => {
-        if (cancelled) return;
-        if (!loaded) {
-          setLoadState({ documentId, failure: { status: "missing" } });
-        }
-      })
-      .catch((cause: unknown) => {
-        if (cancelled) return;
-        setLoadState({
-          documentId,
-          failure: {
-            status: "error",
-            error: cause instanceof Error ? cause.message : "Failed to load document",
-          },
-        });
+    void loadDocumentDraft(adapter, documentId).catch((cause: unknown) => {
+      if (cancelled) return;
+      setLoadState({
+        documentId,
+        error: cause instanceof Error ? cause.message : "Failed to load document",
       });
+    });
 
     return () => {
       cancelled = true;
@@ -657,22 +664,23 @@ function AdapterCodeEditor({
     if (!paneSession) return null;
     return {
       session: paneSession,
-      documentId: path ?? documentId,
+      documentId,
+      path,
       languageId: analysisAllowed ? resolvedLanguageId : null,
       scrollPosition: initialScrollPosition,
     };
   }, [paneSession, path, documentId, analysisAllowed, resolvedLanguageId, initialScrollPosition]);
 
   const effectiveReadOnly = readOnly || Boolean(draft?.readOnly);
+  const canKeepMine = !effectiveReadOnly && !draft?.missing;
   const resolvingCurrentConflict = Boolean(draft?.resolvingConflict);
-  const activeFailure = loadState.failure;
   let status: "loading" | "ready" | "missing" | "error" = "loading";
   if (draft?.missing) {
     status = "missing";
   } else if (draft) {
     status = "ready";
-  } else if (activeFailure) {
-    status = activeFailure.status;
+  } else if (loadState.error !== null) {
+    status = "error";
   }
 
   async function handleSave(): Promise<void> {
@@ -690,7 +698,7 @@ function AdapterCodeEditor({
   }
 
   async function handleResolveConflict(choice: "keep-mine" | "take-theirs"): Promise<void> {
-    if (!conflict || (choice === "keep-mine" && effectiveReadOnly)) return;
+    if (!conflict || (choice === "keep-mine" && !canKeepMine)) return;
     const result = await resolveDocumentConflict(adapter, documentId, conflict, choice);
     if (result.status === "saved") onSave?.(documentId);
     if (result.status === "conflict") onWriteConflict?.(documentId, result.outcome);
@@ -709,7 +717,7 @@ function AdapterCodeEditor({
             <button
               type="button"
               className="wb-button"
-              disabled={effectiveReadOnly || resolvingCurrentConflict}
+              disabled={!canKeepMine || resolvingCurrentConflict}
               data-testid="wb-editor-conflict-keep"
               onClick={() => void handleResolveConflict("keep-mine")}
             >
@@ -772,7 +780,7 @@ function AdapterCodeEditor({
     stateSlot = (
       <div className="wb-editor-state" role="alert" data-testid="wb-editor-error">
         <strong>Unable to open document</strong>
-        <p>{activeFailure?.error}</p>
+        <p>{loadState.error}</p>
       </div>
     );
   }

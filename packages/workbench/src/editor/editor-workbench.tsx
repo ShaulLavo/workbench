@@ -17,6 +17,7 @@ import type { EditorPlugin } from "@singapore-editor/core/extensions";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "./code-editor";
 import { EditorTabBar } from "./editor-tab-bar";
+import { useOpenDocumentDrafts } from "./groups/use-open-drafts";
 
 export interface EditorWorkbenchProps {
   readonly documents: EditorDocumentAdapter;
@@ -81,6 +82,7 @@ export function EditorWorkbench({
   className,
 }: EditorWorkbenchProps) {
   const snapshot = useSubscribable(groups.groups);
+  useOpenDocumentDrafts(documents, groups.groups);
   const targetId = groupId ?? snapshot.activeGroupId;
   const group = findGroupById(snapshot.root, targetId) ?? findFirstGroup(snapshot.root);
   const selectedTab = group.tabs.find((tab) => tab.id === group.selectedTabId) ?? group.tabs[0] ?? null;

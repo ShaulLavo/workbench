@@ -63,7 +63,9 @@ test("retries a failed save and resolves a silent CAS conflict against disk", as
   expect(errors).toEqual([]);
 });
 
-test("isolates pending workspace switches and revalidates clean files on tab selection", async ({ page }, testInfo) => {
+test("isolates pending workspace switches and revalidates clean files on tab selection", async ({
+  page,
+}, testInfo) => {
   test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
   await page.goto("/?editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
@@ -162,7 +164,8 @@ test("undoes a saved edit after returning to a tab that stayed open", async ({ p
   await expect(editor).toHaveAttribute("data-status", "ready");
   await expect(editor).toContainText("SAVED_UNDO");
   await editor.getByTestId("wb-editor-surface").click();
-  await page.keyboard.press("Control+z");
+  const mac = await page.evaluate(() => /mac/i.test(navigator.platform + navigator.userAgent));
+  await page.keyboard.press(mac ? "Meta+z" : "Control+z");
   await expect(editor).not.toContainText("SAVED_UNDO", { timeout: 5000 });
   await expect(disk).toContainText("SAVED_UNDO");
 });
@@ -171,10 +174,9 @@ test("resolves an LSP URI override with the adapter document ID", async ({ page 
   test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop editor LSP fixture");
   await page.goto("/?editor-lsp=custom");
   const events = page.getByTestId("editor-lsp-events");
-  await expect(events).toContainText(
-    '"method":"textDocument/didOpen","uri":"file:///overrides/App.tsx"',
-    { timeout: 5000 },
-  );
+  await expect(events).toContainText('"method":"textDocument/didOpen","uri":"file:///overrides/App.tsx"', {
+    timeout: 5000,
+  });
 });
 
 test("keeps the protocol URI and diagnostics attached through a conflict reload", async ({
