@@ -44,6 +44,7 @@
       const reloads = Number(params.get("reloads") || "0");
       let activeToken = "";
       let parentOrigin = "";
+      let heldNavigation;
 
       const heading = document.getElementById("heading");
       const portEl = document.getElementById("port");
@@ -67,11 +68,19 @@
         };
       }
 
-      function reportNavigation(target, origin) {
-        target.postMessage(
-          { channel: CHANNEL, type: "navigate", token: activeToken, ...navigationState() },
-          origin,
-        );
+      function reportNavigation(target, origin, navigationId) {
+        const payload = {
+          channel: CHANNEL,
+          type: "navigate",
+          token: activeToken,
+          navigationId,
+          ...navigationState(),
+        };
+        if (payload.path === "/earlier") {
+          heldNavigation = payload;
+          return;
+        }
+        target.postMessage(payload, origin);
       }
 
       window.addEventListener("message", (event) => {
@@ -98,7 +107,10 @@
         const replyOrigin = parentOrigin !== "null" ? parentOrigin : "*";
         if (data.type === "navigate" && typeof data.path === "string") {
           if (data.path === "/toolbar-plain") {
-            location.assign("/preview-remote.html?" + new URLSearchParams({ port, path: data.path }));
+            if (heldNavigation) event.source.postMessage(heldNavigation, replyOrigin);
+            requestAnimationFrame(() => {
+              location.assign("/preview-remote.html?" + new URLSearchParams({ port, path: data.path }));
+            });
             return;
           }
           if (historyStack[cursor] !== data.path) {
@@ -106,15 +118,15 @@
             cursor += 1;
             render();
           }
-          reportNavigation(event.source, replyOrigin);
+          reportNavigation(event.source, replyOrigin, data.navigationId);
         } else if (data.type === "back" && cursor > 0) {
           cursor -= 1;
           render();
-          reportNavigation(event.source, replyOrigin);
+          reportNavigation(event.source, replyOrigin, data.navigationId);
         } else if (data.type === "forward" && cursor < historyStack.length - 1) {
           cursor += 1;
           render();
-          reportNavigation(event.source, replyOrigin);
+          reportNavigation(event.source, replyOrigin, data.navigationId);
         } else if (data.type === "reload") {
           params.set("path", historyStack[cursor]);
           params.set("reloads", String(reloads + 1));

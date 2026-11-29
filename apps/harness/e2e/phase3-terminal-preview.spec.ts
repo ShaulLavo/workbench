@@ -221,7 +221,7 @@ test("address submission opens the located server and path together", async ({ p
   await expect(address).toHaveValue("/api?x=1#top");
 });
 
-test("reloads the toolbar route when its new document has no bridge", async ({ page }, testInfo) => {
+test("reloads the latest toolbar route when its new document has no bridge", async ({ page }, testInfo) => {
   await page.goto("/?preview-path=%2Fstart");
   if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
@@ -229,6 +229,9 @@ test("reloads the toolbar route when its new document has no bridge", async ({ p
   const address = page.getByTestId("wb-preview-url-input");
   await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
   await expect(address).toHaveValue("/start");
+  await address.fill("/earlier");
+  await address.press("Enter");
+  await expect(iframe.contentFrame().locator("#heading")).toHaveText("Preview route: /earlier");
   await address.fill("/toolbar-plain");
   await address.press("Enter");
 

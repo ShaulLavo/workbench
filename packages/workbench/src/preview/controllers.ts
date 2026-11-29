@@ -45,6 +45,7 @@ interface BridgeIncomingMessage {
   readonly token?: unknown;
   readonly path?: unknown;
   readonly title?: unknown;
+  readonly navigationId?: unknown;
   readonly canGoBack?: unknown;
   readonly canGoForward?: unknown;
   readonly level?: unknown;
@@ -92,7 +93,8 @@ function createFrameController(
   let bridgeState: BridgeState = { kind: "unavailable" };
   let path = normalizePreviewPath(initialPath);
   let toolbarHistory = [path];
-  let pendingPath: string | undefined;
+  let navigationId = 0;
+  let pendingNavigation: { readonly id: number; readonly fallbackPath?: string } | undefined;
   let cursor = 0;
 
   function clearBridge(): void {
@@ -130,10 +132,7 @@ function createFrameController(
   }
 
   function publishBridgeLocation(data: BridgeIncomingMessage): void {
-    if (typeof data.path === "string") {
-      pendingPath = undefined;
-      path = normalizePreviewPath(data.path);
-    }
+    if (typeof data.path === "string") path = normalizePreviewPath(data.path);
     toolbarHistory = [path];
     cursor = 0;
     publish("bridged", { canGoBack: data.canGoBack === true, canGoForward: data.canGoForward === true });
@@ -160,6 +159,8 @@ function createFrameController(
     }
     if (bridgeState.kind !== "connected") return;
     if (data.type === "navigate" && typeof data.path === "string") {
+      if (data.navigationId !== pendingNavigation?.id) return;
+      pendingNavigation = undefined;
       publishBridgeLocation(data);
       return;
     }
@@ -176,10 +177,20 @@ function createFrameController(
     }
   }
 
+  function requestNavigation(
+    token: string,
+    type: "navigate" | "back" | "forward",
+    fallbackPath?: string,
+  ): void {
+    navigationId += 1;
+    pendingNavigation = { id: navigationId, fallbackPath };
+    post(token, { type, path: fallbackPath, navigationId });
+  }
+
   function step(delta: -1 | 1): void {
     if (disposed) return;
     if (bridgeState.kind === "connected") {
-      post(bridgeState.token, { type: delta < 0 ? "back" : "forward" });
+      requestNavigation(bridgeState.token, delta < 0 ? "back" : "forward");
       return;
     }
     const next = cursor + delta;
@@ -195,9 +206,10 @@ function createFrameController(
       if (disposed) return;
       generation += 1;
       clearBridge();
-      if (pendingPath !== undefined) {
-        path = pendingPath;
-        pendingPath = undefined;
+      const fallbackPath = pendingNavigation?.fallbackPath;
+      pendingNavigation = undefined;
+      if (fallbackPath !== undefined) {
+        path = fallbackPath;
         toolbarHistory = [path];
         cursor = 0;
       }
@@ -218,8 +230,7 @@ function createFrameController(
       if (disposed) return;
       const next = normalizePreviewPath(rawPath);
       if (bridgeState.kind === "connected") {
-        pendingPath = next;
-        post(bridgeState.token, { type: "navigate", path: next });
+        requestNavigation(bridgeState.token, "navigate", next);
         return;
       }
       if (toolbarHistory[cursor] !== next) {
@@ -256,8 +267,9 @@ export function createBridgelessPreviewController(
 
 /**
  * Discovers the bridge on every document load. The document reports its path and available history
- * actions in hello-ack and navigate messages. A document that does not acknowledge within 1.5 seconds
- * uses toolbar history until the next load.
+ * actions in hello-ack and navigate messages. A navigate report in response to a toolbar
+ * navigate, back, or forward command echoes its navigationId. In-document navigation reports
+ * omit the ID. A document that does not acknowledge hello uses toolbar history until the next load.
  */
 export function createPreviewBridgeController({
   expectedOrigin,

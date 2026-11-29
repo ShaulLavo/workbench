@@ -198,6 +198,8 @@ describe("@shaulavo/workbench-preview", () => {
     expect(events.some((e) => e.type === "snapshot" && e.snapshot.location.path === "/spoofed")).toBe(false);
 
     // Bridged navigate sends postMessage with token instead of resetting frame.src.
+    controller.navigate("/earlier");
+    const earlierId = posted.at(-1)?.payload.navigationId;
     controller.navigate("/settings");
     expect(posted.at(-1)?.payload).toMatchObject({
       channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL,
@@ -205,6 +207,21 @@ describe("@shaulavo/workbench-preview", () => {
       path: "/settings",
       token,
     });
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: mockWindow,
+        origin: "http://localhost:5173",
+        data: {
+          channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL,
+          type: "navigate",
+          token,
+          navigationId: earlierId,
+          path: "/earlier",
+        },
+      }),
+    );
+    expect(events).not.toContainEqual(frameSnapshot(5173, "/earlier"));
+
     vi.useFakeTimers();
     try {
       controller.onFrameLoad();
