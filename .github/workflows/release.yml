@@ -30,7 +30,7 @@ jobs:
           [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" | jq -e '
             .path == ".github/workflows/ci.yml" and .event == "push" and
-            .head_branch == "main" and .conclusion == "success" and
+            .head_branch == "main" and .head_sha == env.GITHUB_SHA and .conclusion == "success" and
             .head_repository.full_name == .repository.full_name
           '
       - uses: actions/download-artifact@v4
@@ -56,7 +56,8 @@ jobs:
           const manifest = JSON.parse(readFileSync('candidate-manifest.json', 'utf8'));
           const record = JSON.parse(readFileSync('pack-check-record.json', 'utf8'));
           const tarball = `shaulavo-workbench-${manifest.packageVersion}.tgz`;
-          if (manifest.ciRunId !== process.env.CI_RUN_ID || manifest.workflowEvent !== 'push' ||
+          if (manifest.ciRunId !== process.env.CI_RUN_ID || manifest.gitCommit !== process.env.GITHUB_SHA ||
+              manifest.workflowEvent !== 'push' ||
               manifest.packageName !== '@shaulavo/workbench' || !/^\d+\.\d+\.\d+$/.test(manifest.packageVersion) ||
               manifest.tarballFile !== tarball || manifest.dirty !== false || record.verifiedSha256 !== manifest.sha256) {
             throw new Error('Release candidate metadata does not match the verified CI artifact');
