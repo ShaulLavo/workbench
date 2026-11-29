@@ -635,7 +635,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
       adapter={previewMode === "bridged" ? mountedPreview : remotePreview}
       toolbarActions={
         <>
-          {previewMode === "bridged" ? (
+          {previewMode === "bridged" && fixtureParams.has("preview-lifecycle") ? (
             <button
               type="button"
               className="harness-btn"

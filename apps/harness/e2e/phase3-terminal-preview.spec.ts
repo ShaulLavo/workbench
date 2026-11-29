@@ -189,7 +189,7 @@ for (const host of [
 }
 
 test("replaces a live preview adapter at the same kind and port", async ({ page }, testInfo) => {
-  await page.goto("/");
+  await page.goto("/?preview-lifecycle");
   if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
   const iframe = page.getByTestId("wb-preview-iframe");
