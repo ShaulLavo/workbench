@@ -4,11 +4,11 @@ export {
   type ThemeObserverOptions,
   type ThemeVersionSource,
   type WorkbenchColorScheme,
-} from "./theme";
+} from "./theme.js";
 export {
   parseCssColor,
   readTerminalTokenColors,
   resolveTokenRgb,
   type RgbColor,
   type TerminalTokenColors,
-} from "./terminal-colors";
+} from "./terminal-colors.js";
