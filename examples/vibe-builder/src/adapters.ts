@@ -61,9 +61,9 @@ const tabFor = (path: string): EditorTabDescriptor => ({
 
 /** In-memory workbench adapters for the example. */
 export function createVibeBuilderBackend(): VibeBuilderBackend {
-  const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: 1 }]));
+  let fileRev = 0;
+  const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: ++fileRev }]));
   const dirs = new Set<string>(["src", "src/routes"]);
-  let fileRev = 1;
   const addParents = (p: string): void => {
     for (let i = p.indexOf("/"); i !== -1; i = p.indexOf("/", i + 1)) dirs.add(p.slice(0, i));
   };
