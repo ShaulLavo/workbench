@@ -435,3 +435,21 @@ test("preserves a recovered rename and a later move across view remount", async 
   await expect(row("after-recovery.ts")).toHaveAttribute("aria-selected", "true");
   await expect(row("after-recovery.ts")).toHaveAttribute("tabindex", "0");
 });
+
+test("keeps selection and focus after the first delayed indexed edit", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  await page.goto("/?tree-audit=delayed-edit");
+  const original = page.getByTestId("wb-tree-row-a.ts");
+  await expect(page.getByTestId("wb-tree-row-untouched.ts")).toHaveCount(0);
+  await original.focus();
+  await page.keyboard.press("F2");
+  const input = page.getByTestId("wb-tree-inline-input");
+  await input.fill("b.ts");
+  await input.press("Enter");
+
+  const renamed = page.getByTestId("wb-tree-row-b.ts");
+  await expect(original).toHaveCount(0);
+  await expect(page.getByTestId("wb-tree-row-untouched.ts")).toBeVisible();
+  await expect(renamed).toHaveAttribute("aria-selected", "true");
+  await expect(renamed).toBeFocused();
+});

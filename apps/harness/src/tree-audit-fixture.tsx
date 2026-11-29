@@ -447,6 +447,14 @@ function MoveConfirmationTree({ lazy }: { readonly lazy: boolean }) {
   );
 }
 
+function DelayedIndexedEditTree() {
+  const [fixture] = useState(() =>
+    createIndexedFixture("tree-audit-delayed-edit", ["a.ts", "untouched.ts"], { delayed: true }),
+  );
+  const [model] = useState(() => new FileTreeModel({ paths: ["a.ts"] }));
+  return <FileTreeView label="Delayed indexed workspace" model={model} adapter={fixture.adapter} />;
+}
+
 export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "workspaces") return <WorkspaceTrees />;
   if (scenario === "delete" || scenario === "replacement") {
@@ -455,6 +463,7 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "lazy-delete") return <LazyDeleteTree />;
   if (scenario === "bulk") return <BulkDeleteTree />;
   if (scenario === "path-state") return <PathStateTree />;
+  if (scenario === "delayed-edit") return <DelayedIndexedEditTree />;
   if (scenario === "indexed-confirmation" || scenario === "lazy-confirmation") {
     return <MoveConfirmationTree lazy={scenario === "lazy-confirmation"} />;
   }

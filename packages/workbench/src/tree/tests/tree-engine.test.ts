@@ -504,6 +504,49 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(model.getSnapshot().focusedPath).toBe("new.ts");
   });
 
+  it("publishes the first delayed indexed edit with its confirmation", () => {
+    const paths = new Set(["a.ts", "untouched.ts"]);
+    const source = createIndexedTreeSource(
+      (revision) => ({
+        revision,
+        entries: Array.from(paths, (path) => ({ path, kind: "file" })),
+        loadedDirectoryPaths: new Set([""]),
+      }),
+      { delayed: true },
+    );
+    const model = new FileTreeModel({ paths: ["a.ts"] });
+    const binding = bindFileSystemAdapter(model, {
+      indexed: source.indexed,
+      listFiles: async () => Array.from(paths),
+    });
+    try {
+      expect(source.indexed.snapshot.getSnapshot()).toBeUndefined();
+      model.select("a.ts", "replace", "keyboard");
+      const move = { kind: "move", moves: [{ from: "a.ts", to: "b.ts", entryKind: "file" }] } as const;
+      const id = model.beginOptimistic([move]);
+      expect(
+        source.commit(
+          [move],
+          (mutation) => {
+            paths.delete("a.ts");
+            paths.add("b.ts");
+            return mutation;
+          },
+          { operationId: id },
+        ),
+      ).toEqual({ status: "completed" });
+      model.finishOptimistic(id, [move], true);
+
+      expect(model.index.hasPath("a.ts")).toBe(false);
+      expect(model.index.hasPath("b.ts")).toBe(true);
+      expect(model.index.hasPath("untouched.ts")).toBe(true);
+      expect(model.getSelectedPaths()).toEqual(["b.ts"]);
+      expect(model.getSnapshot().focusedPath).toBe("b.ts");
+    } finally {
+      binding.dispose();
+    }
+  });
+
   it("keeps receiving edit confirmations while the last view is unmounted", () => {
     const paths = new Set(["a.ts"]);
     const source = createIndexedTreeSource((revision) => ({

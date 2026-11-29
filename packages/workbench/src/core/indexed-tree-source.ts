@@ -1,34 +1,49 @@
 import type { TreeEditOptions, TreeEditResult } from "./adapters/fs.js";
-import type { IndexedTreePatch, IndexedTreeSnapshot, OptimisticTreeMutation } from "./portable-fs.js";
+import type {
+  IndexedTreeDelta,
+  IndexedTreePatch,
+  IndexedTreeSnapshot,
+  OptimisticTreeMutation,
+} from "./portable-fs.js";
 
 /** Publishes ordered transactions from an in-memory indexed workspace. */
 export function createIndexedTreeSource(
   buildSnapshot: (revision: number) => IndexedTreeSnapshot,
   options?: { readonly delayed?: boolean },
 ) {
-  let revision = 1;
   let available = !options?.delayed;
+  let revision = available ? 1 : 0;
   let snapshot: IndexedTreeSnapshot | undefined;
   const snapshotListeners = new Set<() => void>();
   const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
 
-  function publishSnapshot(): void {
+  function notifySnapshot(next: IndexedTreeSnapshot): void {
     available = true;
-    snapshot = buildSnapshot(revision);
+    snapshot = next;
     for (const listener of snapshotListeners) listener();
+  }
+
+  function publishSnapshot(): void {
+    if (!available) revision += 1;
+    const next = buildSnapshot(revision);
+    const changes = snapshot?.changes;
+    notifySnapshot(changes ? { ...next, changes } : next);
   }
 
   function publishEdits(mutations: readonly OptimisticTreeMutation[], edit?: TreeEditOptions): void {
     if (mutations.length === 0) return;
-    available = true;
-    snapshot = undefined;
-    const patch: IndexedTreePatch = {
+    const patch: IndexedTreeDelta = {
       kind: "batch",
       baseRevision: revision,
       nextRevision: ++revision,
       operationId: edit?.operationId,
       mutations,
     };
+    if (!available) {
+      notifySnapshot({ ...buildSnapshot(revision), changes: [patch] });
+      return;
+    }
+    snapshot = undefined;
     for (const listener of patchListeners) listener(patch);
   }
 
