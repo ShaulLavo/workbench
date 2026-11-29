@@ -352,7 +352,8 @@ const minReactDir = path.join(tempRoot, "fixture-min-react");
 const iconsOnlyDir = path.join(tempRoot, "fixture-icons-only");
 const bareEditorDir = path.join(tempRoot, "fixture-bare-editor");
 const fullPeerDir = path.join(tempRoot, "fixture-full-peers");
-for (const dir of [standaloneDir, minReactDir, iconsOnlyDir, bareEditorDir, fullPeerDir]) {
+const fullRuntimeDir = path.join(tempRoot, "fixture-full-runtime");
+for (const dir of [standaloneDir, minReactDir, iconsOnlyDir, bareEditorDir, fullPeerDir, fullRuntimeDir]) {
   mkdirSync(dir, { recursive: true });
 }
 
@@ -713,7 +714,6 @@ export function MinReactCheck(props: {
     throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
   // Fixture D: Full consumer at the declared peer floor, with Tailwind v4.
-  const fullManifestPath = path.join(fullPeerDir, "package.json");
   const fullRuntimeManifest = {
     name: "pack-consumer-full-peers",
     private: true,
@@ -724,14 +724,14 @@ export function MinReactCheck(props: {
       "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
     },
   };
-  writeFileSync(fullManifestPath, JSON.stringify(fullRuntimeManifest, null, 2));
-  run("bun", ["install", "--linker=isolated"], fullPeerDir);
-  const fullNodeModules = path.join(fullPeerDir, "node_modules");
-  const installedFull = path.join(fullNodeModules, "@shaulavo/workbench");
-  const dependencyCount = verifyDependencyLicenses(installedFull);
+  writeFileSync(path.join(fullRuntimeDir, "package.json"), JSON.stringify(fullRuntimeManifest, null, 2));
+  run("bun", ["install", "--linker=isolated"], fullRuntimeDir);
+  const dependencyCount = verifyDependencyLicenses(
+    path.join(fullRuntimeDir, "node_modules/@shaulavo/workbench"),
+  );
 
   writeFileSync(
-    fullManifestPath,
+    path.join(fullPeerDir, "package.json"),
     JSON.stringify(
       {
         ...fullRuntimeManifest,
@@ -750,6 +750,7 @@ export function MinReactCheck(props: {
     ),
   );
   run("bun", ["install", "--linker=isolated"], fullPeerDir);
+  const fullNodeModules = path.join(fullPeerDir, "node_modules");
 
   for (const [name, version] of Object.entries(peerFloor)) {
     const installed = readPackage(path.join(fullNodeModules, name));
