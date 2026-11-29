@@ -43,7 +43,13 @@ import { TerminalPanel } from "@shaulavo/workbench/terminal";
 import { observeWorkbenchTheme, readTerminalTokenColors } from "@shaulavo/workbench/tokens";
 import { FileTreeView } from "@shaulavo/workbench/tree";
 import type { Terminal } from "ghostty-webgpu";
-import { createHarnessEditorBundle, HARNESS_DIFF_MODIFIED, HARNESS_DIFF_ORIGINAL } from "./editor-fixture";
+import {
+  createHarnessEditorBundle,
+  HARNESS_DIFF_MODIFIED,
+  HARNESS_DIFF_ORIGINAL,
+  HARNESS_IMPORTED_HIGHLIGHTING,
+  HARNESS_IMPORTED_THEME,
+} from "./editor-fixture";
 import { createBridgedHarnessPreviewAdapter, createRemoteHarnessPreviewAdapter } from "./preview-fixture";
 import { createHarnessTerminalBundle } from "./terminal-fixture";
 import {
@@ -58,6 +64,8 @@ export interface HarnessAppProps {
   readonly initialPreset: "sprockt" | "fregat";
   readonly initialMode: "light" | "dark";
 }
+
+const importedEditorThemeEnabled = new URLSearchParams(window.location.search).has("imported-editor-theme");
 
 const SAMPLE_FILES = [
   { id: "src/App.tsx", label: "App.tsx", tone: "ts" },
@@ -501,6 +509,8 @@ export function HarnessApp({ hostKind, initialPreset, initialMode }: HarnessAppP
             <EditorGroupLayout
               documents={editorBundle.documents}
               groups={editorBundle.groups}
+              highlighting={importedEditorThemeEnabled ? HARNESS_IMPORTED_HIGHLIGHTING : undefined}
+              highlightingTheme={importedEditorThemeEnabled ? HARNESS_IMPORTED_THEME : undefined}
               renderGroupOverlay={(group) => {
                 if (!showDiagnosticPeek || group.id !== "main") return null;
                 const peekModel: DiagnosticPeekModel = {

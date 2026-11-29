@@ -4,7 +4,8 @@
 
 `ShaulLavo/workbench` is a 100% MIT React 19 workbench UI library (`@shaulavo/workbench`) shared across Sprockt, Fregat, and browser IDEs.
 
-- Zero Apache-2.0 or CC-BY-4.0 code or artwork may enter this repository.
+- Workbench's own code and artwork are MIT. Do not copy Pierre-derived source, Apache-2.0 code or artwork, or CC-BY-4.0 code or artwork into this repository. Separately approved, permissively licensed icon inputs remain allowed through `packages/workbench/src/icons/manifest.ts` and `packages/workbench/THIRD_PARTY_NOTICES.txt`.
+- Third-party dependencies, including transitive packages and grammars, may use Apache-2.0 if they carry their required notices. TypeScript and Singapore's separately packaged grammars are examples.
 - Run `bun run license:check` and `bun run verify:pack` before shipping any package change.
 - All hand-written source files are strict TypeScript (`.ts`/`.tsx`). `bun run lint` rejects hand-written `.js`/`.mjs`/`.cjs` files.
 

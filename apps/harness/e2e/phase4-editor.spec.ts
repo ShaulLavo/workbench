@@ -1,5 +1,43 @@
 import { expect, test } from "@playwright/test";
 
+function paintedSyntaxRanges(host: Element, color: string): string[] {
+  const ranges: string[] = [];
+  for (const [name, highlight] of CSS.highlights) {
+    for (const range of highlight) {
+      const element = range.startContainer.parentElement;
+      if (!element || !host.contains(element)) continue;
+      if (getComputedStyle(element, `::highlight(${name})`).color !== color) continue;
+      const text = new Range();
+      text.setStart(range.startContainer, range.startOffset);
+      text.setEnd(range.endContainer, range.endOffset);
+      ranges.push(text.toString());
+    }
+  }
+  return ranges;
+}
+
+test("paints TSX and SCSS syntax with an imported VS Code theme", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Computed highlight pseudo-element colors are checked in Chromium");
+
+  await page.goto("/?imported-editor-theme");
+  await expect(page.getByTestId("harness-ready")).toBeVisible();
+  const tsx = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(tsx).toHaveAttribute("data-status", "ready");
+  await expect
+    .poll(() => tsx.evaluate(paintedSyntaxRanges, "rgb(166, 91, 39)"))
+    .toContain('"Shared Workbench Ready"');
+
+  await page.getByRole("tab", { name: "card.scss" }).click();
+  const scss = page.locator('[data-wb-editor][data-document-id="src/card.scss"]');
+  await expect(scss).toHaveAttribute("data-status", "ready");
+  await expect
+    .poll(async () => {
+      const ranges = await scss.evaluate(paintedSyntaxRanges, "rgb(3, 151, 167)");
+      return ranges.filter((range) => range === "$accent").length;
+    })
+    .toBe(2);
+});
+
 for (const host of [
   { name: "plain-CSS (Sprockt)", path: "/" },
   { name: "Tailwind v4 (Fregat)", path: "/tailwind.html" },

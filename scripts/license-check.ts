@@ -10,7 +10,7 @@ import {
 } from "../packages/workbench/src/icons/core";
 
 const ROOT = process.cwd();
-const SCAN_DIRS = ["packages", "scripts", "apps"];
+const SCAN_DIRS = ["packages", "scripts", "apps", "examples"];
 const IGNORED = new Set(["node_modules", "dist", ".turbo", "playwright-report", "test-results"]);
 const FORBIDDEN_PATTERNS: readonly { readonly label: string; readonly re: RegExp }[] = [
   { label: "Apache-2.0 header", re: /\bApache-2\.0\b/i },
@@ -18,7 +18,8 @@ const FORBIDDEN_PATTERNS: readonly { readonly label: string; readonly re: RegExp
   { label: "CC-BY license reference", re: /\bCC-BY(?:-4\.0)?\b/i },
   { label: "Pierre fork marker", re: /Modified for Platform from Pierre/i },
 ];
-const ALLOWED_LICENSES = new Set(["MIT", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0"]);
+const ALLOWED_ASSET_LICENSES = new Set(["MIT", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0"]);
+const ALLOWED_DEPENDENCY_LICENSES = new Set(ALLOWED_ASSET_LICENSES).add("Apache-2.0");
 const BUILD_ASSET_DEV_DEPS: Readonly<Record<string, readonly string[]>> = {
   "@shaulavo/workbench": [
     "@pierre/vscode-icons",
@@ -48,7 +49,7 @@ function scanSource(dir: string): void {
     ) {
       continue;
     }
-    if (!/\.(?:ts|tsx|css|json|md|html)$/i.test(entry.name)) continue;
+    if (!/\.(?:ts|tsx|css|json|md|html|svg)$/i.test(entry.name)) continue;
     const text = readFileSync(full, "utf8");
     for (const pattern of FORBIDDEN_PATTERNS) {
       if (pattern.re.test(text)) {
@@ -58,14 +59,20 @@ function scanSource(dir: string): void {
   }
 }
 
-function checkDepLicense(pkgDir: string, pkgName: string, dep: string, kind: string): void {
+function checkDepLicense(
+  pkgDir: string,
+  pkgName: string,
+  dep: string,
+  kind: "dependency" | "build-asset devDependency",
+): void {
   const depManifestPath = resolveNodeModuleManifest(pkgDir, dep);
   if (!depManifestPath) {
     violations.push(`${pkgName} ${kind} ${dep}: package.json not found in node_modules`);
     return;
   }
   const depManifest = JSON.parse(readFileSync(depManifestPath, "utf8")) as { readonly license?: string };
-  if (!depManifest.license || !ALLOWED_LICENSES.has(depManifest.license)) {
+  const allowedLicenses = kind === "dependency" ? ALLOWED_DEPENDENCY_LICENSES : ALLOWED_ASSET_LICENSES;
+  if (!depManifest.license || !allowedLicenses.has(depManifest.license)) {
     violations.push(
       `${pkgName} ${kind} ${dep}: license ${JSON.stringify(depManifest.license)} not in allowlist`,
     );
@@ -117,7 +124,7 @@ function checkIconManifestAndPayload(): void {
         `packages/icons: forbidden @pierre/vscode-icons glyph "${spec.sourceName}" in manifest (${name})`,
       );
     }
-    if (!ALLOWED_LICENSES.has(spec.license)) {
+    if (!ALLOWED_ASSET_LICENSES.has(spec.license)) {
       violations.push(`packages/icons: glyph "${name}" has disallowed license ${spec.license}`);
     }
   }
@@ -213,5 +220,5 @@ if (violations.length > 0) {
 }
 
 console.log(
-  `license-check: ok (100% MIT/CC0 provenance & validated SVG payload match across ${Object.keys(FILE_ICON_MANIFEST).length} approved icon glyphs)`,
+  `license-check: ok (source and dependency license checks, ${Object.keys(FILE_ICON_MANIFEST).length} validated icon glyphs)`,
 );
