@@ -418,7 +418,7 @@ function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", scheme === "dark");
-    document.documentElement.setAttribute("data-theme", scheme);
+    document.documentElement.setAttribute("data-wb-color-scheme", scheme);
   }, [scheme]);
 
   useEffect(() => {
@@ -515,7 +515,7 @@ function SsrApp() {
 hydrateRoot(document.getElementById("root")!, <SsrApp />);
 `,
       },
-      { ssrHtml, htmlAttrs: 'class="dark" data-theme="dark"' },
+      { ssrHtml, htmlAttrs: 'class="dark" data-wb-color-scheme="dark"' },
     ),
   );
 

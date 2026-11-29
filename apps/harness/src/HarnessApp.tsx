@@ -209,7 +209,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
 
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.theme = mode;
+    root.dataset.wbColorScheme = mode;
     root.classList.toggle("dark", mode === "dark");
     if (density === "compact") root.dataset.wbDensity = "compact";
     else delete root.dataset.wbDensity;
@@ -588,7 +588,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
             ref={setScopedNode}
             className="harness-card"
             data-wb-theme-scope=""
-            data-theme={scopedMode}
+            data-wb-color-scheme={scopedMode}
             data-testid="scoped-theme-card"
           >
             <h2>Scoped embedded theme</h2>

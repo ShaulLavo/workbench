@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { observeWorkbenchTheme, parseCssColor, resolveColorScheme } from "../index";
 
 describe("parseCssColor", () => {
@@ -8,50 +8,52 @@ describe("parseCssColor", () => {
     expect(parseCssColor("color(srgb 1 0.5 0)")).toEqual({ r: 255, g: 128, b: 0 });
     expect(parseCssColor("#1a4be0")).toEqual({ r: 26, g: 75, b: 224 });
     expect(parseCssColor("#0af")).toEqual({ r: 0, g: 170, b: 255 });
+    expect(parseCssColor("color(srgb 1.6e0 -0.1 .5 / 0.01)")).toEqual({ r: 255, g: 0, b: 128 });
+    expect(parseCssColor("rgb(1 2 3 broken")).toBeUndefined();
+    expect(parseCssColor("color(srgb 1 2 3) broken")).toBeUndefined();
     expect(parseCssColor("not-a-color")).toBeUndefined();
   });
 });
 
 describe("resolveColorScheme & observeWorkbenchTheme", () => {
-  test("resolves scoped data-theme over root and notifies on both root and scope changes", async () => {
-    document.documentElement.setAttribute("data-theme", "dark");
-    const scope = document.createElement("div");
-    scope.setAttribute("data-wb-theme-scope", "");
-    scope.setAttribute("data-theme", "light");
-    const child = document.createElement("div");
-    scope.appendChild(child);
-    document.body.appendChild(scope);
-
+  test("observes ancestors of each host and stops when the last listener unsubscribes", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    container.style.colorScheme = "light";
+    const child = container.appendChild(document.createElement("div"));
+    child.dataset.wbThemeScope = "";
     expect(resolveColorScheme(child)).toBe("light");
 
-    let changes = 0;
+    const first = vi.fn();
+    const second = vi.fn();
     const listeners = new Set<() => void>();
-    const dispose = observeWorkbenchTheme(
-      child,
-      () => {
-        changes += 1;
-      },
-      {
-        themeVersion: {
-          subscribe(listener) {
-            listeners.add(listener);
-            return () => listeners.delete(listener);
-          },
+    const stopFirst = observeWorkbenchTheme(child, first, {
+      themeVersion: {
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
         },
       },
-    );
+    });
+    const stopSecond = observeWorkbenchTheme(child, second);
+    try {
+      container.style.colorScheme = "dark";
+      await vi.waitFor(() => {
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(second).toHaveBeenCalledTimes(1);
+      });
 
-    scope.setAttribute("data-theme", "dark");
-    await Promise.resolve();
-    expect(resolveColorScheme(child)).toBe("dark");
-    expect(changes).toBeGreaterThanOrEqual(1);
+      for (const listener of listeners) listener();
+      expect(first).toHaveBeenCalledTimes(2);
+      stopFirst();
+      expect(listeners.size).toBe(0);
 
-    const beforeVersion = changes;
-    for (const listener of listeners) listener();
-    expect(changes).toBe(beforeVersion + 1);
-
-    dispose();
-    scope.remove();
-    document.documentElement.removeAttribute("data-theme");
+      container.className = "updated";
+      await vi.waitFor(() => expect(second).toHaveBeenCalledTimes(2));
+      expect(first).toHaveBeenCalledTimes(2);
+    } finally {
+      stopFirst();
+      stopSecond();
+      container.remove();
+    }
   });
 });
