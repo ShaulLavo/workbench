@@ -62,6 +62,7 @@ export function createIndexedFixture(
     readonly delayed?: boolean;
     readonly git?: FileTreeGitState;
     readonly refreshDeleteSnapshot?: boolean;
+    readonly beforeSnapshot?: () => void;
     readonly beforeRemove?: (path: string, recreate: (path: string) => void) => void;
   },
 ) {
@@ -72,13 +73,16 @@ export function createIndexedFixture(
       ([path, kind]) => [path, { kind, identity: String(++sequence) }] as const,
     ),
   );
-  const buildSnapshot = (revision: number): IndexedTreeSnapshot => ({
-    revision,
-    entries: Array.from(entries, ([path, { kind }]) => ({ path, kind })),
-    loadedDirectoryPaths: new Set(
-      [""].concat(Array.from(entries).flatMap(([path, { kind }]) => (kind === "directory" ? [path] : []))),
-    ),
-  });
+  const buildSnapshot = (revision: number): IndexedTreeSnapshot => {
+    options?.beforeSnapshot?.();
+    return {
+      revision,
+      entries: Array.from(entries, ([path, { kind }]) => ({ path, kind })),
+      loadedDirectoryPaths: new Set(
+        [""].concat(Array.from(entries).flatMap(([path, { kind }]) => (kind === "directory" ? [path] : []))),
+      ),
+    };
+  };
 
   const source = createIndexedTreeSource(buildSnapshot, options);
 

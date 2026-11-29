@@ -447,12 +447,32 @@ function MoveConfirmationTree({ lazy }: { readonly lazy: boolean }) {
   );
 }
 
-function DelayedIndexedEditTree() {
-  const [fixture] = useState(() =>
-    createIndexedFixture("tree-audit-delayed-edit", ["a.ts", "untouched.ts"], { delayed: true }),
-  );
+function DelayedIndexedEditTree({ failSnapshot }: { readonly failSnapshot: boolean }) {
+  const [fixture] = useState(() => {
+    let blocked = failSnapshot;
+    return {
+      ...createIndexedFixture("tree-audit-delayed-edit", ["a.ts", "untouched.ts"], {
+        delayed: true,
+        beforeSnapshot() {
+          if (blocked) throw new Error("Snapshot unavailable");
+        },
+      }),
+      allowSnapshot: () => {
+        blocked = false;
+      },
+    };
+  });
   const [model] = useState(() => new FileTreeModel({ paths: ["a.ts"] }));
-  return <FileTreeView label="Delayed indexed workspace" model={model} adapter={fixture.adapter} />;
+  return (
+    <>
+      {failSnapshot ? (
+        <button type="button" onClick={fixture.allowSnapshot}>
+          Allow indexed snapshot
+        </button>
+      ) : null}
+      <FileTreeView label="Delayed indexed workspace" model={model} adapter={fixture.adapter} />
+    </>
+  );
 }
 
 export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
@@ -463,7 +483,9 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "lazy-delete") return <LazyDeleteTree />;
   if (scenario === "bulk") return <BulkDeleteTree />;
   if (scenario === "path-state") return <PathStateTree />;
-  if (scenario === "delayed-edit") return <DelayedIndexedEditTree />;
+  if (scenario === "delayed-edit" || scenario === "delayed-edit-retry") {
+    return <DelayedIndexedEditTree failSnapshot={scenario === "delayed-edit-retry"} />;
+  }
   if (scenario === "indexed-confirmation" || scenario === "lazy-confirmation") {
     return <MoveConfirmationTree lazy={scenario === "lazy-confirmation"} />;
   }

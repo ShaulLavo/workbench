@@ -453,3 +453,24 @@ test("keeps selection and focus after the first delayed indexed edit", async ({ 
   await expect(renamed).toHaveAttribute("aria-selected", "true");
   await expect(renamed).toBeFocused();
 });
+
+test("retries a failed first snapshot without losing the committed rename", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  await page.goto("/?tree-audit=delayed-edit-retry");
+  const original = page.getByTestId("wb-tree-row-a.ts");
+  await original.focus();
+  await page.keyboard.press("F2");
+  const input = page.getByTestId("wb-tree-inline-input");
+  await input.fill("b.ts");
+  await input.press("Enter");
+
+  const retry = page.getByTestId("wb-tree-retry-root");
+  await expect(retry).toBeVisible();
+  await page.getByRole("button", { name: "Allow indexed snapshot" }).click();
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(original).toHaveCount(0);
+  const renamed = page.getByTestId("wb-tree-row-b.ts");
+  await expect(renamed).toHaveAttribute("aria-selected", "true");
+  await expect(renamed).toHaveAttribute("tabindex", "0");
+});

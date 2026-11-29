@@ -14,37 +14,59 @@ export function createIndexedTreeSource(
   let available = !options?.delayed;
   let revision = available ? 1 : 0;
   let snapshot: IndexedTreeSnapshot | undefined;
+  let unpublished: IndexedTreeDelta[] = [];
   const snapshotListeners = new Set<() => void>();
   const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
 
   function notifySnapshot(next: IndexedTreeSnapshot): void {
     available = true;
+    revision = next.revision;
     snapshot = next;
+    unpublished = [];
     for (const listener of snapshotListeners) listener();
   }
 
+  function buildPublicationSnapshot(): IndexedTreeSnapshot {
+    const nextRevision = unpublished.at(-1)?.nextRevision ?? (available ? revision : 1);
+    const next = buildSnapshot(nextRevision);
+    const changes = unpublished.length > 0 ? unpublished : snapshot?.changes;
+    return changes ? { ...next, changes } : next;
+  }
+
   function publishSnapshot(): void {
-    if (!available) revision += 1;
-    const next = buildSnapshot(revision);
-    const changes = snapshot?.changes;
-    notifySnapshot(changes ? { ...next, changes } : next);
+    notifySnapshot(buildPublicationSnapshot());
+  }
+
+  function publishPatch(patch: IndexedTreePatch): void {
+    for (const listener of patchListeners) listener(patch);
   }
 
   function publishEdits(mutations: readonly OptimisticTreeMutation[], edit?: TreeEditOptions): void {
     if (mutations.length === 0) return;
+    const baseRevision = unpublished.at(-1)?.nextRevision ?? revision;
     const patch: IndexedTreeDelta = {
       kind: "batch",
-      baseRevision: revision,
-      nextRevision: ++revision,
+      baseRevision,
+      nextRevision: baseRevision + 1,
       operationId: edit?.operationId,
       mutations,
     };
-    if (!available) {
-      notifySnapshot({ ...buildSnapshot(revision), changes: [patch] });
+    if (available) {
+      revision = patch.nextRevision;
+      snapshot = undefined;
+      publishPatch(patch);
       return;
     }
-    snapshot = undefined;
-    for (const listener of patchListeners) listener(patch);
+
+    unpublished.push(patch);
+    let next: IndexedTreeSnapshot;
+    try {
+      next = buildPublicationSnapshot();
+    } catch {
+      publishPatch({ kind: "reset", nextRevision: patch.nextRevision });
+      return;
+    }
+    notifySnapshot(next);
   }
 
   function commit<T>(

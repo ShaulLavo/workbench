@@ -547,6 +547,59 @@ describe("@shaulavo/workbench-tree engine", () => {
     }
   });
 
+  it("retries publication without losing a delayed indexed edit", async () => {
+    let path = "a.ts";
+    let unavailable = true;
+    const source = createIndexedTreeSource(
+      (revision) => {
+        if (unavailable) throw new Error("Snapshot unavailable");
+        return { revision, entries: [{ path, kind: "file" }], loadedDirectoryPaths: new Set([""]) };
+      },
+      { delayed: true },
+    );
+    const model = new FileTreeModel({ paths: ["a.ts"] });
+    const binding = bindFileSystemAdapter(model, { indexed: source.indexed, listFiles: async () => [path] });
+    try {
+      model.select("a.ts", "replace", "keyboard");
+      const move = { kind: "move", moves: [{ from: "a.ts", to: "b.ts", entryKind: "file" }] } as const;
+      const id = model.beginOptimistic([move]);
+      expect(
+        source.commit(
+          [move],
+          (mutation) => {
+            path = "b.ts";
+            return mutation;
+          },
+          { operationId: id },
+        ),
+      ).toEqual({ status: "completed" });
+      model.finishOptimistic(id, [move], true);
+      await binding.requestResync();
+
+      expect(model.index.revision).toBe(0);
+      expect(source.indexed.snapshot.getSnapshot()).toBeUndefined();
+      expect(model.getSnapshot().rows).toContainEqual(
+        expect.objectContaining({ message: "Snapshot unavailable" }),
+      );
+
+      path = "c.ts";
+      source.publishEdits([{ kind: "move", moves: [{ from: "b.ts", to: "c.ts", entryKind: "file" }] }]);
+      await binding.requestResync();
+      expect(model.index.revision).toBe(0);
+
+      unavailable = false;
+      await binding.requestResync();
+      expect(model.index.revision).toBe(2);
+      expect(model.index.hasPath("a.ts")).toBe(false);
+      expect(model.index.hasPath("b.ts")).toBe(false);
+      expect(model.index.hasPath("c.ts")).toBe(true);
+      expect(model.getSelectedPaths()).toEqual(["c.ts"]);
+      expect(model.getSnapshot().focusedPath).toBe("c.ts");
+    } finally {
+      binding.dispose();
+    }
+  });
+
   it("keeps receiving edit confirmations while the last view is unmounted", () => {
     const paths = new Set(["a.ts"]);
     const source = createIndexedTreeSource((revision) => ({
