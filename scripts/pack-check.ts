@@ -713,18 +713,28 @@ export function MinReactCheck(props: {
     throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
   // Fixture D: Full consumer at the declared peer floor, with Tailwind v4.
+  const fullManifestPath = path.join(fullPeerDir, "package.json");
+  const fullRuntimeManifest = {
+    name: "pack-consumer-full-peers",
+    private: true,
+    type: "module",
+    dependencies: {
+      "@shaulavo/workbench": `file:${tarballPath}`,
+      ...peerFloor,
+      "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
+    },
+  };
+  writeFileSync(fullManifestPath, JSON.stringify(fullRuntimeManifest, null, 2));
+  run("bun", ["install", "--linker=isolated"], fullPeerDir);
+  const fullNodeModules = path.join(fullPeerDir, "node_modules");
+  const installedFull = path.join(fullNodeModules, "@shaulavo/workbench");
+  const dependencyCount = verifyDependencyLicenses(installedFull);
+
   writeFileSync(
-    path.join(fullPeerDir, "package.json"),
+    fullManifestPath,
     JSON.stringify(
       {
-        name: "pack-consumer-full-peers",
-        private: true,
-        type: "module",
-        dependencies: {
-          "@shaulavo/workbench": `file:${tarballPath}`,
-          ...peerFloor,
-          "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
-        },
+        ...fullRuntimeManifest,
         devDependencies: {
           "@tailwindcss/vite": catalogPin("@tailwindcss/vite"),
           "@types/react": catalogPin("@types/react"),
@@ -739,10 +749,6 @@ export function MinReactCheck(props: {
       2,
     ),
   );
-  run("bun", ["install", "--linker=isolated", "--production"], fullPeerDir);
-  const fullNodeModules = path.join(fullPeerDir, "node_modules");
-  const installedFull = path.join(fullNodeModules, "@shaulavo/workbench");
-  const dependencyCount = verifyDependencyLicenses(installedFull);
   run("bun", ["install", "--linker=isolated"], fullPeerDir);
 
   for (const [name, version] of Object.entries(peerFloor)) {
