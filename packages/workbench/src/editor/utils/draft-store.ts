@@ -2,6 +2,7 @@ import {
   createAnchorSelection,
   createEditorTextBuffer,
   createSelectionSet,
+  getDocumentMutationLeaseState,
   pieceTableSnapshotsHaveSameText,
   type DocumentTextSnapshot,
   type EditorTextBuffer,
@@ -9,7 +10,26 @@ import {
   type PieceTableSnapshot,
   type TextEdit,
 } from "@singapore-editor/core/document";
-import type { DocumentId, EditorDocumentAdapter, LoadedDocument, WriteOutcome } from "../../core/index";
+import type {
+  DocumentConflict,
+  DocumentId,
+  EditorDocumentAdapter,
+  LoadedDocument,
+  WriteOutcome,
+} from "../../core/index";
+
+type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>;
+type ConflictChoice = "keep-mine" | "take-theirs";
+type DraftOperation = "save" | ConflictChoice;
+
+type DraftOperationResult =
+  | { readonly status: "saved" | "reloaded" | "skipped" | "failed" }
+  | { readonly status: "conflict"; readonly outcome: RefusedWrite };
+
+interface DraftOperationError {
+  readonly operation: DraftOperation;
+  readonly message: string;
+}
 
 export interface DocumentDraftEntry {
   readonly buffer: EditorTextBuffer;
@@ -19,19 +39,20 @@ export interface DocumentDraftEntry {
   byteLength: number;
   readOnly?: boolean;
   savedSnapshot: PieceTableSnapshot;
-  savedRevision: number;
-  reloadSeq: number;
-  /** Incremented whenever authoritative disk content replaces the buffer, invalidating stale queued saves. */
-  epoch: number;
+  missing: boolean;
+  conflict: DocumentConflict | undefined;
+  error: DraftOperationError | undefined;
   resolvingConflict: boolean;
   replacingFromDisk: boolean;
-  saveChain: Promise<void>;
-  unsubBuffer: (() => void) | null;
+  pendingOperations: number;
+  queue: Promise<void>;
+  dispose: () => void;
 }
 
 interface AdapterDraftStore {
   readonly entries: Map<DocumentId, DocumentDraftEntry>;
   readonly listenersByDoc: Map<DocumentId, Set<() => void>>;
+  readonly loads: Map<DocumentId, Promise<DocumentDraftEntry | undefined>>;
 }
 
 interface ExpandedEditWindow {
@@ -49,6 +70,7 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
     store = {
       entries: new Map<DocumentId, DocumentDraftEntry>(),
       listenersByDoc: new Map<DocumentId, Set<() => void>>(),
+      loads: new Map(),
     };
     adapterDraftStores.set(adapter, store);
   }
@@ -204,10 +226,15 @@ export function isDraftDirty(entry: DocumentDraftEntry): boolean {
   return !pieceTableSnapshotsHaveSameText(current, entry.savedSnapshot);
 }
 
-/**
- * Subscribes to draft lifecycle changes (initial seed, buffer edits, dirty transitions, saves,
- * conflict-resolution lock changes, and authoritative disk reloads) for `(adapter, documentId)`.
- */
+function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): void {
+  if (store.listenersByDoc.has(documentId)) return;
+  store.loads.delete(documentId);
+  const entry = store.entries.get(documentId);
+  if (!entry || entry.pendingOperations > 0 || (!entry.missing && isDraftDirty(entry))) return;
+  store.entries.delete(documentId);
+  entry.dispose();
+}
+
 export function subscribeDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
@@ -221,37 +248,50 @@ export function subscribeDocumentDraft(
   }
   listeners.add(listener);
   return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) {
-      store.listenersByDoc.delete(documentId);
-    }
+    if (!listeners.delete(listener) || listeners.size > 0) return;
+    store.listenersByDoc.delete(documentId);
+    // A pane remount in the same commit keeps its live buffer, including in StrictMode.
+    queueMicrotask(() => pruneClosedDraft(store, documentId));
   };
 }
 
-function attachBufferSubscription(
+function subscribeBuffer(
   store: AdapterDraftStore,
   documentId: DocumentId,
   entry: DocumentDraftEntry,
   nativeIsDirty: () => boolean,
-): void {
-  entry.unsubBuffer?.();
-  entry.unsubBuffer = entry.buffer.subscribe((event: EditorTextBufferChange) => {
-    if (entry.replacingFromDisk) return;
-    if (event.change.edits.length === 0) return;
-    const delta = computeIncrementalUtf8Delta(
+): () => void {
+  return entry.buffer.subscribe((event: EditorTextBufferChange) => {
+    if (entry.replacingFromDisk || event.change.edits.length === 0) return;
+    entry.byteLength += computeIncrementalUtf8Delta(
       event.textSnapshotBefore,
       event.change.textSnapshot,
       event.change.edits,
     );
-    entry.byteLength = Math.max(0, entry.byteLength + delta);
-    if (!isDraftDirty(entry) && nativeIsDirty()) {
-      entry.nativeMarkClean();
-    }
+    if (!isDraftDirty(entry) && nativeIsDirty()) entry.nativeMarkClean();
     notifyDoc(store, documentId);
   });
 }
 
-/** Seeds a shared live-buffer draft entry from a freshly loaded document if none exists yet. */
+function subscribeConflict(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  documentId: DocumentId,
+  entry: DocumentDraftEntry,
+): () => void {
+  const source = adapter.getConflict(documentId);
+  let observed = source.getSnapshot();
+  return source.subscribe(() => {
+    const next = source.getSnapshot();
+    if (next === observed) return;
+    observed = next;
+    if (!next || next.diskRevision === entry.revision) return;
+    if (entry.conflict && entry.conflict.diskRevision === next.diskRevision) return;
+    entry.conflict = next;
+    notifyDoc(store, documentId);
+  });
+}
+
 export function seedDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
@@ -273,13 +313,17 @@ export function seedDocumentDraft(
     byteLength: utf8ByteLengthOfSnapshot(buffer.getTextSnapshot()),
     readOnly: doc.readOnly,
     savedSnapshot: buffer.getSnapshot(),
-    savedRevision: buffer.getRevision(),
-    reloadSeq: 0,
-    epoch: 0,
+    missing: false,
+    conflict: undefined,
+    error: undefined,
     resolvingConflict: false,
     replacingFromDisk: false,
-    saveChain: Promise.resolve(),
-    unsubBuffer: null,
+    pendingOperations: 0,
+    queue: Promise.resolve(),
+    dispose: () => {
+      unsubscribeBuffer();
+      unsubscribeConflict();
+    },
   };
   Object.defineProperty(buffer, "isDirty", {
     value: () => isDraftDirty(entry),
@@ -288,199 +332,202 @@ export function seedDocumentDraft(
   Object.defineProperty(buffer, "markClean", {
     value: () => {
       entry.savedSnapshot = buffer.getSnapshot();
-      entry.savedRevision = Math.max(entry.savedRevision, buffer.getRevision());
       nativeMarkClean();
       notifyDoc(store, documentId);
     },
     configurable: true,
   });
-  attachBufferSubscription(store, documentId, entry, nativeIsDirty);
   store.entries.set(documentId, entry);
+  const unsubscribeBuffer = subscribeBuffer(store, documentId, entry, nativeIsDirty);
+  const unsubscribeConflict = subscribeConflict(store, adapter, documentId, entry);
   notifyDoc(store, documentId);
   return entry;
 }
 
-function replaceBufferFromDisk(
-  store: AdapterDraftStore,
+export function loadDocumentDraft(
+  adapter: EditorDocumentAdapter,
   documentId: DocumentId,
-  entry: DocumentDraftEntry,
-  doc: LoadedDocument,
-  bumpEpoch: boolean,
-): DocumentDraftEntry {
+): Promise<DocumentDraftEntry | undefined> {
+  const store = getAdapterStore(adapter);
+  const entry = store.entries.get(documentId);
+  if (entry) return Promise.resolve(entry);
+  const pending = store.loads.get(documentId);
+  if (pending) return pending;
+
+  const loading = Promise.resolve()
+    .then(() => adapter.loadDocument(documentId))
+    .then((doc) => {
+      if (store.loads.get(documentId) !== loading || !doc) return undefined;
+      return seedDocumentDraft(adapter, documentId, doc);
+    })
+    .finally(() => {
+      if (store.loads.get(documentId) === loading) store.loads.delete(documentId);
+    });
+  store.loads.set(documentId, loading);
+  return loading;
+}
+
+function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
+  if (getDocumentMutationLeaseState(entry.buffer).isLeased) {
+    throw new Error("The document is being updated. Try again.");
+  }
   entry.replacingFromDisk = true;
   try {
     const snapshot = entry.buffer.getSnapshot();
-    const currentLength = snapshot.length;
-    if (currentLength > 0 || doc.text.length > 0) {
+    const text = doc?.text ?? "";
+    if (snapshot.length > 0 || text.length > 0) {
       const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
-      entry.buffer.applyEdits(selection, [{ from: 0, to: currentLength, text: doc.text }], {
+      entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
         history: "skip",
         origin: "external",
       });
     }
-    entry.buffer.clearHistory();
-    entry.nativeMarkClean();
-    entry.revision = doc.revision;
-    entry.languageId = doc.languageId;
+    entry.revision = doc?.revision;
+    entry.languageId = doc?.languageId;
     entry.byteLength = utf8ByteLengthOfSnapshot(entry.buffer.getTextSnapshot());
-    entry.readOnly = doc.readOnly;
+    entry.readOnly = doc?.readOnly;
     entry.savedSnapshot = entry.buffer.getSnapshot();
-    entry.savedRevision = entry.buffer.getRevision();
-    entry.reloadSeq += 1;
-    if (bumpEpoch) {
-      entry.epoch += 1;
-    }
+    entry.missing = !doc;
+    entry.nativeMarkClean();
+    entry.buffer.clearHistory();
   } finally {
     entry.replacingFromDisk = false;
   }
-  notifyDoc(store, documentId);
-  return entry;
 }
 
-/**
- * Replaces a draft entry's shared `EditorTextBuffer` in place with authoritative disk content,
- * invalidating any queued pre-replacement saves and notifying all panes showing this document.
- */
-export function replaceDocumentDraftFromDisk(
-  adapter: EditorDocumentAdapter,
-  documentId: DocumentId,
-  doc: LoadedDocument,
-): DocumentDraftEntry {
-  const store = getAdapterStore(adapter);
-  const existing = store.entries.get(documentId);
-  if (!existing) {
-    return seedDocumentDraft(adapter, documentId, doc);
-  }
-  return replaceBufferFromDisk(store, documentId, existing, doc, true);
-}
-
-export interface PersistDraftCallbacks {
-  readonly onDirtyChange?: (documentId: DocumentId, dirty: boolean) => void;
-  readonly onSave?: (documentId: DocumentId) => void;
-  readonly onWriteConflict?: (
-    documentId: DocumentId,
-    outcome: Extract<WriteOutcome, { readonly written: false }>,
-  ) => void;
-}
-
-async function executeSave(
+function enqueueOperation(
   store: AdapterDraftStore,
+  documentId: DocumentId,
+  entry: DocumentDraftEntry,
+  operation: DraftOperation,
+  run: () => Promise<DraftOperationResult>,
+): Promise<DraftOperationResult> {
+  entry.pendingOperations += 1;
+  const result = entry.queue.then(async (): Promise<DraftOperationResult> => {
+    entry.error = undefined;
+    try {
+      return await run();
+    } catch (cause) {
+      entry.error = {
+        operation,
+        message: cause instanceof Error ? cause.message : "Unexpected document adapter error",
+      };
+      return { status: "failed" };
+    } finally {
+      entry.pendingOperations -= 1;
+      if (operation !== "save") entry.resolvingConflict = false;
+      notifyDoc(store, documentId);
+      pruneClosedDraft(store, documentId);
+    }
+  });
+  entry.queue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+function recordConflict(
+  documentId: DocumentId,
+  entry: DocumentDraftEntry,
+  outcome: RefusedWrite,
+): DraftOperationResult {
+  if (!entry.conflict || entry.conflict.diskRevision !== outcome.currentRevision) {
+    entry.conflict = {
+      documentId,
+      diskText: outcome.currentText,
+      diskRevision: outcome.currentRevision,
+    };
+  }
+  return { status: "conflict", outcome };
+}
+
+async function persistSnapshot(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
   entry: DocumentDraftEntry,
-  capturedEpoch: number,
-  forceOverwrite: boolean,
-  callbacks: PersistDraftCallbacks,
-): Promise<void> {
-  if (entry.epoch !== capturedEpoch || entry.readOnly) return;
-  const capturedReloadSeq = entry.reloadSeq;
+  expectedRevision: string | undefined,
+): Promise<DraftOperationResult> {
+  const previousConflict = entry.conflict;
   entry.buffer.breakTypingRun();
-  const targetRevision = entry.buffer.getRevision();
-  const targetSnapshot = entry.buffer.getSnapshot();
-  const snapshotText = entry.buffer.materializeFullText();
-  entry.byteLength = utf8ByteLength(snapshotText);
-  const expectedRevision = forceOverwrite ? undefined : entry.revision;
-  const outcome = await adapter.writeIfUnchanged(documentId, snapshotText, expectedRevision);
+  const target = entry.buffer.getSnapshot();
+  const outcome = await adapter.saveDocument(
+    documentId,
+    entry.buffer.materializeFullText(),
+    expectedRevision,
+  );
   if (!outcome.written) {
-    if (entry.epoch === capturedEpoch) {
-      callbacks.onWriteConflict?.(documentId, outcome);
-    }
-    return;
+    if (entry.conflict && entry.conflict !== previousConflict) return { status: "conflict", outcome };
+    return recordConflict(documentId, entry, outcome);
   }
-  // Always record nextRevision if disk was not replaced underneath us, so a failed "Take theirs" never strands revision.
-  if (entry.reloadSeq === capturedReloadSeq) {
-    entry.revision = outcome.nextRevision;
+
+  entry.revision = outcome.nextRevision;
+  entry.savedSnapshot = target;
+  if (!isDraftDirty(entry)) entry.nativeMarkClean();
+  if (entry.conflict === previousConflict || entry.conflict?.diskRevision === entry.revision) {
+    entry.conflict = undefined;
   }
-  if (entry.epoch !== capturedEpoch) return;
-  await adapter.save(documentId);
-  if (entry.epoch !== capturedEpoch) return;
-  entry.savedSnapshot = targetSnapshot;
-  if (targetRevision > entry.savedRevision) {
-    entry.savedRevision = targetRevision;
-  }
-  if (entry.buffer.getRevision() === targetRevision) {
-    entry.nativeMarkClean();
-  }
-  const dirtyNow = isDraftDirty(entry);
-  callbacks.onDirtyChange?.(documentId, dirtyNow);
-  notifyDoc(store, documentId);
-  callbacks.onSave?.(documentId);
+  return { status: "saved" };
 }
 
-/**
- * Serializes saves per `(adapter, documentId)` on the shared live `EditorTextBuffer`.
- * Captures `epoch` at enqueue time so queued saves invalidated by "Take theirs" skip cleanly,
- * calls `buffer.breakTypingRun()` before writing so mid-save edits start a fresh undo transaction,
- * materializes full text once per save, and only advances the clean checkpoint after `adapter.save()`
- * resolves (retaining `entry.revision = outcome.nextRevision` if `adapter.save()` rejects).
- */
 export function persistDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
-  forceOverwrite: boolean,
-  callbacks: PersistDraftCallbacks,
-): Promise<void> {
+): Promise<DraftOperationResult> {
   const store = getAdapterStore(adapter);
   const entry = store.entries.get(documentId);
-  if (!entry || entry.readOnly) return Promise.resolve();
-
-  const capturedEpoch = entry.epoch;
-  const runSave = (): Promise<void> =>
-    executeSave(store, adapter, documentId, entry, capturedEpoch, forceOverwrite, callbacks);
-
-  const next = entry.saveChain.then(runSave, runSave);
-  entry.saveChain = next.catch(() => undefined);
-  return next;
+  if (!entry || entry.readOnly || entry.missing || entry.resolvingConflict) {
+    return Promise.resolve({ status: "skipped" });
+  }
+  return enqueueOperation(store, documentId, entry, "save", async () => {
+    if (entry.conflict || entry.resolvingConflict) return { status: "skipped" };
+    return persistSnapshot(adapter, documentId, entry, entry.revision);
+  });
 }
 
-/**
- * Serializes conflict resolution across all panes showing `(adapter, documentId)`.
- * - `"take-theirs"` increments `entry.epoch` BEFORE chaining onto `saveChain` so queued saves
- *   never write while any already-in-flight write finishes before the disk reload replaces the buffer.
- * - `"keep-mine"` chains onto `saveChain`, invokes `adapter.resolveConflict("keep-mine")`, and
- *   runs a forced overwrite write preserving all save/dirty/conflict callbacks.
- */
+async function takeDiskVersion(
+  adapter: EditorDocumentAdapter,
+  documentId: DocumentId,
+  entry: DocumentDraftEntry,
+  conflict: DocumentConflict,
+  bufferRevision: number,
+): Promise<DraftOperationResult> {
+  const disk = await adapter.loadDocument(documentId);
+  if (entry.conflict !== conflict) return { status: "skipped" };
+  if (disk?.revision !== conflict.diskRevision) {
+    return recordConflict(documentId, entry, {
+      written: false,
+      currentText: disk?.text,
+      currentRevision: disk?.revision,
+    });
+  }
+  if (entry.buffer.getRevision() !== bufferRevision) {
+    throw new Error("The draft changed while the disk version was loading. Try again.");
+  }
+  replaceBufferFromDisk(entry, disk);
+  entry.conflict = undefined;
+  return { status: "reloaded" };
+}
+
 export function resolveDocumentConflict(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
-  choice: "keep-mine" | "take-theirs",
-  callbacks: PersistDraftCallbacks = {},
-): Promise<void> {
-  if (!adapter.resolveConflict) return Promise.resolve();
+  conflict: DocumentConflict,
+  choice: ConflictChoice,
+): Promise<DraftOperationResult> {
   const store = getAdapterStore(adapter);
   const entry = store.entries.get(documentId);
-  if (!entry || entry.resolvingConflict) return Promise.resolve();
-  if (choice === "keep-mine" && entry.readOnly) return Promise.resolve();
-
-  entry.resolvingConflict = true;
-  if (choice === "take-theirs") {
-    entry.epoch += 1;
+  if (!entry || entry.conflict !== conflict || entry.resolvingConflict) {
+    return Promise.resolve({ status: "skipped" });
   }
-  const capturedEpoch = entry.epoch;
+  if (choice === "keep-mine" && entry.readOnly) return Promise.resolve({ status: "skipped" });
+
+  const bufferRevision = entry.buffer.getRevision();
+  entry.resolvingConflict = true;
   notifyDoc(store, documentId);
-
-  const runResolution = async (): Promise<void> => {
-    try {
-      if (choice === "take-theirs") {
-        await adapter.resolveConflict?.(documentId, "take-theirs");
-        const fresh = await adapter.loadDocument(documentId);
-        if (fresh && entry.epoch === capturedEpoch) {
-          replaceBufferFromDisk(store, documentId, entry, fresh, false);
-          callbacks.onDirtyChange?.(documentId, false);
-        }
-        return;
-      }
-      if (entry.epoch !== capturedEpoch || entry.readOnly) return;
-      await adapter.resolveConflict?.(documentId, "keep-mine");
-      if (entry.epoch !== capturedEpoch || entry.readOnly) return;
-      await executeSave(store, adapter, documentId, entry, capturedEpoch, true, callbacks);
-    } finally {
-      entry.resolvingConflict = false;
-      notifyDoc(store, documentId);
-    }
-  };
-
-  const next = entry.saveChain.then(runResolution, runResolution);
-  entry.saveChain = next.catch(() => undefined);
-  return next;
+  return enqueueOperation(store, documentId, entry, choice, async () => {
+    if (entry.conflict !== conflict) return { status: "skipped" };
+    if (choice === "keep-mine") return persistSnapshot(adapter, documentId, entry, conflict.diskRevision);
+    return takeDiskVersion(adapter, documentId, entry, conflict, bufferRevision);
+  });
 }

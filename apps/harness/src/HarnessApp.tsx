@@ -45,6 +45,7 @@ import { FileTreeView } from "@shaulavo/workbench/tree";
 import type { Terminal } from "ghostty-webgpu";
 import {
   createHarnessEditorBundle,
+  createHarnessEditorLspProbe,
   HARNESS_DIFF_MODIFIED,
   HARNESS_DIFF_ORIGINAL,
   HARNESS_IMPORTED_HIGHLIGHTING,
@@ -64,7 +65,36 @@ export interface HarnessAppProps {
   readonly initialMode: "light" | "dark";
 }
 
-const importedEditorThemeEnabled = new URLSearchParams(window.location.search).has("imported-editor-theme");
+const harnessOptions = new URLSearchParams(window.location.search);
+const importedEditorThemeEnabled = harnessOptions.has("imported-editor-theme");
+const editorPersistenceEnabled = harnessOptions.has("editor-persistence");
+
+function EditorLspObservations({
+  probe,
+}: {
+  readonly probe: ReturnType<typeof createHarnessEditorLspProbe>;
+}) {
+  const events = useSubscribable(probe.events);
+  const diagnostics = useSubscribable(probe.diagnostics);
+  return (
+    <>
+      <button
+        type="button"
+        className="wb-button"
+        data-testid="editor-publish-diagnostic"
+        onClick={probe.publishDiagnostic}
+      >
+        Publish fixture diagnostic
+      </button>
+      <output hidden data-testid="editor-lsp-events">
+        {JSON.stringify(events)}
+      </output>
+      <output hidden data-testid="editor-lsp-diagnostics">
+        {diagnostics}
+      </output>
+    </>
+  );
+}
 
 const SAMPLE_FILES = [
   { id: "src/App.tsx", label: "App.tsx", tone: "ts" },
@@ -157,6 +187,15 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const [bridgedPreview] = useState(() => createBridgedHarnessPreviewAdapter());
   const [remotePreview] = useState(() => createRemoteHarnessPreviewAdapter());
   const [editorBundle] = useState(() => createHarnessEditorBundle());
+  const [secondEditorBundle] = useState(() =>
+    editorPersistenceEnabled ? createHarnessEditorBundle("export const secondWorkspace = true;\n") : null,
+  );
+  const [useSecondWorkspace, setUseSecondWorkspace] = useState(false);
+  const activeEditorBundle = useSecondWorkspace && secondEditorBundle ? secondEditorBundle : editorBundle;
+  const [editorLspProbe] = useState(() =>
+    harnessOptions.has("editor-lsp") ? createHarnessEditorLspProbe(editorBundle.lsp) : null,
+  );
+  const [editorDisk, setEditorDisk] = useState("");
   const [showDiff, setShowDiff] = useState(false);
   const [diffMode, setDiffMode] = useState<"split" | "stacked">("split");
   const [showDiagnosticPeek, setShowDiagnosticPeek] = useState(false);
@@ -362,6 +401,12 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
       </ToolPane>
     );
 
+  function readEditorDisk(documentId: string): void {
+    void activeEditorBundle.documents.loadDocument(documentId).then((file) => {
+      setEditorDisk(JSON.stringify(file));
+    });
+  }
+
   const editorPane = (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
       <BarTabStrip label="Sample files">
@@ -462,7 +507,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
             type="button"
             className="wb-button"
             data-testid="editor-trigger-conflict"
-            onClick={() => editorBundle.triggerConflict("src/App.tsx")}
+            onClick={() => activeEditorBundle.triggerConflict("src/App.tsx")}
           >
             Trigger conflict
           </button>
@@ -492,6 +537,58 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
               Diff: {diffMode}
             </button>
           ) : null}
+          {editorLspProbe ? <EditorLspObservations probe={editorLspProbe} /> : null}
+          {secondEditorBundle ? (
+            <>
+              <button
+                type="button"
+                data-testid="editor-reject-save"
+                onClick={activeEditorBundle.failNextSave}
+              >
+                Fail next save
+              </button>
+              <button
+                type="button"
+                data-testid="editor-read-disk"
+                onClick={() => readEditorDisk("src/App.tsx")}
+              >
+                Read persisted file
+              </button>
+              <button
+                type="button"
+                data-testid="editor-change-disk"
+                onClick={() =>
+                  activeEditorBundle.setDiskText("src/App.tsx", "export const changedOnDisk = true;\n")
+                }
+              >
+                Change file on disk
+              </button>
+              <button
+                type="button"
+                data-testid="editor-delete-disk"
+                onClick={() => activeEditorBundle.setDiskText("src/App.tsx", undefined)}
+              >
+                Delete file on disk
+              </button>
+              <button
+                type="button"
+                data-testid="editor-switch-workspace"
+                onClick={() => {
+                  if (!useSecondWorkspace) secondEditorBundle.setLoadsPaused(true);
+                  setUseSecondWorkspace(!useSecondWorkspace);
+                }}
+              >
+                Switch workspace
+              </button>
+              <button
+                type="button"
+                data-testid="editor-resume-workspace"
+                onClick={() => secondEditorBundle.setLoadsPaused(false)}
+              >
+                Finish loading workspace
+              </button>
+            </>
+          ) : null}
         </div>
 
         <div className="harness-singapore-stage">
@@ -504,8 +601,10 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
             />
           ) : (
             <EditorGroupLayout
-              documents={editorBundle.documents}
+              documents={activeEditorBundle.documents}
               groups={editorBundle.groups}
+              onSave={editorPersistenceEnabled ? readEditorDisk : undefined}
+              extraPlugins={editorLspProbe?.plugins}
               highlighting={importedEditorThemeEnabled ? HARNESS_IMPORTED_HIGHLIGHTING : undefined}
               highlightingTheme={importedEditorThemeEnabled ? HARNESS_IMPORTED_THEME : undefined}
               renderGroupOverlay={(group) => {
@@ -543,6 +642,11 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
             />
           )}
         </div>
+        {editorPersistenceEnabled ? (
+          <output hidden data-testid="editor-disk">
+            {editorDisk}
+          </output>
+        ) : null}
 
         <div className="harness-composer-card">
           <MarkdownComposer

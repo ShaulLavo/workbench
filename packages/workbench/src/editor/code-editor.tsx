@@ -15,11 +15,12 @@ import {
 import {
   dismissSoftKeyboardOnTouchActivation,
   type ActivationFocusDecision,
+  type DocumentConflict,
   type DocumentId,
   type EditorDocumentAdapter,
   type WriteOutcome,
 } from "../core/index";
-import { useSubscribable, useViewportMode } from "../core/react/index";
+import { useViewportMode } from "../core/react/index";
 import { observeWorkbenchTheme, type ThemeVersionSource } from "../tokens/index";
 import { cx } from "../ui/index";
 import {
@@ -37,10 +38,11 @@ import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@si
 import {
   getDocumentDraft,
   isDraftDirty,
+  loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
-  seedDocumentDraft,
   subscribeDocumentDraft,
+  type DocumentDraftEntry,
 } from "./utils/draft-store";
 import { languageIdForPath } from "./utils/language";
 import { DEFAULT_MAX_ANALYSIS_BYTES, documentFeatureTier } from "./utils/large-file";
@@ -144,11 +146,12 @@ interface DraftViewSnapshot {
   readonly largeFileMiB: number;
   readonly dirty: boolean;
   readonly resolvingConflict: boolean;
-  readonly reloadSeq: number;
+  readonly missing: boolean;
+  readonly conflict: DocumentConflict | undefined;
+  readonly error: DocumentDraftEntry["error"];
 }
 
 interface LoadFailureState {
-  readonly documentId: DocumentId;
   readonly status: "missing" | "error";
   readonly error?: string;
 }
@@ -211,7 +214,9 @@ function sameDraftViewSnapshot(prev: DraftViewSnapshot | null, next: DraftViewSn
     prev.largeFileMiB === next.largeFileMiB &&
     prev.dirty === next.dirty &&
     prev.resolvingConflict === next.resolvingConflict &&
-    prev.reloadSeq === next.reloadSeq
+    prev.missing === next.missing &&
+    prev.conflict === next.conflict &&
+    prev.error === next.error
   );
 }
 
@@ -242,7 +247,9 @@ function useDraftViewSnapshot(
       largeFileMiB: tier.analysisAllowed ? 0 : Math.round(entry.byteLength / (1024 * 1024)),
       dirty: isDraftDirty(entry),
       resolvingConflict: entry.resolvingConflict,
-      reloadSeq: entry.reloadSeq,
+      missing: entry.missing,
+      conflict: entry.conflict,
+      error: entry.error,
     };
     if (sameDraftViewSnapshot(cachedRef.current, next)) {
       return cachedRef.current;
@@ -314,6 +321,7 @@ function CodeEditorSurface({
 
   const emitBeforeDetach = useEffectEvent(
     (current: EditorSessionAttachment, scroll: EditorScrollPosition) => {
+      current.session.view.setScrollPosition(scroll);
       onBeforeDetach?.(current, scroll);
     },
   );
@@ -433,8 +441,8 @@ function CodeEditorSurface({
     };
   }, [editor]);
 
-  // Attach or detach the active buffer session while preserving scroll across switches.
-  useEffect(() => {
+  // Detach before paint so stale text and input cannot outlive the selected document.
+  useLayoutEffect(() => {
     if (!editor) return;
     const current = attachedRef.current;
 
@@ -455,7 +463,9 @@ function CodeEditorSurface({
     if (sameSession) return;
 
     const sameBufferSession = current?.session === attachment.session;
-    const scrollToRestore = sameBufferSession ? editor.getScrollPosition() : attachment.scrollPosition;
+    const scrollToRestore = sameBufferSession
+      ? editor.getScrollPosition()
+      : (attachment.scrollPosition ?? attachment.session.view.getScrollPosition());
     if (current && !sameBufferSession) {
       emitBeforeDetach(current, editor.getScrollPosition());
     }
@@ -575,11 +585,15 @@ function AdapterCodeEditor({
 }: CodeEditorAdapterProps) {
   const maxBytes = adapter.maxAnalysisBytes ?? DEFAULT_MAX_ANALYSIS_BYTES;
   const draft = useDraftViewSnapshot(adapter, documentId, maxBytes);
-  const [loadFailure, setLoadFailure] = useState<LoadFailureState | null>(null);
+  const [loadState, setLoadState] = useState<{
+    readonly documentId: DocumentId;
+    readonly failure: LoadFailureState | null;
+  }>({ documentId, failure: null });
+  if (loadState.documentId !== documentId) {
+    setLoadState({ documentId, failure: null });
+  }
 
-  const conflictSource = useMemo(() => adapter.getConflict(documentId), [adapter, documentId]);
-  const conflict = useSubscribable(conflictSource);
-
+  const conflict = draft?.conflict;
   const dirtyByDocRef = useRef<Map<DocumentId, boolean>>(new Map());
   const hasDraft = draft !== null;
 
@@ -588,14 +602,6 @@ function AdapterCodeEditor({
     dirtyByDocRef.current.set(id, nextDirty);
     onDirtyChange?.(id, nextDirty);
   });
-  const emitSave = useEffectEvent((id: DocumentId) => {
-    onSave?.(id);
-  });
-  const emitWriteConflict = useEffectEvent(
-    (id: DocumentId, outcome: Extract<WriteOutcome, { readonly written: false }>) => {
-      onWriteConflict?.(id, outcome);
-    },
-  );
   const emitScroll = useEffectEvent((id: DocumentId, position: EditorScrollPosition) => {
     onScrollChange?.(id, position);
   });
@@ -607,23 +613,21 @@ function AdapterCodeEditor({
   useEffect(() => {
     if (hasDraft) return;
     let cancelled = false;
-    void adapter
-      .loadDocument(documentId)
-      .then((doc) => {
+    void loadDocumentDraft(adapter, documentId)
+      .then((loaded) => {
         if (cancelled) return;
-        if (!doc) {
-          setLoadFailure({ documentId, status: "missing" });
-          return;
+        if (!loaded) {
+          setLoadState({ documentId, failure: { status: "missing" } });
         }
-        const seeded = seedDocumentDraft(adapter, documentId, doc);
-        dirtyByDocRef.current.set(documentId, isDraftDirty(seeded));
       })
       .catch((cause: unknown) => {
         if (cancelled) return;
-        setLoadFailure({
+        setLoadState({
           documentId,
-          status: "error",
-          error: cause instanceof Error ? cause.message : "Failed to load document",
+          failure: {
+            status: "error",
+            error: cause instanceof Error ? cause.message : "Failed to load document",
+          },
         });
       });
 
@@ -640,56 +644,56 @@ function AdapterCodeEditor({
   }, [documentId, draftDirty]);
 
   // Each mounted pane owns its own EditorViewSession over the shared EditorTextBuffer.
-  const buffer = draft?.buffer ?? null;
+  const buffer = draft && !draft.missing ? draft.buffer : null;
   const paneSession = useMemo<EditorBufferSession | null>(() => {
     if (!buffer) return null;
     return createEditorBufferSession(buffer, createEditorViewSession(buffer));
   }, [buffer]);
 
   const analysisAllowed = draft ? draft.analysisAllowed : true;
-  const resolvedLanguageId = draft?.languageId
-    ? (draft.languageId as ReturnType<typeof languageIdForPath>)
-    : languageIdForPath(path ?? documentId);
+  const resolvedLanguageId = draft?.languageId || languageIdForPath(path ?? documentId);
 
   const attachment = useMemo<EditorSessionAttachment | null>(() => {
     if (!paneSession) return null;
     return {
       session: paneSession,
-      documentId,
+      documentId: path ?? documentId,
       languageId: analysisAllowed ? resolvedLanguageId : null,
       scrollPosition: initialScrollPosition,
     };
-  }, [paneSession, documentId, analysisAllowed, resolvedLanguageId, initialScrollPosition]);
+  }, [paneSession, path, documentId, analysisAllowed, resolvedLanguageId, initialScrollPosition]);
 
   const effectiveReadOnly = readOnly || Boolean(draft?.readOnly);
   const resolvingCurrentConflict = Boolean(draft?.resolvingConflict);
-  const activeFailure = loadFailure?.documentId === documentId ? loadFailure : null;
+  const activeFailure = loadState.failure;
   let status: "loading" | "ready" | "missing" | "error" = "loading";
-  if (draft) {
+  if (draft?.missing) {
+    status = "missing";
+  } else if (draft) {
     status = "ready";
   } else if (activeFailure) {
     status = activeFailure.status;
+  }
+
+  async function handleSave(): Promise<void> {
+    if (effectiveReadOnly) return;
+    const result = await persistDocumentDraft(adapter, documentId);
+    if (result.status === "saved") onSave?.(documentId);
+    if (result.status === "conflict") onWriteConflict?.(documentId, result.outcome);
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     const isMod = event.metaKey || event.ctrlKey;
     if (!isMod || event.key.toLowerCase() !== "s") return;
     event.preventDefault();
-    if (effectiveReadOnly) return;
-    void persistDocumentDraft(adapter, documentId, false, {
-      onDirtyChange: emitDirty,
-      onSave: emitSave,
-      onWriteConflict: emitWriteConflict,
-    });
+    void handleSave();
   }
 
-  function handleResolveConflict(choice: "keep-mine" | "take-theirs"): void {
-    if (choice === "keep-mine" && effectiveReadOnly) return;
-    void resolveDocumentConflict(adapter, documentId, choice, {
-      onDirtyChange: emitDirty,
-      onSave: emitSave,
-      onWriteConflict: emitWriteConflict,
-    });
+  async function handleResolveConflict(choice: "keep-mine" | "take-theirs"): Promise<void> {
+    if (!conflict || (choice === "keep-mine" && effectiveReadOnly)) return;
+    const result = await resolveDocumentConflict(adapter, documentId, conflict, choice);
+    if (result.status === "saved") onSave?.(documentId);
+    if (result.status === "conflict") onWriteConflict?.(documentId, result.outcome);
   }
 
   const bannerSlot = (
@@ -700,14 +704,14 @@ function AdapterCodeEditor({
           role="alert"
           data-testid="wb-editor-conflict-bar"
         >
-          <span>External change detected on {conflict.path ?? conflict.documentId}.</span>
+          <span>External change detected on {conflict.path ?? path ?? documentId}.</span>
           <div className="wb-editor-banner-actions">
             <button
               type="button"
               className="wb-button"
               disabled={effectiveReadOnly || resolvingCurrentConflict}
               data-testid="wb-editor-conflict-keep"
-              onClick={() => handleResolveConflict("keep-mine")}
+              onClick={() => void handleResolveConflict("keep-mine")}
             >
               Keep mine
             </button>
@@ -716,11 +720,30 @@ function AdapterCodeEditor({
               className="wb-button wb-button-primary"
               disabled={resolvingCurrentConflict}
               data-testid="wb-editor-conflict-theirs"
-              onClick={() => handleResolveConflict("take-theirs")}
+              onClick={() => void handleResolveConflict("take-theirs")}
             >
               Take theirs
             </button>
           </div>
+        </div>
+      ) : null}
+
+      {draft?.error ? (
+        <div className="wb-editor-banner" role="alert" data-testid="wb-editor-operation-error">
+          <span>
+            {draft.error.operation === "take-theirs" ? "Could not load the disk version." : "Could not save."}{" "}
+            {draft.error.message}
+          </span>
+          {draft.error.operation === "save" && !conflict ? (
+            <button
+              type="button"
+              className="wb-button"
+              disabled={effectiveReadOnly}
+              onClick={() => void handleSave()}
+            >
+              Retry save
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -764,7 +787,7 @@ function AdapterCodeEditor({
       analysisAllowed={analysisAllowed}
       status={status}
       active={active}
-      readOnly={effectiveReadOnly}
+      readOnly={effectiveReadOnly || resolvingCurrentConflict || status !== "ready"}
       inputLabel={path ? `Editor: ${path}` : "Editor input"}
       focusDecision={focusDecision}
       focusSeq={focusSeq}
@@ -780,6 +803,14 @@ function AdapterCodeEditor({
   );
 }
 
+function WorkspaceCodeEditor(props: CodeEditorAdapterProps) {
+  const [workspace, setWorkspace] = useState({ adapter: props.adapter, generation: 0 });
+  if (props.adapter !== workspace.adapter) {
+    setWorkspace({ adapter: props.adapter, generation: workspace.generation + 1 });
+  }
+  return <AdapterCodeEditor key={workspace.generation} {...props} />;
+}
+
 /**
  * Unified React 19 Singapore code editor supporting both adapter-backed documents
  * (shared live `EditorTextBuffer` + per-pane `EditorViewSession`) and caller-owned live
@@ -787,7 +818,7 @@ function AdapterCodeEditor({
  */
 export function CodeEditor(props: CodeEditorProps) {
   if (isAdapterProps(props)) {
-    return <AdapterCodeEditor {...props} />;
+    return <WorkspaceCodeEditor {...props} />;
   }
   return <SessionCodeEditor {...props} />;
 }

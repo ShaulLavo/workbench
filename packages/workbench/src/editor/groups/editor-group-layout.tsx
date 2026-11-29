@@ -174,9 +174,13 @@ function EditorGroupPane({
     data: { kind: "group-body", groupId: group.id },
   });
   const [focusRequest, setFocusRequest] = useState<{
+    readonly documents: EditorDocumentAdapter;
     readonly decision: ActivationFocusDecision | undefined;
     readonly seq: number;
-  }>({ decision: undefined, seq: 0 });
+  }>({ documents, decision: undefined, seq: 0 });
+  if (focusRequest.documents !== documents) {
+    setFocusRequest({ documents, decision: undefined, seq: 0 });
+  }
 
   const selectedTab = group.tabs.find((t) => t.id === group.selectedTabId) ?? group.tabs[0] ?? null;
   const sortableIds = group.tabs.map((tab) => `tab:${group.id}:${tab.id}`);
@@ -204,7 +208,7 @@ function EditorGroupPane({
                 if (!decision.shouldFocusEditor) {
                   dismissSoftKeyboardOnTouchActivation(decision, target);
                 }
-                setFocusRequest((prev) => ({ decision, seq: prev.seq + 1 }));
+                setFocusRequest((prev) => ({ documents, decision, seq: prev.seq + 1 }));
                 groups.selectTab(group.id, item.id, decision);
               }}
               onClose={(tabId) => groups.closeTabs(group.id, [tabId])}

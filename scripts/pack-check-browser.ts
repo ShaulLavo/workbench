@@ -241,8 +241,7 @@ const NO_CONFLICT = { getSnapshot: () => undefined, subscribe: () => () => {} };
 const adapter = {
   getConflict: () => NO_CONFLICT,
   loadDocument: async () => ({ id: "a.ts", path: "src/a.ts", text: "export const ok = 1;\\n", revision: "1", byteLength: 21 }),
-  writeIfUnchanged: async () => ({ written: true as const, nextRevision: "2" }),
-  save: async () => {},
+  saveDocument: async () => ({ written: true as const, nextRevision: "2" }),
 };
 createRoot(document.getElementById("root")!).render(
   <div style={{ width: 520, height: 320, display: "flex", flexDirection: "column" }}>
@@ -264,8 +263,7 @@ const NO_CONFLICT = { getSnapshot: () => undefined, subscribe: () => () => {} };
 const documents = {
   getConflict: () => NO_CONFLICT,
   loadDocument: async (id: string) => ({ id, path: id, text: \`export const file = "\${id}";\\n\`, revision: "1" }),
-  writeIfUnchanged: async () => ({ written: true as const, revision: "2" }),
-  save: async () => {},
+  saveDocument: async () => ({ written: true as const, nextRevision: "2" }),
 };
 let snap = {
   root: {

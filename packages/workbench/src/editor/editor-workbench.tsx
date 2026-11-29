@@ -86,12 +86,16 @@ export function EditorWorkbench({
   const selectedTab = group.tabs.find((tab) => tab.id === group.selectedTabId) ?? group.tabs[0] ?? null;
 
   const [focusRequest, setFocusRequest] = useState<{
+    readonly documents: EditorDocumentAdapter;
     readonly decision: ActivationFocusDecision | undefined;
     readonly seq: number;
-  }>({ decision: undefined, seq: 0 });
+  }>({ documents, decision: undefined, seq: 0 });
+  if (focusRequest.documents !== documents) {
+    setFocusRequest({ documents, decision: undefined, seq: 0 });
+  }
 
   function handleSelectTab(targetGroupId: GroupId, tabId: TabId, focus: ActivationFocusDecision): void {
-    setFocusRequest((prev) => ({ decision: focus, seq: prev.seq + 1 }));
+    setFocusRequest((prev) => ({ documents, decision: focus, seq: prev.seq + 1 }));
     groups.selectTab(targetGroupId, tabId, focus);
   }
 

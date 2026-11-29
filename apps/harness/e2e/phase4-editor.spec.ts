@@ -1,5 +1,128 @@
 import { expect, test } from "@playwright/test";
 
+test("saves the shared buffer from both copies of an editor tab", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Split panes require desktop layout");
+  await page.goto("/?editor-persistence");
+  await page.getByTestId("wb-editor-tab-src/styles.css").getByRole("tab").click();
+  await page.getByTestId("editor-split-right").click();
+
+  const copies = page.locator('[data-wb-editor][data-document-id="src/styles.css"]');
+  await expect(copies).toHaveCount(2);
+  await expect(copies.first()).toHaveAttribute("data-status", "ready");
+  await expect(copies.last()).toHaveAttribute("data-status", "ready");
+  await copies.first().getByTestId("wb-editor-surface").click();
+  await page.keyboard.type("/* SHARED_DRAFT */\n");
+  await page.keyboard.press("Control+s");
+
+  const disk = page.getByTestId("editor-disk");
+  await expect(disk).toContainText("SHARED_DRAFT");
+  await expect(copies.last()).toContainText("SHARED_DRAFT");
+  await copies.last().getByTestId("wb-editor-surface").click();
+  await page.keyboard.press("Control+s");
+  await expect(disk).toContainText('"revision":"3"');
+  await expect(disk).toContainText("SHARED_DRAFT");
+  await expect(copies.first()).toContainText("SHARED_DRAFT");
+});
+
+test("retries a failed save and resolves a silent CAS conflict against disk", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/?editor-persistence");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(editor).toHaveAttribute("data-status", "ready");
+
+  await page.getByTestId("editor-reject-save").click();
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.type("// RETRY_DRAFT\n");
+  await page.keyboard.press("Control+s");
+  await expect(editor.getByTestId("wb-editor-operation-error")).toContainText("Fixture disk is full");
+  await page.getByTestId("editor-read-disk").click();
+  const disk = page.getByTestId("editor-disk");
+  await expect(disk).toContainText('"revision":"1"');
+  await expect(disk).not.toContainText("RETRY_DRAFT");
+  await expect(editor).toContainText("RETRY_DRAFT");
+
+  await editor.getByRole("button", { name: "Retry save" }).click();
+  await expect(editor.getByTestId("wb-editor-operation-error")).toHaveCount(0);
+  await expect(disk).toContainText('"revision":"2"');
+  await expect(disk).toContainText("RETRY_DRAFT");
+
+  await page.getByTestId("editor-change-disk").click();
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.type("// CONFLICT_DRAFT\n");
+  await page.keyboard.press("Control+s");
+  await expect(editor.getByTestId("wb-editor-conflict-bar")).toBeVisible();
+  await page.getByTestId("editor-read-disk").click();
+  await expect(disk).toContainText("changedOnDisk");
+
+  await editor.getByTestId("wb-editor-conflict-keep").click();
+  await expect(editor.getByTestId("wb-editor-conflict-bar")).toHaveCount(0);
+  await expect(disk).toContainText('"revision":"4"');
+  await expect(disk).toContainText("CONFLICT_DRAFT");
+  expect(errors).toEqual([]);
+});
+
+test("isolates pending workspace switches and reloads a closed clean file", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  await page.goto("/?editor-persistence");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.type("// FIRST_WORKSPACE_DRAFT\n");
+  await expect(editor).toContainText("FIRST_WORKSPACE_DRAFT");
+  await page.getByTestId("editor-switch-workspace").click();
+  await expect(editor).toHaveAttribute("data-status", "loading");
+  await expect(editor).not.toContainText("FIRST_WORKSPACE_DRAFT");
+
+  await page.getByTestId("editor-resume-workspace").click();
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await expect(editor).toContainText("secondWorkspace");
+  const stylesTab = page.getByTestId("wb-editor-tab-src/styles.css").getByRole("tab");
+  const appTab = page.getByTestId("wb-editor-tab-src/App.tsx").getByRole("tab");
+  await stylesTab.click();
+  await page.getByTestId("editor-change-disk").click();
+  await appTab.click();
+  await expect(editor).toContainText("changedOnDisk");
+  await stylesTab.click();
+  await page.getByTestId("editor-delete-disk").click();
+  await appTab.click();
+  await expect(editor).toHaveAttribute("data-status", "missing");
+  await expect(editor).not.toContainText("secondWorkspace");
+
+  await page.getByTestId("editor-switch-workspace").click();
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await expect(editor).toContainText("FIRST_WORKSPACE_DRAFT");
+});
+
+test("keeps the protocol URI and diagnostics attached through a conflict reload", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard input");
+  await page.goto("/?editor-lsp");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  const events = page.getByTestId("editor-lsp-events");
+  const uri = "file:///workspace/src/App.tsx";
+  await expect(events).toContainText(`"method":"textDocument/didOpen","uri":"${uri}","version":0`);
+
+  await editor.getByTestId("wb-editor-surface").click();
+  await page.keyboard.type("// LOCAL_LSP_EDIT\n");
+  await expect(events).toContainText(`"method":"textDocument/didChange","uri":"${uri}"`);
+
+  await page.getByTestId("editor-trigger-conflict").click();
+  await editor.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(editor).toContainText("export const fromDisk = true;");
+  await expect(events).toContainText("export const fromDisk = true;");
+  await expect(events).not.toContainText("textDocument/didClose");
+  const sent = JSON.parse((await events.textContent()) ?? "[]") as { method: string; uri: string }[];
+  expect(sent.filter((event) => event.method === "textDocument/didOpen")).toHaveLength(1);
+  expect(new Set(sent.map((event) => event.uri))).toEqual(new Set([uri]));
+  expect(sent.at(-1)?.method).toBe("textDocument/didChange");
+
+  await page.getByTestId("editor-publish-diagnostic").click();
+  await expect(page.getByTestId("editor-lsp-diagnostics")).toHaveText(uri);
+});
+
 function paintedSyntaxRanges(host: Element, color: string): string[] {
   const ranges: string[] = [];
   for (const [name, highlight] of CSS.highlights) {

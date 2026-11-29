@@ -15,7 +15,9 @@ import type {
 } from "@shaulavo/workbench/core";
 import type { ComposerMentionItem, ComposerSlashCommand } from "@shaulavo/workbench/editor/composer";
 import { applyTabPlacement } from "@shaulavo/workbench/editor/groups";
+import { createWorkbenchLspPlugin } from "@shaulavo/workbench/editor/lsp";
 import { createHighlightingService, type HighlightingThemeSource } from "@singapore-editor/highlighting";
+import type { LspManagedTransport } from "@singapore-editor/lsp";
 
 export const HARNESS_IMPORTED_THEME: HighlightingThemeSource = {
   current: () => ({ format: "vscode", id: "workbench-harness" }),
@@ -66,10 +68,103 @@ export interface HarnessEditorBundle {
   readonly lsp: LspHostAdapter;
   readonly mentionItems: readonly ComposerMentionItem[];
   readonly slashCommands: readonly ComposerSlashCommand[];
-  readonly savedCount: Subscribable<number>;
+  failNextSave(): void;
+  setLoadsPaused(paused: boolean): void;
+  setDiskText(documentId: DocumentId, text: string | undefined): void;
   splitActiveRight(): void;
   openLargeFile(): void;
   triggerConflict(documentId: DocumentId): void;
+}
+
+interface DocumentProtocolEvent {
+  readonly method: string;
+  readonly uri: string;
+  readonly version?: number;
+  readonly text?: string;
+}
+
+export function createHarnessEditorLspProbe(adapter: LspHostAdapter) {
+  const events = createSubscribable<readonly DocumentProtocolEvent[]>([]);
+  const diagnostics = createSubscribable<string | null>(null);
+  const receivers = new Set<(message: string) => void>();
+
+  function receive(message: object): void {
+    const text = JSON.stringify({ jsonrpc: "2.0", ...message });
+    for (const receiver of receivers) receiver(text);
+  }
+
+  const transport: LspManagedTransport = {
+    send(message) {
+      const packet = JSON.parse(message) as {
+        readonly id?: number;
+        readonly method: string;
+        readonly params?: {
+          readonly textDocument?: { readonly uri: string; readonly version?: number; readonly text?: string };
+          readonly contentChanges?: readonly { readonly text: string }[];
+        };
+      };
+      if (packet.method === "initialize") {
+        queueMicrotask(() =>
+          receive({
+            id: packet.id,
+            result: { capabilities: { textDocumentSync: { openClose: true, change: 2 } } },
+          }),
+        );
+      }
+      if (
+        !["textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"].includes(packet.method)
+      )
+        return;
+      const doc = packet.params?.textDocument;
+      if (doc)
+        events.set(
+          events.getSnapshot().concat([
+            {
+              method: packet.method,
+              uri: doc.uri,
+              version: doc.version,
+              text: doc.text ?? packet.params?.contentChanges?.at(-1)?.text,
+            },
+          ]),
+        );
+    },
+    subscribe: (listener) => {
+      receivers.add(listener);
+    },
+    unsubscribe: (listener) => {
+      receivers.delete(listener);
+    },
+    onDidClose: () => () => {},
+    close: () => receivers.clear(),
+  };
+
+  const plugin = createWorkbenchLspPlugin({
+    adapter: { ...adapter, createTransport: () => transport },
+    languageId: "typescript",
+    rootUri: "file:///workspace/",
+    onDiagnostics: (summary) => {
+      if (summary.counts.error > 0) diagnostics.set(summary.uri);
+    },
+  });
+
+  return {
+    plugins: [plugin],
+    events,
+    diagnostics,
+    publishDiagnostic() {
+      const doc = events.getSnapshot().findLast((event) => event.version !== undefined);
+      if (!doc) return;
+      const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } };
+      receive({
+        method: "textDocument/publishDiagnostics",
+        params: {
+          uri: doc.uri,
+          version: doc.version,
+          diagnostics: [{ range, severity: 1, message: "Fixture diagnostic" }],
+        },
+      });
+    },
+  };
 }
 
 function harnessDiffLine(index: number, line4: string, line43: string): string {
@@ -154,17 +249,33 @@ function findFirstGroup(node: EditorGroupTreeNode): GroupId {
 }
 
 /** In-memory Phase 4 editor fixture supporting Singapore, split groups, large files, conflicts, and LSP status. */
-export function createHarnessEditorBundle(): HarnessEditorBundle {
+export function createHarnessEditorBundle(appText = INITIAL_DOCS["src/App.tsx"]!.text): HarnessEditorBundle {
   const docs = new Map<string, StoredDoc>();
   for (const [id, spec] of Object.entries(INITIAL_DOCS)) {
     docs.set(id, { text: spec.text, revision: 1, languageId: spec.languageId });
   }
+  docs.get("src/App.tsx")!.text = appText;
   // 2.1 MiB synthetic file to exercise large-file tiering (> DEFAULT_MAX_ANALYSIS_BYTES).
   const largeText = `${"const line = 'large-file-payload-0123456789';\n".repeat(48_000)}`;
   docs.set("logs/large.log", { text: largeText, revision: 1, languageId: "typescript" });
 
   const conflicts = new Map<string, ReturnType<typeof createSubscribable<DocumentConflict | undefined>>>();
-  const savedCount = createSubscribable(0);
+  let revision = 1;
+  let rejectSave = false;
+  let loadBarrier: Promise<void> | undefined;
+  let releaseLoad: (() => void) | undefined;
+
+  function setDiskText(documentId: DocumentId, text: string | undefined): void {
+    if (text === undefined) {
+      docs.delete(documentId);
+      return;
+    }
+    docs.set(documentId, {
+      text,
+      revision: ++revision,
+      languageId: docs.get(documentId)?.languageId,
+    });
+  }
 
   function conflictCell(documentId: DocumentId) {
     let cell = conflicts.get(documentId);
@@ -232,6 +343,7 @@ export function createHarnessEditorBundle(): HarnessEditorBundle {
   const documents: EditorDocumentAdapter = {
     getConflict: (documentId) => conflictCell(documentId),
     async loadDocument(documentId): Promise<LoadedDocument | undefined> {
+      await loadBarrier;
       const entry = docs.get(documentId);
       if (!entry) return undefined;
       return {
@@ -241,30 +353,19 @@ export function createHarnessEditorBundle(): HarnessEditorBundle {
         byteLength: new TextEncoder().encode(entry.text).byteLength,
       };
     },
-    async writeIfUnchanged(documentId, text, expectedRevision) {
+    async saveDocument(documentId, text, expectedRevision) {
       const entry = docs.get(documentId);
-      if (!entry) {
-        return { written: false, currentText: undefined, currentRevision: undefined };
+      const currentRevision = entry && String(entry.revision);
+      if (expectedRevision !== currentRevision) {
+        return { written: false, currentText: entry?.text, currentRevision };
       }
-      if (expectedRevision !== undefined && expectedRevision !== String(entry.revision)) {
-        return { written: false, currentText: entry.text, currentRevision: String(entry.revision) };
+      if (rejectSave) {
+        rejectSave = false;
+        throw new Error("Fixture disk is full.");
       }
-      entry.text = text;
-      entry.revision += 1;
-      return { written: true, nextRevision: String(entry.revision) };
-    },
-    async save() {
-      savedCount.set(savedCount.getSnapshot() + 1);
-    },
-    async resolveConflict(documentId, choice) {
-      const cell = conflictCell(documentId);
-      const activeConflict = cell.getSnapshot();
-      const entry = docs.get(documentId);
-      if (choice === "take-theirs" && entry && activeConflict?.diskText !== undefined) {
-        entry.text = activeConflict.diskText;
-        entry.revision += 1;
-      }
-      cell.set(undefined);
+      setDiskText(documentId, text);
+      conflictCell(documentId).set(undefined);
+      return { written: true, nextRevision: String(revision) };
     },
   };
 
@@ -371,7 +472,22 @@ export function createHarnessEditorBundle(): HarnessEditorBundle {
     lsp,
     mentionItems,
     slashCommands,
-    savedCount,
+    failNextSave() {
+      rejectSave = true;
+    },
+    setLoadsPaused(paused) {
+      if (paused) {
+        if (loadBarrier) return;
+        loadBarrier = new Promise((resolve) => {
+          releaseLoad = resolve;
+        });
+        return;
+      }
+      releaseLoad?.();
+      loadBarrier = undefined;
+      releaseLoad = undefined;
+    },
+    setDiskText,
     splitActiveRight() {
       const cur = groupsSub.getSnapshot();
       const targetTab =
@@ -389,10 +505,13 @@ export function createHarnessEditorBundle(): HarnessEditorBundle {
       });
     },
     triggerConflict(documentId) {
+      const diskText = "// Updated externally on disk\nexport const fromDisk = true;\n";
+      setDiskText(documentId, diskText);
       conflictCell(documentId).set({
         documentId,
         path: documentId,
-        diskText: "// Updated externally on disk\nexport const fromDisk = true;\n",
+        diskText,
+        diskRevision: String(revision),
       });
     },
   };

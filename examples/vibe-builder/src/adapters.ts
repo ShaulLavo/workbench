@@ -77,6 +77,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
   const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: 1 }]));
   const dirs = new Set<string>(["src", "src/routes"]);
   let treeRev = 1;
+  let fileRev = 1;
   const addParents = (p: string): void => {
     for (let i = p.indexOf("/"); i !== -1; i = p.indexOf("/", i + 1)) dirs.add(p.slice(0, i));
   };
@@ -102,7 +103,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     createFile: async (p, content = "") => {
       const text = typeof content === "string" ? content : new TextDecoder().decode(content);
       addParents(p);
-      files.set(p, { text, rev: 1 });
+      files.set(p, { text, rev: ++fileRev });
       pushTree();
     },
     createDirectory: async (p) => {
@@ -142,17 +143,19 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       const e = files.get(id);
       return e ? { text: e.text, revision: String(e.rev), byteLength: e.text.length } : undefined;
     },
-    writeIfUnchanged: async (id, text, expected) => {
+    saveDocument: async (id, text, expected) => {
       const e = files.get(id);
-      if (!e) return { written: false, currentText: undefined, currentRevision: undefined };
-      if (expected !== undefined && expected !== String(e.rev)) {
-        return { written: false, currentText: e.text, currentRevision: String(e.rev) };
+      const currentRevision = e && String(e.rev);
+      if (expected !== currentRevision) {
+        return { written: false, currentText: e?.text, currentRevision };
       }
-      e.text = text;
-      e.rev += 1;
-      return { written: true, nextRevision: String(e.rev) };
+      files.set(id, { text, rev: ++fileRev });
+      if (!e) {
+        addParents(id);
+        pushTree();
+      }
+      return { written: true, nextRevision: String(fileRev) };
     },
-    save: async () => undefined,
   };
 
   const groupsState = cell<EditorGroupsSnapshot>({

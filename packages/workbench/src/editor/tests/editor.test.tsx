@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type {
   ActivationFocusDecision,
@@ -9,7 +9,7 @@ import type {
   LspHostAdapter,
   LspServerStatus,
   Subscribable,
-  WriteOutcome,
+  LoadedDocument,
 } from "../../core/index";
 import { WorkbenchPortalProvider } from "../../ui/index";
 import {
@@ -42,7 +42,6 @@ import {
   getDocumentDraft,
   isDraftDirty,
   persistDocumentDraft,
-  replaceDocumentDraftFromDisk,
   resolveDocumentConflict,
   seedDocumentDraft,
   subscribeDocumentDraft,
@@ -97,6 +96,45 @@ function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): vo
       for (const listener of listeners) listener();
     },
   };
+}
+
+function createEditorDisk(text: string) {
+  const conflict = createSubscribable<DocumentConflict | undefined>(undefined);
+  let version = 0;
+  let disk: LoadedDocument | undefined;
+  const put = (next: string) => {
+    disk = { text: next, revision: String(++version), byteLength: utf8ByteLength(next) };
+  };
+  put(text);
+
+  const adapter = {
+    getConflict: () => conflict,
+    loadDocument: vi.fn(async () => disk),
+    saveDocument: vi.fn<EditorDocumentAdapter["saveDocument"]>(async (_id, next, expected) => {
+      if (expected !== disk?.revision) {
+        return { written: false, currentText: disk?.text, currentRevision: disk?.revision };
+      }
+      put(next);
+      return { written: true, nextRevision: String(version) };
+    }),
+  };
+
+  return {
+    adapter,
+    put,
+    remove: () => {
+      disk = undefined;
+    },
+    disk: () => disk!,
+    notify: (documentId: string) => {
+      conflict.set({ documentId, diskText: disk?.text, diskRevision: disk?.revision });
+    },
+  };
+}
+
+function replaceDraft(entry: NonNullable<ReturnType<typeof getDocumentDraft>>, text: string): void {
+  const snapshot = entry.buffer.getSnapshot();
+  entry.buffer.applyText(createSelectionSet([createAnchorSelection(snapshot, 0, snapshot.length)]), text);
 }
 
 describe("@shaulavo/workbench-editor", () => {
@@ -676,260 +714,180 @@ describe("@shaulavo/workbench-editor", () => {
     expect(selfEdge).toBe(singleGroup);
   });
 
-  it("preserves live EditorTextBuffer drafts, breaks typing runs on save, handles save rejections, and serializes Take theirs / Keep mine", async () => {
-    let resolveFirstWrite: (() => void) | undefined;
-    let notifyFirstWriteStarted: (() => void) | undefined;
-    const firstWriteStarted = new Promise<void>((resolve) => {
-      notifyFirstWriteStarted = resolve;
+  it("checkpoints the version that committed and preserves newer edits and undo", async () => {
+    const { adapter, disk } = createEditorDisk("v0");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    const save = adapter.saveDocument.getMockImplementation()!;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    adapter.saveDocument.mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await release.promise;
+      return save(...args);
     });
-    const writes: { readonly docId: string; readonly text: string; readonly expected?: string }[] = [];
-    const conflictChoices: string[] = [];
-    let revA = 1;
-    let revB = 10;
-    let failNextSave = false;
-    let diskTextA = "disk-v9";
 
-    const adapter: EditorDocumentAdapter = {
-      getConflict: () => createSubscribable<DocumentConflict | undefined>(undefined),
-      loadDocument: async (docId) =>
-        docId === "a.ts"
-          ? { text: diskTextA, revision: "9", byteLength: utf8ByteLength(diskTextA) }
-          : undefined,
-      async writeIfUnchanged(docId: string, text: string, expectedRevision: string | undefined) {
-        writes.push({ docId, text, expected: expectedRevision });
-        if (writes.length === 1) {
-          notifyFirstWriteStarted?.();
-          await new Promise<void>((resolve) => {
-            resolveFirstWrite = resolve;
-          });
-        }
-        if (docId === "a.ts") {
-          revA += 1;
-          return { written: true as const, nextRevision: String(revA) };
-        }
-        revB += 1;
-        return { written: true as const, nextRevision: String(revB) };
-      },
-      async save() {
-        if (failNextSave) {
-          failNextSave = false;
-          throw new Error("disk full");
-        }
-      },
-      async resolveConflict(_docId, choice) {
-        conflictChoices.push(choice);
-      },
-    };
+    const materialize = vi.spyOn(draft.buffer, "materializeFullText");
+    replaceDraft(draft, "v1");
+    draft.buffer.undo();
+    expect(isDraftDirty(draft)).toBe(false);
+    expect(materialize).not.toHaveBeenCalled();
 
-    const draftA = seedDocumentDraft(adapter, "a.ts", { text: "v0", revision: "1", byteLength: 2 });
-    const draftB = seedDocumentDraft(adapter, "b.ts", { text: "b0", revision: "10", byteLength: 2 });
-    const materializeSpy = vi.spyOn(draftA.buffer, "materializeFullText");
+    replaceDraft(draft, "v1");
+    const saving = persistDocumentDraft(adapter, "a.ts");
+    await started.promise;
+    expect(materialize).toHaveBeenCalledTimes(1);
+    replaceDraft(draft, "v2");
+    expect(disk()).toMatchObject({ text: "v0", revision: "1" });
+    release.resolve();
+    await expect(saving).resolves.toEqual({ status: "saved" });
+    expect(disk()).toMatchObject({ text: "v1", revision: "2" });
+    expect(isDraftDirty(draft)).toBe(true);
 
-    const replaceAll = (entry: typeof draftA, text: string) => {
-      const snap = entry.buffer.getSnapshot();
-      const sel = createSelectionSet([createAnchorSelection(snap, 0, snap.length)]);
-      entry.buffer.applyText(sel, text);
-    };
+    draft.buffer.undo();
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("v1");
+    expect(isDraftDirty(draft)).toBe(false);
+    draft.buffer.redo();
+    expect(isDraftDirty(draft)).toBe(true);
+    await persistDocumentDraft(adapter, "a.ts");
+    expect(disk()).toMatchObject({ text: "v2", revision: "3" });
+    expect(isDraftDirty(draft)).toBe(false);
+  });
 
-    // Edit + undo clears dirty back to false with ZERO materializeFullText calls.
-    replaceAll(draftA, "v1");
-    expect(isDraftDirty(draftA)).toBe(true);
-    expect(materializeSpy).toHaveBeenCalledTimes(0);
-    draftA.buffer.undo();
-    expect(isDraftDirty(draftA)).toBe(false);
-    expect(draftA.buffer.isDirty()).toBe(false);
-    expect(materializeSpy).toHaveBeenCalledTimes(0);
-
-    // Edit doc A and kick off first save while pending (materializeFullText called ONCE for write payload).
-    replaceAll(draftA, "v1");
-    expect(isDraftDirty(draftA)).toBe(true);
-    const dirtyEvents: { readonly docId: string; readonly dirty: boolean }[] = [];
-    const save1 = persistDocumentDraft(adapter, "a.ts", false, {
-      onDirtyChange: (docId, dirty) => dirtyEvents.push({ docId, dirty }),
+  it("keeps the disk revision and dirty draft when persistence rejects after staging", async () => {
+    const { adapter, disk } = createEditorDisk("v0");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    replaceDraft(draft, "retry me");
+    const staged = Promise.withResolvers<string>();
+    const rejected = Promise.withResolvers<void>();
+    adapter.saveDocument.mockImplementationOnce(async (_id, text) => {
+      staged.resolve(text);
+      await rejected.promise;
+      throw new Error("disk full");
     });
-    await firstWriteStarted;
-    expect(materializeSpy).toHaveBeenCalledTimes(1);
 
-    // User types while save1 is in flight (after breakTypingRun sealed v1 as an undo boundary).
-    const snapMid = draftA.buffer.getSnapshot();
-    const endSel = createSelectionSet([createAnchorSelection(snapMid, snapMid.length, snapMid.length)]);
-    draftA.buffer.applyText(endSel, "+mid");
-    expect(draftA.buffer.getTextSnapshot().materializeFullText()).toBe("v1+mid");
+    const saving = persistDocumentDraft(adapter, "a.ts");
+    await expect(staged.promise).resolves.toBe("retry me");
+    expect(isDraftDirty(draft)).toBe(true);
+    rejected.resolve();
+    await expect(saving).resolves.toEqual({ status: "failed" });
+    expect(draft.error).toEqual({ operation: "save", message: "disk full" });
+    expect(draft.revision).toBe("1");
+    expect(disk()).toMatchObject({ text: "v0", revision: "1" });
+    expect(isDraftDirty(draft)).toBe(true);
 
-    // Release save1 -> doc A must STILL be dirty because "+mid" was not written yet!
-    resolveFirstWrite?.();
-    await save1;
-    expect(dirtyEvents[0]).toEqual({ docId: "a.ts", dirty: true });
-    expect(isDraftDirty(draftA)).toBe(true);
-    expect(draftB.revision).toBe("10");
-    expect(isDraftDirty(draftB)).toBe(false);
+    await expect(persistDocumentDraft(adapter, "a.ts")).resolves.toEqual({ status: "saved" });
+    expect(adapter.saveDocument).toHaveBeenLastCalledWith("a.ts", "retry me", "1");
+    expect(disk()).toMatchObject({ text: "retry me", revision: "2" });
+    expect(draft.error).toBeUndefined();
+    expect(isDraftDirty(draft)).toBe(false);
+  });
 
-    // Undo once returns cleanly to the sealed v1 saved checkpoint and clears dirty to false!
-    draftA.buffer.undo();
-    expect(draftA.buffer.getTextSnapshot().materializeFullText()).toBe("v1");
-    expect(isDraftDirty(draftA)).toBe(false);
-    expect(draftA.buffer.isDirty()).toBe(false);
-
-    // Redo brings "+mid" back (dirty again) and saving clears dirty on the newer revision.
-    draftA.buffer.redo();
-    expect(isDraftDirty(draftA)).toBe(true);
-    await persistDocumentDraft(adapter, "a.ts", false, {
-      onDirtyChange: (docId, dirty) => dirtyEvents.push({ docId, dirty }),
+  it("settles an in-flight commit before taking the disk version and discards queued saves", async () => {
+    const { adapter, disk, notify, put } = createEditorDisk("v0");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    const save = adapter.saveDocument.getMockImplementation()!;
+    const committed = Promise.withResolvers<void>();
+    const acknowledge = Promise.withResolvers<void>();
+    adapter.saveDocument.mockImplementationOnce(async (...args) => {
+      const outcome = await save(...args);
+      committed.resolve();
+      await acknowledge.promise;
+      return outcome;
     });
-    expect(writes).toEqual([
-      { docId: "a.ts", text: "v1", expected: "1" },
-      { docId: "a.ts", text: "v1+mid", expected: "2" },
-    ]);
-    expect(draftA.revision).toBe("3");
-    expect(isDraftDirty(draftA)).toBe(false);
 
-    // adapter.save() rejection leaves draft dirty while retaining entry.revision = nextRevision for retry.
-    replaceAll(draftA, "retry-me");
-    failNextSave = true;
-    const onSaveSpy = vi.fn();
-    await expect(persistDocumentDraft(adapter, "a.ts", false, { onSave: onSaveSpy })).rejects.toThrow(
-      "disk full",
-    );
-    expect(onSaveSpy).not.toHaveBeenCalled();
-    expect(draftA.revision).toBe("4");
-    expect(isDraftDirty(draftA)).toBe(true);
-
-    // Retrying save sends expectedRevision "4" (no false conflict) and clears dirty.
-    await persistDocumentDraft(adapter, "a.ts", false, { onSave: onSaveSpy });
-    expect(writes.at(-1)).toEqual({ docId: "a.ts", text: "retry-me", expected: "4" });
-    expect(onSaveSpy).toHaveBeenCalledTimes(1);
-    expect(draftA.revision).toBe("5");
-    expect(isDraftDirty(draftA)).toBe(false);
-
-    // In-flight Save 1 -> queued Save 2 -> "Take theirs": Save 2 NEVER writes, "Take theirs" waits for Save 1!
-    const eventsOrder: string[] = [];
-    let releaseBlockedWrite: (() => void) | undefined;
-    let notifyBlockedStarted: (() => void) | undefined;
-    const blockedStarted = new Promise<void>((resolve) => {
-      notifyBlockedStarted = resolve;
+    replaceDraft(draft, "first save");
+    const saving = persistDocumentDraft(adapter, "a.ts");
+    await committed.promise;
+    expect(disk()).toMatchObject({ text: "first save", revision: "2" });
+    replaceDraft(draft, "queued save");
+    const queued = persistDocumentDraft(adapter, "a.ts");
+    put("external");
+    notify("a.ts");
+    const selected = draft.conflict!;
+    const reload = resolveDocumentConflict(adapter, "a.ts", selected, "take-theirs");
+    expect(draft.resolvingConflict).toBe(true);
+    expect(adapter.loadDocument).not.toHaveBeenCalled();
+    await expect(resolveDocumentConflict(adapter, "a.ts", selected, "keep-mine")).resolves.toEqual({
+      status: "skipped",
     });
-    const origWrite = adapter.writeIfUnchanged;
-    const origResolve = adapter.resolveConflict;
-    adapter.writeIfUnchanged = async (docId, text, expected) => {
-      writes.push({ docId, text, expected });
-      eventsOrder.push(`write:${text}`);
-      if (text === "stale-1") {
-        notifyBlockedStarted?.();
-        await new Promise<void>((resolve) => {
-          releaseBlockedWrite = resolve;
-        });
-        eventsOrder.push("write-done:stale-1");
-      }
-      return { written: true as const, nextRevision: "99" };
-    };
-    adapter.resolveConflict = async (docId, choice) => {
-      eventsOrder.push(`resolve:${choice}`);
-      await origResolve?.(docId, choice);
-    };
+    acknowledge.resolve();
 
-    const paneNotifications = vi.fn();
-    const unsubscribe = subscribeDocumentDraft(adapter, "a.ts", paneNotifications);
+    await expect(saving).resolves.toEqual({ status: "saved" });
+    await expect(queued).resolves.toEqual({ status: "skipped" });
+    await expect(reload).resolves.toEqual({ status: "reloaded" });
+    expect(adapter.saveDocument).toHaveBeenCalledTimes(1);
+    expect(disk()).toMatchObject({ text: "external", revision: "3" });
+    expect(draft.revision).toBe("3");
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("external");
+    expect(isDraftDirty(draft)).toBe(false);
+    expect(draft.resolvingConflict).toBe(false);
+  });
 
-    replaceAll(draftA, "stale-1");
-    const blockingSave = persistDocumentDraft(adapter, "a.ts", false, {});
-    await blockedStarted;
-    replaceAll(draftA, "stale-2");
-    const queuedSave2 = persistDocumentDraft(adapter, "a.ts", true, {});
+  it("requires a fresh conflict decision after the disk revision changes again", async () => {
+    const { adapter, disk, put, remove } = createEditorDisk("v0");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    const unsubscribe = subscribeDocumentDraft(adapter, "a.ts", () => {});
+    replaceDraft(draft, "mine");
+    put("external 1");
+    await expect(persistDocumentDraft(adapter, "a.ts")).resolves.toMatchObject({ status: "conflict" });
 
-    // Trigger "Take theirs" while Save 1 is in flight and Save 2 is queued.
-    const takeTheirsPromise = resolveDocumentConflict(adapter, "a.ts", "take-theirs", {
-      onDirtyChange: (docId, dirty) => dirtyEvents.push({ docId, dirty }),
+    put("external 2");
+    await expect(
+      resolveDocumentConflict(adapter, "a.ts", draft.conflict!, "take-theirs"),
+    ).resolves.toMatchObject({ status: "conflict" });
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
+    expect(draft.conflict?.diskRevision).toBe("3");
+
+    put("external 3");
+    await expect(
+      resolveDocumentConflict(adapter, "a.ts", draft.conflict!, "keep-mine"),
+    ).resolves.toMatchObject({ status: "conflict" });
+    expect(adapter.saveDocument).toHaveBeenLastCalledWith("a.ts", "mine", "3");
+    expect(disk()).toMatchObject({ text: "external 3", revision: "4" });
+    expect(isDraftDirty(draft)).toBe(true);
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", draft.conflict!, "keep-mine")).resolves.toEqual({
+      status: "saved",
     });
-    expect(draftA.resolvingConflict).toBe(true);
-    // A second concurrent resolution call on another pane is ignored while resolvingConflict is true.
-    await resolveDocumentConflict(adapter, "a.ts", "keep-mine", {});
-    expect(eventsOrder).toEqual(["write:stale-1"]);
+    expect(disk()).toMatchObject({ text: "mine", revision: "5" });
+    expect(draft.conflict).toBeUndefined();
+    expect(isDraftDirty(draft)).toBe(false);
 
-    releaseBlockedWrite?.();
-    await Promise.all([blockingSave, queuedSave2, takeTheirsPromise]);
-    expect(draftA.resolvingConflict).toBe(false);
-    expect(eventsOrder).toEqual(["write:stale-1", "write-done:stale-1", "resolve:take-theirs"]);
-    expect(writes.some((w) => w.text === "stale-2")).toBe(false);
-    expect(draftA.revision).toBe("9");
-    expect(draftA.buffer.getTextSnapshot().materializeFullText()).toBe("disk-v9");
-    expect(isDraftDirty(draftA)).toBe(false);
-    expect(paneNotifications).toHaveBeenCalled();
-
-    // "keep-mine" invokes resolveConflict("keep-mine") then forced write preserving onWriteConflict / onSave.
-    const conflictOutcomes: Extract<WriteOutcome, { readonly written: false }>[] = [];
-    adapter.writeIfUnchanged = async (_docId, _text, expected) => {
-      expect(expected).toBeUndefined();
-      return { written: false as const, currentText: "disk-v10", currentRevision: "10" };
-    };
-    replaceAll(draftA, "mine-text");
-    await resolveDocumentConflict(adapter, "a.ts", "keep-mine", {
-      onWriteConflict: (_docId, outcome) => conflictOutcomes.push(outcome),
+    replaceDraft(draft, "new draft");
+    remove();
+    await persistDocumentDraft(adapter, "a.ts");
+    await expect(resolveDocumentConflict(adapter, "a.ts", draft.conflict!, "keep-mine")).resolves.toEqual({
+      status: "saved",
     });
-    expect(conflictOutcomes).toHaveLength(1);
-    expect(isDraftDirty(draftA)).toBe(true);
-
-    const keepMineSaved = vi.fn();
-    adapter.writeIfUnchanged = origWrite;
-    adapter.resolveConflict = origResolve;
-    await resolveDocumentConflict(adapter, "a.ts", "keep-mine", {
-      onSave: keepMineSaved,
-    });
-    expect(keepMineSaved).toHaveBeenCalledWith("a.ts");
-    expect(isDraftDirty(draftA)).toBe(false);
-
-    // Direct replaceDocumentDraftFromDisk also updates buffer in place and clears dirty.
-    replaceAll(draftA, "temp");
-    const replaced = replaceDocumentDraftFromDisk(adapter, "a.ts", {
-      text: "fresh-disk",
-      revision: "12",
-      byteLength: 10,
-    });
-    expect(replaced.buffer.getTextSnapshot().materializeFullText()).toBe("fresh-disk");
-    expect(replaced.revision).toBe("12");
-    expect(isDraftDirty(replaced)).toBe(false);
-
-    // Failed "Take theirs" after an in-flight write succeeds retains nextRevision so a retry never falsely conflicts.
-    let releaseFailWrite: (() => void) | undefined;
-    let notifyFailWriteStarted: (() => void) | undefined;
-    const failWriteStarted = new Promise<void>((resolve) => {
-      notifyFailWriteStarted = resolve;
-    });
-    let failAdapterRev = "12";
-    adapter.writeIfUnchanged = async (_docId, _text, expected) => {
-      if (expected !== failAdapterRev) {
-        return { written: false as const, currentText: "disk", currentRevision: failAdapterRev };
-      }
-      if (failAdapterRev === "12") {
-        notifyFailWriteStarted?.();
-        await new Promise<void>((resolve) => {
-          releaseFailWrite = resolve;
-        });
-        failAdapterRev = "13";
-        return { written: true as const, nextRevision: "13" };
-      }
-      failAdapterRev = "14";
-      return { written: true as const, nextRevision: "14" };
-    };
-    adapter.resolveConflict = async () => {
-      throw new Error("conflict resolution failed");
-    };
-    replaceAll(draftA, "in-flight-before-failed-take-theirs");
-    const inFlightSave = persistDocumentDraft(adapter, "a.ts", false, {});
-    await failWriteStarted;
-    const failedTakeTheirs = resolveDocumentConflict(adapter, "a.ts", "take-theirs", {});
-    releaseFailWrite?.();
-    await inFlightSave;
-    await expect(failedTakeTheirs).rejects.toThrow("conflict resolution failed");
-    expect(draftA.revision).toBe("13");
-    const retryConflict = vi.fn();
-    await persistDocumentDraft(adapter, "a.ts", false, { onWriteConflict: retryConflict });
-    expect(retryConflict).not.toHaveBeenCalled();
-    expect(draftA.revision).toBe("14");
-    adapter.writeIfUnchanged = origWrite;
-    adapter.resolveConflict = origResolve;
-
+    expect(disk()).toMatchObject({ text: "new draft", revision: "6" });
     unsubscribe();
-    materializeSpy.mockRestore();
+  });
+
+  it("preserves the conflict and draft when reading the disk version fails", async () => {
+    const { adapter, disk, notify, put } = createEditorDisk("original");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    replaceDraft(draft, "mine");
+    put("theirs");
+    notify("a.ts");
+    const conflict = draft.conflict!;
+    adapter.loadDocument.mockRejectedValueOnce(new Error("offline"));
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "failed",
+    });
+    expect(draft.error).toEqual({ operation: "take-theirs", message: "offline" });
+    expect(draft.conflict).toBe(conflict);
+    expect(draft.revision).toBe("1");
+    expect(isDraftDirty(draft)).toBe(true);
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "reloaded",
+    });
+    expect(draft.revision).toBe("2");
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs");
+    expect(draft.error).toBeUndefined();
+    expect(isDraftDirty(draft)).toBe(false);
   });
 
   it("tracks exact UTF-8 byte lengths across non-ASCII and split/joined UTF-16 surrogate pairs without materializeFullText", () => {
@@ -937,8 +895,7 @@ describe("@shaulavo/workbench-editor", () => {
     const adapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable(undefined),
       loadDocument: async () => undefined,
-      writeIfUnchanged: async () => ({ written: true as const, nextRevision: "2" }),
-      save: async () => undefined,
+      saveDocument: async () => ({ written: true as const, nextRevision: "2" }),
     };
 
     const initial = "a😀b"; // 1 + 4 + 1 = 6 bytes
@@ -1049,8 +1006,7 @@ describe("@shaulavo/workbench-editor", () => {
       loadDocument: vi.fn(async (id: string) =>
         id === "closed.ts" ? { text: "before deletion", revision: "1", byteLength: 15 } : undefined,
       ),
-      writeIfUnchanged: async () => ({ written: false, currentText: undefined, currentRevision: undefined }),
-      save: async () => undefined,
+      saveDocument: async () => ({ written: false, currentText: undefined, currentRevision: undefined }),
     };
     const render = (id: string) => (
       <WorkbenchPortalProvider>
@@ -1072,12 +1028,57 @@ describe("@shaulavo/workbench-editor", () => {
     expect(host.textContent).not.toContain("before deletion");
   });
 
+  it("loads the same document ID once per workspace and discards late loads from a closed workspace", async () => {
+    const first = createEditorDisk("first workspace");
+    const second = createEditorDisk("second workspace");
+    const lateFirstLoad = Promise.withResolvers<LoadedDocument>();
+    const pendingSecondLoad = Promise.withResolvers<LoadedDocument>();
+    const editors: (Editor | null)[] = [null, null];
+    first.adapter.loadDocument.mockReturnValue(lateFirstLoad.promise);
+    second.adapter.loadDocument.mockReturnValue(pendingSecondLoad.promise);
+    const render = (adapter: EditorDocumentAdapter) => (
+      <StrictMode>
+        {[0, 1].map((pane) => (
+          <CodeEditor
+            key={pane}
+            adapter={adapter}
+            documentId="same.ts"
+            highlighting={false}
+            onEditorReady={(editor) => {
+              editors[pane] = editor;
+            }}
+          />
+        ))}
+      </StrictMode>
+    );
+    const host = mount(render(first.adapter));
+    await act(async () => {});
+    expect(first.adapter.loadDocument).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      activeRoot?.render(<WorkbenchPortalProvider>{render(second.adapter)}</WorkbenchPortalProvider>);
+    });
+    expect(host.querySelectorAll('[data-status="loading"]')).toHaveLength(2);
+    expect(second.adapter.loadDocument).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      pendingSecondLoad.resolve(second.disk());
+    });
+    expect(host.querySelectorAll('[data-status="ready"]')).toHaveLength(2);
+    await act(async () => {
+      lateFirstLoad.resolve(first.disk());
+    });
+    expect(editors.map((editor) => editor?.getTextSnapshot().materializeFullText())).toEqual([
+      "second workspace",
+      "second workspace",
+    ]);
+    expect(getDocumentDraft(first.adapter, "same.ts")).toBeUndefined();
+  });
+
   it("announces a refused save even if the adapter publishes no conflict event", async () => {
     const adapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable(undefined),
       loadDocument: async () => ({ text: "original", revision: "1", byteLength: 8 }),
-      writeIfUnchanged: async () => ({ written: false, currentText: "external", currentRevision: "2" }),
-      save: async () => undefined,
+      saveDocument: async () => ({ written: false, currentText: "external", currentRevision: "2" }),
     };
     let editor: Editor | null = null;
     const host = mount(
@@ -1111,11 +1112,7 @@ describe("@shaulavo/workbench-editor", () => {
       maxAnalysisBytes: 12,
       getConflict: () => conflictSub,
       loadDocument: async () => ({ text: "hello", revision: "1", byteLength: 5 }),
-      writeIfUnchanged: async () => ({ written: true as const, nextRevision: "2" }),
-      save: async () => undefined,
-      resolveConflict: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      },
+      saveDocument: async () => ({ written: true as const, nextRevision: "2" }),
     };
 
     const editors: (Editor | null)[] = [null, null];
@@ -1188,7 +1185,12 @@ describe("@shaulavo/workbench-editor", () => {
 
     // Cross-pane resolvingConflict disables conflict buttons in BOTH panes simultaneously.
     act(() => {
-      conflictSub.set({ documentId: "shared.ts", path: "shared.ts", diskText: "external" });
+      conflictSub.set({
+        documentId: "shared.ts",
+        path: "shared.ts",
+        diskText: "external",
+        diskRevision: "2",
+      });
     });
     const keepButtons = Array.from(
       host.querySelectorAll<HTMLButtonElement>('[data-testid="wb-editor-conflict-keep"]'),
@@ -1199,6 +1201,7 @@ describe("@shaulavo/workbench-editor", () => {
     });
     expect(keepButtons[0]?.disabled).toBe(true);
     expect(keepButtons[1]?.disabled).toBe(true);
+    await act(async () => {});
   });
 
   it("keeps EditorState.isDirty in sync when undo runs during an in-flight save", async () => {
@@ -1210,14 +1213,13 @@ describe("@shaulavo/workbench-editor", () => {
     const adapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable<DocumentConflict | undefined>(undefined),
       loadDocument: async () => ({ text: "a", revision: "1", byteLength: 1 }),
-      async writeIfUnchanged() {
+      async saveDocument() {
         notifyWriteStarted?.();
         await new Promise<void>((resolve) => {
           releaseWrite = resolve;
         });
         return { written: true as const, nextRevision: "2" };
       },
-      save: async () => undefined,
     };
 
     let editor: Editor | null = null;
@@ -1245,7 +1247,7 @@ describe("@shaulavo/workbench-editor", () => {
       editor!.edit({ from: 1, to: 1, text: "b" });
     });
     expect(editor!.getState().isDirty).toBe(true);
-    const savePromise = persistDocumentDraft(adapter, "undo-save.ts", false, {});
+    const savePromise = persistDocumentDraft(adapter, "undo-save.ts");
     await writeStarted;
     act(() => {
       draft.buffer.undo();

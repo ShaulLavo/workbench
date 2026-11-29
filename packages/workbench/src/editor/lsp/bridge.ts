@@ -51,7 +51,16 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
     },
     reconnect: options.reconnect,
     connectionProvider: options.connectionProvider,
-    documentSync: options.documentSync,
+    documentSync: {
+      ...options.documentSync,
+      uriForDocument:
+        options.documentSync?.uriForDocument ??
+        (({ documentId }) => {
+          if (documentId === null) return null;
+          if (URL.canParse(documentId) && adapter.uriToPath(documentId) !== null) return documentId;
+          return adapter.pathToUri(documentId);
+        }),
+    },
     onConnected: (context) => {
       adapter.onConnected?.(languageId);
       options.onConnected?.(context);
