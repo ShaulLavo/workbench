@@ -2,8 +2,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-const VIBE_URL = "http://127.0.0.1:4174/";
-
 test("vibe-builder starter kit runs the complete workbench loop in under 300 lines of adapter glue", async ({
   page,
 }, testInfo) => {
@@ -17,7 +15,9 @@ test("vibe-builder starter kit runs the complete workbench loop in under 300 lin
     if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
   });
 
-  await page.goto(VIBE_URL);
+  const vibeUrl = process.env.WORKBENCH_VIBE_URL;
+  if (!vibeUrl) throw new Error("Missing Vibe Builder verification server URL");
+  await page.goto(vibeUrl);
   await expect(page.getByTestId("vibe-ready")).toBeVisible();
 
   // Verify folder create + recursive folder move + recursive folder remove work on the writable starter FileSystemAdapter.

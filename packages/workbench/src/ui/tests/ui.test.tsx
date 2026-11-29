@@ -809,11 +809,11 @@ describe("@shaulavo/workbench-ui", () => {
   it("ref-counts WorkbenchShell's shared icon sprite across multiple shells and restores document attributes on unmount", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const prevTheme = document.documentElement.getAttribute("data-wb-theme");
-    const prevDataTheme = document.documentElement.getAttribute("data-theme");
+    const prevScheme = document.documentElement.getAttribute("data-wb-color-scheme");
     const prevHadDark = document.documentElement.classList.contains("dark");
     document.documentElement.setAttribute("data-wb-theme", "custom-prev");
-    document.documentElement.removeAttribute("data-theme");
-    document.documentElement.classList.remove("dark");
+    document.documentElement.removeAttribute("data-wb-color-scheme");
+    document.documentElement.classList.add("dark");
 
     const host1 = document.createElement("div");
     const host2 = document.createElement("div");
@@ -830,7 +830,7 @@ describe("@shaulavo/workbench-ui", () => {
       });
       expect(document.body.querySelectorAll("svg[data-wb-icon-sprite]")).toHaveLength(1);
       expect(document.documentElement.getAttribute("data-wb-theme")).toBe("custom");
-      expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(document.documentElement.getAttribute("data-wb-color-scheme")).toBe("dark");
       expect(document.documentElement.classList.contains("dark")).toBe(true);
 
       // Second shell shares the single sprite and warns on duplicate syncDocumentAttributes ownership.
@@ -852,8 +852,8 @@ describe("@shaulavo/workbench-ui", () => {
       });
       expect(document.body.querySelectorAll("svg[data-wb-icon-sprite]")).toHaveLength(1);
       expect(document.documentElement.getAttribute("data-wb-theme")).toBe("custom-prev");
-      expect(document.documentElement.getAttribute("data-theme")).toBeNull();
-      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(document.documentElement.getAttribute("data-wb-color-scheme")).toBeNull();
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
 
       // Unmounting shell 2 removes the shared sprite completely.
       act(() => {
@@ -866,8 +866,8 @@ describe("@shaulavo/workbench-ui", () => {
       host2.remove();
       if (prevTheme === null) document.documentElement.removeAttribute("data-wb-theme");
       else document.documentElement.setAttribute("data-wb-theme", prevTheme);
-      if (prevDataTheme === null) document.documentElement.removeAttribute("data-theme");
-      else document.documentElement.setAttribute("data-theme", prevDataTheme);
+      if (prevScheme === null) document.documentElement.removeAttribute("data-wb-color-scheme");
+      else document.documentElement.setAttribute("data-wb-color-scheme", prevScheme);
       document.documentElement.classList.toggle("dark", prevHadDark);
     }
   });
@@ -884,7 +884,8 @@ describe("@shaulavo/workbench-ui", () => {
     }
 
     const origMatchMedia = window.matchMedia;
-    document.documentElement.classList.add("dark");
+    const previousScheme = document.documentElement.style.colorScheme;
+    document.documentElement.style.colorScheme = "dark";
     window.matchMedia = ((query: string) => ({
       matches: query.includes("max-width"),
       media: query,
@@ -907,7 +908,7 @@ describe("@shaulavo/workbench-ui", () => {
       expect(probe?.dataset.viewport).toBe("phone");
       expect(probe?.dataset.scheme).toBe("dark");
     } finally {
-      document.documentElement.classList.remove("dark");
+      document.documentElement.style.colorScheme = previousScheme;
       window.matchMedia = origMatchMedia;
     }
   });

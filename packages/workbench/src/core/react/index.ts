@@ -76,9 +76,8 @@ export function useViewportMode(breakpointPx = DEFAULT_VIEWPORT_BREAKPOINT_PX): 
 }
 
 /**
- * Hydration-safe hook observing light/dark scheme and theme mutations for `host`
- * (root + nearest `[data-wb-theme-scope]`). Starts with a deterministic `{ scheme: "light", revision: 0 }`
- * snapshot shared across SSR and initial hydration, then converges to the live DOM scheme in an effect.
+ * Observes the host's computed scheme and theme revisions after hydration.
+ * Server rendering and initial hydration use the same light snapshot.
  */
 export function useWorkbenchTheme(
   host: Element | null,
