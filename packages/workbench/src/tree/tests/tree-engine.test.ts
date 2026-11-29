@@ -5,6 +5,7 @@ import type {
   IndexedTreePatch,
   IndexedTreeSnapshot,
   LazyInvalidationEvent,
+  OptimisticTreeMutation,
   Subscribable,
 } from "../../core/index";
 import { createIndexedTreeSource } from "../../core/index";
@@ -308,17 +309,14 @@ describe("@shaulavo/workbench-tree engine", () => {
     bound.dispose();
   });
 
-  it("reports a rejected indexed resync, retries it once, and ignores completion after disposal", async () => {
+  it("keeps the first indexed recovery in flight across the last binding's disposal and rebind", async () => {
     const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>({
       revision: 1,
       entries: [],
       loadedDirectoryPaths: new Set([""]),
     });
-    const retry = Promise.withResolvers<void>();
-    const requestResync = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockReturnValueOnce(retry.promise);
+    const recovery = Promise.withResolvers<void>();
+    const requestResync = vi.fn().mockReturnValueOnce(recovery.promise).mockResolvedValueOnce(undefined);
     let emit: (patch: IndexedTreePatch) => void = () => {};
     const model = new FileTreeModel();
     const adapter = {
@@ -334,7 +332,17 @@ describe("@shaulavo/workbench-tree engine", () => {
     };
     const bound = bindFileSystemAdapter(model, adapter);
     emit({ kind: "reset", nextRevision: 3 });
-    await bound.requestResync();
+    const pending = bound.requestResync();
+    bound.dispose();
+    const rebound = bindFileSystemAdapter(model, adapter);
+    emit({ kind: "reset", nextRevision: 4 });
+    expect(requestResync).toHaveBeenCalledTimes(1);
+    expect(rebound.requestResync()).toBe(pending);
+    rebound.dispose();
+
+    recovery.reject(new Error("offline"));
+    await pending;
+    const remounted = bindFileSystemAdapter(model, adapter);
     expect(model.getSnapshot().rows).toContainEqual(
       expect.objectContaining({
         type: "error",
@@ -342,21 +350,139 @@ describe("@shaulavo/workbench-tree engine", () => {
         retryable: true,
       }),
     );
-    const pending = bound.requestResync();
-    expect(requestResync).toHaveBeenCalledTimes(2);
-    bound.dispose();
-    retry.reject(new Error("after disposal"));
-    await pending;
-    expect(model.index.revision).toBe(1);
-    expect(model.getSnapshot().rows).toContainEqual(expect.objectContaining({ message: "offline" }));
-    const remounted = bindFileSystemAdapter(model, adapter);
-    snapshot.set({ revision: 2, entries: [], loadedDirectoryPaths: new Set([""]) });
-    expect(model.index.revision).toBe(1);
-    expect(model.getSnapshot().rows).toContainEqual(expect.objectContaining({ message: "offline" }));
     snapshot.set({ revision: 3, entries: [], loadedDirectoryPaths: new Set([""]) });
-    expect(model.index.revision).toBe(3);
+    expect(model.index.revision).toBe(1);
+    const retry = remounted.requestResync();
+    expect(remounted.requestResync()).toBe(retry);
+    expect(requestResync).toHaveBeenCalledTimes(2);
+    snapshot.set({ revision: 4, entries: [], loadedDirectoryPaths: new Set([""]) });
+    await retry;
+    expect(model.index.revision).toBe(4);
     expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
     remounted.dispose();
+  });
+
+  it("ignores recovery failures from an earlier workspace activation", async () => {
+    const obsolete = Promise.withResolvers<void>();
+    const current = Promise.withResolvers<void>();
+    const requestResync = vi.fn().mockReturnValueOnce(obsolete.promise).mockReturnValueOnce(current.promise);
+    const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>(undefined);
+    const adapter = {
+      workspaceId: "original",
+      listFiles: async () => [],
+      indexed: { snapshot, subscribePatches: () => () => {}, requestResync },
+    };
+    const model = new FileTreeModel();
+    const first = bindFileSystemAdapter(model, adapter);
+    const previousRequest = first.requestResync();
+    first.dispose();
+    const different = bindFileSystemAdapter(model, { workspaceId: "different", listFiles: async () => [] });
+    different.dispose();
+    const back = bindFileSystemAdapter(model, adapter);
+    const currentRequest = back.requestResync();
+    obsolete.reject(new Error("Obsolete recovery"));
+    await previousRequest;
+    expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+    expect(back.requestResync()).toBe(currentRequest);
+    snapshot.set({ revision: 1, entries: [], loadedDirectoryPaths: new Set([""]) });
+    current.resolve();
+    await currentRequest;
+    expect(model.index.revision).toBe(1);
+    expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+    back.dispose();
+  });
+
+  it("applies a recovered snapshot published while no view is bound", async () => {
+    const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>(undefined);
+    const recovery = Promise.withResolvers<void>();
+    const model = new FileTreeModel();
+    const bound = bindFileSystemAdapter(model, {
+      listFiles: async () => [],
+      indexed: { snapshot, subscribePatches: () => () => {}, requestResync: () => recovery.promise },
+    });
+    const pending = bound.requestResync();
+    bound.dispose();
+    snapshot.set({
+      revision: 1,
+      entries: [{ path: "recovered.ts", kind: "file" }],
+      loadedDirectoryPaths: new Set([""]),
+    });
+    recovery.resolve();
+    await pending;
+    expect(model.index.hasPath("recovered.ts")).toBe(true);
+    expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+  });
+
+  it("acknowledges indexed move items across different patch groupings", () => {
+    const model = new FileTreeModel({ paths: ["a.ts", "b.ts", "c.ts", "dest/"] });
+    const moves = ["a.ts", "b.ts", "c.ts"].map((from) => ({
+      from,
+      to: `dest/${from}`,
+      entryKind: "file" as const,
+    }));
+    const edits = moves.map((move): OptimisticTreeMutation => ({ kind: "move", moves: [move] }));
+    model.select("a.ts", "replace", "keyboard");
+    const operationId = model.beginOptimistic(edits);
+    model.applyPatch({
+      kind: "move",
+      moves: moves.slice(0, 2),
+      baseRevision: 0,
+      nextRevision: 1,
+      operationId,
+    });
+    expect(model.index.getPendingOptimistic()[0]?.confirmedCount).toBe(2);
+    model.applyPatch({
+      kind: "batch",
+      mutations: [{ kind: "move", moves: moves.slice(2) }],
+      baseRevision: 1,
+      nextRevision: 2,
+      operationId,
+    });
+    model.applyPatch({
+      kind: "move",
+      moves: [{ from: "dest/a.ts", to: "a.ts", entryKind: "file" }],
+      baseRevision: 2,
+      nextRevision: 3,
+    });
+    expect(model.finishOptimistic(operationId, [{ kind: "move", moves }], true)).toBe(true);
+    expect(model.getSelectedPaths()).toEqual(["a.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("a.ts");
+    expect(model.index.hasPath("a.ts")).toBe(true);
+    expect(model.index.hasPath("dest/a.ts")).toBe(false);
+  });
+
+  it("keeps an external lazy move authoritative after a tagged confirmation", async () => {
+    const fixture = createLazyFilterInvalidationFixture(["open.ts"]);
+    const model = new FileTreeModel();
+    const binding = bindFileSystemAdapter(model, fixture.adapter);
+    const move = {
+      kind: "move",
+      moves: [{ from: "open.ts", to: "renamed.ts", entryKind: "file" }],
+    } satisfies OptimisticTreeMutation;
+    model.select("open.ts", "replace", "keyboard");
+    const operationId = model.beginOptimistic([move]);
+    const confirmation = {
+      directories: [],
+      reset: false,
+      operations: [{ kind: "move", from: "open.ts", to: "renamed.ts" }],
+      operationId,
+    } satisfies LazyInvalidationEvent;
+    fixture.emitInvalidation({ ...confirmation, operationId: undefined });
+    expect(model.index.getPendingOptimistic()[0]?.confirmedCount).toBe(0);
+    fixture.emitInvalidation({ ...confirmation, operationId: "another-operation" });
+    expect(model.index.getPendingOptimistic()[0]?.confirmedCount).toBe(0);
+    fixture.emitInvalidation(confirmation);
+    fixture.emitInvalidation({
+      directories: [],
+      reset: false,
+      operations: [{ kind: "move", from: "renamed.ts", to: "open.ts" }],
+    });
+    expect(model.finishOptimistic(operationId, [move], true)).toBe(true);
+    expect(model.getSelectedPaths()).toEqual(["open.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("open.ts");
+    expect(model.index.hasPath("open.ts")).toBe(true);
+    expect(model.index.hasPath("renamed.ts")).toBe(false);
+    binding.dispose();
   });
 
   it("preserves focus and selection when a snapshot confirms a rename", () => {

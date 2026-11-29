@@ -115,7 +115,6 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   let filterListGen = 0;
   let cachedFilterPaths: readonly string[] | undefined;
   let disposed = false;
-  let resync: Promise<void> | undefined;
 
   function setFilterPaths(paths: readonly string[] | undefined): void {
     cachedFilterPaths = paths;
@@ -137,35 +136,12 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   }
 
   function requestResync(): Promise<void> {
-    const indexed = adapter.indexed;
-    if (!indexed || disposed) return Promise.resolve();
-    if (resync) return resync;
-    model.requireIndexedResync(model.index.revision);
-    const request = Promise.withResolvers<void>();
-    resync = request.promise;
-    void performResync(indexed).finally(() => {
-      resync = undefined;
-      request.resolve();
-    });
-    return request.promise;
-  }
-
-  async function performResync(indexed: NonNullable<FileTreeSourceAdapter["indexed"]>): Promise<void> {
-    try {
-      await indexed.requestResync();
-      if (disposed || !model.hasPendingIndexedResync()) return;
-      model.setIndexedError("The file list is out of date. Retry to refresh it.");
-    } catch (error) {
-      if (!disposed && model.hasPendingIndexedResync()) {
-        model.setIndexedError(error instanceof Error ? error.message : String(error));
-      }
-    }
+    return disposed ? Promise.resolve() : model.requestIndexedResync(adapter);
   }
 
   function applyIndexedPatch(patch: IndexedTreePatch): void {
     if (disposed || model.applyPatch(patch).status !== "resync-required") return;
-    model.requireIndexedResync(patch.nextRevision);
-    void requestResync();
+    void model.requestIndexedResync(adapter, patch.nextRevision);
   }
 
   if (adapter.indexed) {

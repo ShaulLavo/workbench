@@ -16,9 +16,11 @@ import {
   normalizeLazyOperations,
   FileTreeIndex,
   prepareFileTreeInput,
+  treeMutationItems,
   type PatchApplyResult,
   type PreparedFileTreeInput,
   type RawTreeEntry,
+  type TreeMutationItem,
 } from "./index-store.js";
 import { ancestorsOf, compareDirEntries, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
 
@@ -455,11 +457,11 @@ export function targetDirectory(path: string | undefined, kind: EntryKind | unde
   return kind === "directory" ? path : parentOf(path);
 }
 
-function mutationPathOperations(mutations: readonly OptimisticTreeMutation[]): LazyInvalidationOperation[] {
+function mutationPathOperations(mutations: readonly TreeMutationItem[]): LazyInvalidationOperation[] {
   return normalizeLazyOperations(
     mutations.flatMap((edit): LazyInvalidationOperation[] => {
       if (edit.kind === "delete") return [{ kind: "remove", path: edit.path }];
-      if (edit.kind === "move") return edit.moves.map(({ from, to }) => ({ kind: "move", from, to }));
+      if (edit.kind === "move") return [{ kind: "move", from: edit.from, to: edit.to }];
       return [];
     }),
   );
@@ -483,8 +485,8 @@ function remapPaths(
   return changed ? next : paths;
 }
 
-function moveSources(edits: readonly OptimisticTreeMutation[]): Set<string> {
-  return new Set(edits.flatMap((edit) => (edit.kind === "move" ? edit.moves.map((move) => move.from) : [])));
+function moveSources(edits: readonly TreeMutationItem[]): Set<string> {
+  return new Set(edits.flatMap((edit) => (edit.kind === "move" ? [edit.from] : [])));
 }
 
 function containsPath(roots: ReadonlySet<string>, path: string): boolean {
@@ -494,7 +496,7 @@ function containsPath(roots: ReadonlySet<string>, path: string): boolean {
   return false;
 }
 
-function rollbackPathOperations(edits: readonly OptimisticTreeMutation[]): LazyInvalidationOperation[] {
+function rollbackPathOperations(edits: readonly TreeMutationItem[]): LazyInvalidationOperation[] {
   const moves = mutationPathOperations(edits)
     .filter((op) => op.kind === "move")
     .reverse();
@@ -518,6 +520,13 @@ export interface FileTreeModelOptions {
   readonly git?: FileTreeGitState;
 }
 
+interface TreeModelSource {
+  readonly adapter: FileTreeSourceAdapter;
+  readonly workspaceId: string | undefined;
+  indexedRecovery?: { readonly revision: number; readonly error?: string };
+  indexedRequest?: Promise<void>;
+}
+
 export interface FileTreeStateSnapshot {
   readonly rows: readonly TreeRow[];
   readonly hasSource: boolean;
@@ -539,10 +548,7 @@ export interface FileTreeStateSnapshot {
 export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   readonly index: FileTreeIndex;
   private expanded: Set<string>;
-  private source:
-    | { readonly adapter: FileTreeSourceAdapter; readonly workspaceId: string | undefined }
-    | undefined;
-  private indexedRecovery: { readonly revision: number; readonly error?: string } | undefined;
+  private source: TreeModelSource | undefined;
   private selected: Set<string>;
   private selectionAnchor: string | undefined;
   private focusedPath: string | undefined;
@@ -589,7 +595,6 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.filterIndex = null;
     this.draft = undefined;
     this.git = undefined;
-    this.indexedRecovery = undefined;
     this.emit();
   }
 
@@ -597,23 +602,43 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     return this.source?.adapter === adapter && this.source?.workspaceId === adapter?.workspaceId;
   }
 
-  requireIndexedResync(revision: number): void {
-    this.indexedRecovery = {
-      revision: Math.max(revision, this.indexedRecovery?.revision ?? this.index.revision),
-      error: this.indexedRecovery?.error,
+  requestIndexedResync(adapter: FileTreeSourceAdapter, revision = this.index.revision): Promise<void> {
+    const source = this.source;
+    const indexed = adapter.indexed;
+    if (!source || !this.isSource(adapter) || !indexed) return Promise.resolve();
+    source.indexedRecovery = {
+      revision: Math.max(revision, source.indexedRecovery?.revision ?? this.index.revision),
+      error: source.indexedRecovery?.error,
     };
+    if (source.indexedRequest) return source.indexedRequest;
+    const request = Promise.withResolvers<void>();
+    source.indexedRequest = request.promise;
+    this.performIndexedResync(source, indexed).then(request.resolve, request.reject);
+    return request.promise;
   }
 
-  hasPendingIndexedResync(): boolean {
-    return this.indexedRecovery !== undefined;
-  }
-
-  setIndexedError(message: string | undefined): void {
-    if (message === this.indexedRecovery?.error) return;
-    this.indexedRecovery = {
-      revision: this.indexedRecovery?.revision ?? this.index.revision,
-      error: message,
-    };
+  private async performIndexedResync(
+    source: TreeModelSource,
+    indexed: NonNullable<FileTreeSourceAdapter["indexed"]>,
+  ): Promise<void> {
+    let snapshot: IndexedTreeSnapshot | undefined;
+    let message = "The file list is out of date. Retry to refresh it.";
+    try {
+      const previous = indexed.snapshot.getSnapshot();
+      await indexed.requestResync();
+      if (this.source !== source || !source.indexedRecovery) return;
+      const published = indexed.snapshot.getSnapshot();
+      if (published !== previous) snapshot = published;
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    } finally {
+      source.indexedRequest = undefined;
+    }
+    const recovery = source.indexedRecovery;
+    if (this.source !== source || !recovery) return;
+    if (snapshot && this.replaceSnapshot(snapshot)) return;
+    if (message === recovery.error) return;
+    source.indexedRecovery = { ...recovery, error: message };
     this.emit();
   }
 
@@ -627,14 +652,15 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
       selected: this.selected,
       focusedPath: this.focusedPath,
     });
-    if (this.indexedRecovery?.error) {
+    const recoveryError = this.source?.indexedRecovery?.error;
+    if (recoveryError) {
       rows.unshift({
         type: "error",
         key: "\0indexed-resync",
         directory: "",
         depth: 0,
         ancestorPaths: [],
-        message: this.indexedRecovery.error,
+        message: recoveryError,
         retryable: true,
       });
     }
@@ -860,7 +886,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   private reconcilePathState(): void {
     const pendingSources = moveSources(
-      this.index.getPendingOptimistic().flatMap((entry) => entry.mutations.slice(entry.confirmedCount)),
+      this.index.getPendingOptimistic().flatMap((entry) => entry.items.slice(entry.confirmedCount)),
     );
     this.rebasePathState((path) =>
       this.hasPathStateTarget(path) || containsPath(pendingSources, path) ? path : undefined,
@@ -874,9 +900,10 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   replaceSnapshot(snapshot: IndexedTreeSnapshot): boolean {
-    if (snapshot.revision < (this.indexedRecovery?.revision ?? 0)) return false;
+    const source = this.source;
+    if (snapshot.revision < (source?.indexedRecovery?.revision ?? 0)) return false;
     if (!this.index.replaceSnapshot(snapshot)) return false;
-    this.indexedRecovery = undefined;
+    if (source) source.indexedRecovery = undefined;
     this.reconcilePathState();
     this.emit();
     return true;
@@ -885,7 +912,9 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   applyPatch(patch: IndexedTreePatch): PatchApplyResult {
     const result = this.index.applyPatch(patch);
     if (result.status !== "applied" || patch.kind === "reset") return result;
-    const operations = mutationPathOperations(patch.kind === "batch" ? patch.mutations : [patch]);
+    const operations = mutationPathOperations(
+      treeMutationItems(patch.kind === "batch" ? patch.mutations : [patch]),
+    );
     if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
     this.reconcilePathState();
     this.emit();
@@ -914,10 +943,12 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     const local = confirmedBySource ? [] : edits;
     const pending = this.index.finishOptimistic(id, local);
     if (!pending) return false;
-    const unsettled = edits.slice(pending.confirmedCount);
-    const committed = confirmedBySource ? unsettled.filter((edit) => edit.kind === "move") : local;
+    const items = treeMutationItems(edits);
+    const committed = confirmedBySource
+      ? items.slice(pending.confirmedCount).filter((edit) => edit.kind === "move")
+      : items;
     const committedOperations = mutationPathOperations(committed);
-    const rejectedEdits = pending.mutations.slice(Math.max(edits.length, pending.confirmedCount));
+    const rejectedEdits = pending.items.slice(Math.max(items.length, pending.confirmedCount));
     const rollbacks = rollbackPathOperations(rejectedEdits);
     if (committedOperations.length > 0 || rollbacks.length > 0) {
       const confirmed = createPathRebaser(committedOperations);

@@ -27,7 +27,7 @@ export interface FileUploadResult {
 }
 
 export interface TreeEditOptions {
-  /** Echo on matching indexed patches to avoid projecting the same edit twice. */
+  /** Echo on matching indexed patches or lazy invalidations to acknowledge committed items. */
   readonly operationId: TreeOperationId;
   /** Stop before the next item if cancellation is observed after a partial commit. */
   readonly signal?: AbortSignal;

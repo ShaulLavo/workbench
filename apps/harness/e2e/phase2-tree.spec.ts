@@ -292,26 +292,86 @@ test("keeps a 50,000-row selection windowed during a bulk drag", async ({ page }
   expect(await tree.getByRole("treeitem").count()).toBeLessThan(120);
 });
 
-test("keeps indexed Retry across a remount until the required snapshot arrives", async ({
+test("keeps the first indexed recovery across a remount and makes it retryable", async ({
   page,
 }, testInfo) => {
   await page.goto("/?tree-audit=path-state");
   if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
   await expect(page.getByTestId("wb-tree-row-old.ts")).toBeVisible();
   await page.getByRole("button", { name: "Force indexed gap" }).click();
-
+  const requests = page.getByTestId("indexed-resync-requests");
+  await expect(requests).toHaveText("1");
   const retry = page.getByTestId("wb-tree-retry-root");
-  await expect(retry).toBeVisible();
+  await expect(retry).toHaveCount(0);
   const toggle = page.getByRole("button", { name: "Toggle observed tree" });
   await toggle.click();
   await expect(retry).toHaveCount(0);
   await toggle.click();
+  await expect(page.getByTestId("wb-tree-row-old.ts")).toBeVisible();
+  await page.getByRole("button", { name: "Force indexed gap" }).click();
+  await expect(requests).toHaveText("1");
+  await page.getByRole("button", { name: "Fail indexed recovery" }).click();
   await expect(retry).toBeVisible();
 
   await page.getByRole("button", { name: "Publish stale snapshot" }).click();
   await expect(retry).toBeVisible();
-  await page.getByRole("button", { name: "Publish recovered snapshot" }).click();
+  await retry.click();
+  await expect(requests).toHaveText("2");
   await expect(retry).toHaveCount(0);
+});
+
+test("keeps an external move after a grouped indexed confirmation", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop multiselect and drag events");
+  await page.goto("/?tree-audit=indexed-confirmation");
+  const alpha = page.getByTestId("wb-tree-row-alpha.ts");
+  const beta = page.getByTestId("wb-tree-row-beta.ts");
+  const dest = page.getByTestId("wb-tree-row-dest");
+  await alpha.click();
+  await beta.click({ modifiers: ["Control"] });
+  await expect(alpha).toHaveAttribute("aria-selected", "true");
+  await expect(beta).toHaveAttribute("aria-selected", "true");
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+  try {
+    await alpha.dispatchEvent("dragstart", { dataTransfer });
+    await dest.dispatchEvent("dragover", { dataTransfer });
+    await dest.dispatchEvent("drop", { dataTransfer });
+  } finally {
+    await dataTransfer.dispose();
+  }
+  const movedAlpha = page.getByTestId("wb-tree-row-dest/alpha.ts");
+  const movedBeta = page.getByTestId("wb-tree-row-dest/beta.ts");
+  await expect(movedAlpha).toHaveAttribute("aria-selected", "true");
+  await expect(movedBeta).toHaveAttribute("aria-selected", "true");
+  const pending = page.getByTestId("pending-moves");
+  await expect(pending).toHaveText("1");
+  await page.getByRole("button", { name: "Reverse first move externally" }).click();
+  await page.getByRole("button", { name: "Finish original move" }).click();
+  await expect(pending).toHaveText("0");
+  await expect(alpha).toHaveAttribute("aria-selected", "true");
+  await expect(movedAlpha).toHaveCount(0);
+  await expect(movedBeta).toHaveAttribute("aria-selected", "true");
+});
+
+test("keeps selection after an external move follows a tagged lazy confirmation", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  await page.goto("/?tree-audit=lazy-confirmation");
+  const alpha = page.getByTestId("wb-tree-row-alpha.ts");
+  await alpha.focus();
+  await page.keyboard.press("F2");
+  const input = page.getByTestId("wb-tree-inline-input");
+  await input.fill("renamed.ts");
+  await input.press("Enter");
+  const renamed = page.getByTestId("wb-tree-row-renamed.ts");
+  await expect(renamed).toHaveAttribute("aria-selected", "true");
+  const pending = page.getByTestId("pending-moves");
+  await expect(pending).toHaveText("1");
+  await page.getByRole("button", { name: "Reverse first move externally" }).click();
+  await page.getByRole("button", { name: "Finish original move" }).click();
+  await expect(pending).toHaveText("0");
+  await expect(alpha).toHaveAttribute("aria-selected", "true");
+  await expect(renamed).toHaveCount(0);
 });
 
 test("preserves tree path state through snapshot confirmation, rollback, and an unrelated delete", async ({

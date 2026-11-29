@@ -236,19 +236,23 @@ describe("@shaulavo/workbench-tree React view", () => {
       loadedDirectoryPaths: new Set([""]),
     };
     const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>(loaded);
-    const requestResync = vi.fn(async () => snapshot.set({ ...loaded, revision: 2 }));
-    const binding = bindFileSystemAdapter(model, {
+    const requestResync = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(async () => snapshot.set({ ...loaded, revision: 2 }));
+    const adapter = {
       listFiles: async () => [],
       indexed: { snapshot, subscribePatches: () => () => {}, requestResync },
-    });
+    };
+    const binding = bindFileSystemAdapter(model, adapter);
     try {
       const host = mount(<FileTreeView model={model} />);
       expect(host.querySelector('[data-testid="wb-tree-row-external.ts"]')).not.toBeNull();
-      act(() => model.setIndexedError("offline"));
+      await act(async () => binding.requestResync());
       await act(async () =>
         host.querySelector<HTMLButtonElement>('[data-testid="wb-tree-retry-root"]')?.click(),
       );
-      expect(requestResync).toHaveBeenCalledOnce();
+      expect(requestResync).toHaveBeenCalledTimes(2);
       expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
       rerender(<div />);
       snapshot.set({ ...loaded, revision: 3 });

@@ -39,8 +39,27 @@ export interface PreparedFileTreeInput {
 
 export interface PendingOptimisticEntry {
   readonly id: TreeOperationId;
-  readonly mutations: readonly OptimisticTreeMutation[];
+  readonly items: readonly TreeMutationItem[];
+  /** Number of leading items acknowledged by the source. */
   readonly confirmedCount: number;
+}
+
+type MoveMutation = Extract<OptimisticTreeMutation, { readonly kind: "move" }>;
+
+export type TreeMutationItem =
+  | Exclude<OptimisticTreeMutation, MoveMutation>
+  | ({ readonly kind: "move" } & MoveMutation["moves"][number]);
+
+export function treeMutationItems(mutations: readonly OptimisticTreeMutation[]): TreeMutationItem[] {
+  const items: TreeMutationItem[] = [];
+  for (const mutation of mutations) {
+    if (mutation.kind !== "move") {
+      items.push(mutation);
+      continue;
+    }
+    for (const move of mutation.moves) items.push({ ...move, kind: "move" });
+  }
+  return items;
 }
 
 export type PatchApplyResult =
@@ -266,7 +285,7 @@ function isValidMove(from: string, to: string): boolean {
   return Boolean(from && to && isTreePath(from) && isTreePath(to) && !isSameOrInside(to, from));
 }
 
-function applyMutationToLayer(layer: MutableLayer, mutation: OptimisticTreeMutation): void {
+function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): void {
   if (mutation.kind === "create") {
     createPathInLayer(layer, normalizeTreePath(mutation.path), mutation.entryKind);
     return;
@@ -275,38 +294,22 @@ function applyMutationToLayer(layer: MutableLayer, mutation: OptimisticTreeMutat
     deleteSubtreeInLayer(layer, normalizeTreePath(mutation.path));
     return;
   }
-  if (mutation.kind === "duplicate") {
-    const from = normalizeTreePath(mutation.from);
-    const to = normalizeTreePath(mutation.to);
-    if (!isValidMove(from, to)) return;
-    const subtree = collectSubtreeFromLayer(layer, from);
-    if (subtree.length === 0) {
+  const from = normalizeTreePath(mutation.from);
+  const to = normalizeTreePath(mutation.to);
+  if (!isValidMove(from, to)) return;
+  const subtree = collectSubtreeFromLayer(layer, from);
+  if (mutation.kind === "move") deleteSubtreeInLayer(layer, from);
+  if (subtree.length === 0) {
+    if (mutation.kind === "duplicate" || !layer.kinds.has(to))
       createPathInLayer(layer, to, mutation.entryKind);
-      return;
-    }
-    for (const item of subtree) {
-      createPathInLayer(layer, item.rel ? `${to}/${item.rel}` : to, item.kind);
-    }
     return;
   }
-  for (const move of mutation.moves) {
-    const from = normalizeTreePath(move.from);
-    const to = normalizeTreePath(move.to);
-    if (!isValidMove(from, to)) continue;
-    const subtree = collectSubtreeFromLayer(layer, from);
-    deleteSubtreeInLayer(layer, from);
-    if (subtree.length === 0) {
-      if (layer.kinds.has(to)) continue;
-      createPathInLayer(layer, to, move.entryKind);
-      continue;
-    }
-    for (const item of subtree) {
-      createPathInLayer(layer, item.rel ? `${to}/${item.rel}` : to, item.kind);
-    }
+  for (const item of subtree) {
+    createPathInLayer(layer, item.rel ? `${to}/${item.rel}` : to, item.kind);
   }
 }
 
-function applyMutationsToLayer(layer: MutableLayer, mutations: readonly OptimisticTreeMutation[]): void {
+function applyMutationsToLayer(layer: MutableLayer, mutations: readonly TreeMutationItem[]): void {
   if (mutations.length < 2) {
     const edit = mutations[0];
     if (edit) applyMutationToLayer(layer, edit);
@@ -325,28 +328,30 @@ function batchChildren(layer: MutableLayer, apply: (batch: MutableLayer) => void
   }
 }
 
-function mutationKey(mutation: OptimisticTreeMutation): string {
-  switch (mutation.kind) {
-    case "create":
-      return `create:${mutation.entryKind}:${normalizeTreePath(mutation.path)}`;
-    case "delete":
-      return `delete:${normalizeTreePath(mutation.path)}`;
-    case "duplicate":
-      return JSON.stringify([
-        "duplicate",
-        normalizeTreePath(mutation.from),
-        normalizeTreePath(mutation.to),
-        mutation.entryKind,
-      ]);
-    case "move":
-      return JSON.stringify(
-        mutation.moves.map(({ from, to, entryKind }) => [
-          normalizeTreePath(from),
-          normalizeTreePath(to),
-          entryKind,
-        ]),
-      );
+function samePath(first: string, second: string): boolean {
+  return normalizeTreePath(first) === normalizeTreePath(second);
+}
+
+function matchesIndexedItem(pending: TreeMutationItem, published: TreeMutationItem): boolean {
+  if (pending.kind === "delete") return published.kind === "delete" && samePath(pending.path, published.path);
+  if (published.kind === "delete" || pending.entryKind !== published.entryKind) return false;
+  if (pending.kind === "create") return published.kind === "create" && samePath(pending.path, published.path);
+  return (
+    published.kind === pending.kind &&
+    samePath(pending.from, published.from) &&
+    samePath(pending.to, published.to)
+  );
+}
+
+function matchesLazyItem(pending: TreeMutationItem, published: LazyInvalidationOperation): boolean {
+  if (published.kind === "remove") {
+    return pending.kind === "delete" && normalizeTreePath(pending.path) === published.path;
   }
+  return (
+    pending.kind === "move" &&
+    normalizeTreePath(pending.from) === published.from &&
+    normalizeTreePath(pending.to) === published.to
+  );
 }
 
 interface PendingBatch extends PendingOptimisticEntry {
@@ -500,9 +505,9 @@ export class FileTreeIndex {
   }
 
   getPendingOptimistic(): readonly PendingOptimisticEntry[] {
-    return Array.from(this.pendingOptimistic.values(), ({ id, mutations, confirmedCount }) => ({
+    return Array.from(this.pendingOptimistic.values(), ({ id, items, confirmedCount }) => ({
       id,
-      mutations,
+      items,
       confirmedCount,
     }));
   }
@@ -546,9 +551,9 @@ export class FileTreeIndex {
   private rebuildOptimisticOverlay(): void {
     let layer: MutableLayer | null = null;
     for (const entry of this.pendingOptimistic.values()) {
-      if (entry.confirmedCount === entry.mutations.length) continue;
+      if (entry.confirmedCount === entry.items.length) continue;
       layer ??= cloneLayer(this.confirmedChildren(), this.confirmedKinds(), this.confirmedLoaded());
-      applyMutationsToLayer(layer, entry.mutations.slice(entry.confirmedCount));
+      applyMutationsToLayer(layer, entry.items.slice(entry.confirmedCount));
     }
     this.optimisticOverlay = layer;
   }
@@ -637,18 +642,26 @@ export class FileTreeIndex {
     if (patch.baseRevision !== this.revision) {
       return { status: "resync-required", reason: "revision-gap" };
     }
-    const mutations = patch.kind === "batch" ? patch.mutations : [patch];
-    applyMutationsToLayer(this.ensureConfirmedMutable(), mutations);
+    const items = treeMutationItems(patch.kind === "batch" ? patch.mutations : [patch]);
+    applyMutationsToLayer(this.ensureConfirmedMutable(), items);
     this.base = { ...this.base, revision: patch.nextRevision };
-    const pending = patch.operationId ? this.pendingOptimistic.get(patch.operationId) : undefined;
-    if (pending) {
-      for (const mutation of mutations) {
-        const next = pending.mutations[pending.confirmedCount];
-        if (next && mutationKey(next) === mutationKey(mutation)) pending.confirmedCount += 1;
-      }
-    }
+    this.confirmPendingItems(patch.operationId, items, matchesIndexedItem);
     this.rebuildOptimisticOverlay();
     return { status: "applied", revision: patch.nextRevision };
+  }
+
+  private confirmPendingItems<T>(
+    id: TreeOperationId | undefined,
+    items: readonly T[],
+    matches: (pending: TreeMutationItem, published: T) => boolean,
+  ): void {
+    const pending = id === undefined ? undefined : this.pendingOptimistic.get(id);
+    if (!pending) return;
+    for (const published of items) {
+      const next = pending.items[pending.confirmedCount];
+      if (!next) return;
+      if (matches(next, published)) pending.confirmedCount += 1;
+    }
   }
 
   /** Projects the batch once and returns an ID owned by this index, across views and remounts. */
@@ -657,7 +670,7 @@ export class FileTreeIndex {
     const id = `${this.operationPrefix}-${++this.operationSequence}`;
     this.pendingOptimistic.set(id, {
       id,
-      mutations,
+      items: treeMutationItems(mutations),
       confirmedCount: 0,
     });
     this.rebuildOptimisticOverlay();
@@ -672,8 +685,9 @@ export class FileTreeIndex {
     const pending = this.pendingOptimistic.get(id);
     if (!pending) return undefined;
     this.pendingOptimistic.delete(id);
-    if (localEdits.length > 0) applyMutationsToLayer(this.ensureConfirmedMutable(), localEdits);
-    if (localEdits.length > 0 || pending.confirmedCount < pending.mutations.length) {
+    if (localEdits.length > 0)
+      applyMutationsToLayer(this.ensureConfirmedMutable(), treeMutationItems(localEdits));
+    if (localEdits.length > 0 || pending.confirmedCount < pending.items.length) {
       this.rebuildOptimisticOverlay();
     }
     return pending;
@@ -754,6 +768,7 @@ export class FileTreeIndex {
     event: LazyInvalidationEvent,
     operations: readonly LazyInvalidationOperation[] = normalizeLazyOperations(event.operations),
   ): void {
+    this.confirmPendingItems(event.operationId, operations, matchesLazyItem);
     if (event.reset) {
       this.lazyStates.clear();
       this.base = prepareFileTreeInput([]);

@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSubscribable } from "@shaulavo/workbench";
 import {
+  createIndexedTreeSource,
   createSubscribable,
   type DirectoryLoadState,
   type FileSystemAdapter,
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
   type TreeEditResult,
+  type TreeEditOptions,
   type LazyInvalidationEvent,
 } from "@shaulavo/workbench/core";
 import { FileTreeModel, FileTreeView, prepareFileTreeInput } from "@shaulavo/workbench/tree";
@@ -94,7 +97,7 @@ function createLazyDeleteFixture() {
       async getIdentities(paths) {
         return new Map(Array.from(identifiers).filter(([file]) => paths.includes(file)));
       },
-      async remove(targets) {
+      async remove(targets, edit) {
         const target = targets[0];
         if (!target || identifiers.get(target.path) !== target.identity) {
           return { status: "failed", count: 0, error: new Error("Target changed") };
@@ -105,6 +108,7 @@ function createLazyDeleteFixture() {
             directories: ["closed"],
             reset: false,
             operations: [{ kind: "remove", path: target.path }],
+            operationId: edit.operationId,
           });
         }
         return { status: "completed" };
@@ -199,6 +203,8 @@ function createPathStateTreeFixture() {
     for (const listener of patches) listener(patch);
   };
   const provisional = Promise.withResolvers<TreeEditResult>();
+  const firstResync = Promise.withResolvers<void>();
+  const resyncRequests = createSubscribable(0);
   const { adapter: base } = createIndexedFixture("tree-audit-path-state", paths);
   const adapter: FileSystemAdapter = {
     ...base,
@@ -212,7 +218,10 @@ function createPathStateTreeFixture() {
         };
       },
       async requestResync() {
-        throw new Error("Indexed snapshot unavailable");
+        const count = resyncRequests.getSnapshot() + 1;
+        resyncRequests.set(count);
+        if (count === 1) await firstResync.promise;
+        else snapshot.set({ ...initial, revision: 3 });
       },
     },
     async move(moves) {
@@ -230,7 +239,7 @@ function createPathStateTreeFixture() {
       return { status: "completed" };
     },
   };
-  return { initial, snapshot, publishPatch, provisional, adapter };
+  return { initial, snapshot, publishPatch, provisional, adapter, firstResync, resyncRequests };
 }
 
 function PathStateTree() {
@@ -243,20 +252,25 @@ function PathStateTree() {
       }),
   );
   const [mounted, setMounted] = useState(true);
+  const resyncRequests = useSubscribable(fixture.resyncRequests);
   return (
     <>
       <div>
         <button type="button" onClick={() => fixture.publishPatch({ kind: "reset", nextRevision: 3 })}>
           Force indexed gap
         </button>
+        <button
+          type="button"
+          onClick={() => fixture.firstResync.reject(new Error("Indexed snapshot unavailable"))}
+        >
+          Fail indexed recovery
+        </button>
+        <output data-testid="indexed-resync-requests">{resyncRequests}</output>
         <button type="button" onClick={() => setMounted((value) => !value)}>
           Toggle observed tree
         </button>
         <button type="button" onClick={() => fixture.snapshot.set({ ...fixture.initial, revision: 2 })}>
           Publish stale snapshot
-        </button>
-        <button type="button" onClick={() => fixture.snapshot.set({ ...fixture.initial, revision: 3 })}>
-          Publish recovered snapshot
         </button>
         <button
           type="button"
@@ -300,6 +314,101 @@ function PathStateTree() {
   );
 }
 
+type FixtureMove = Parameters<FileSystemAdapter["move"]>[0][number];
+
+function createMoveConfirmationFixture(lazy: boolean) {
+  const paths = new Set(lazy ? ["alpha.ts"] : ["alpha.ts", "beta.ts", "dest/"]);
+  const source = createIndexedTreeSource((revision) => ({
+    revision,
+    entries: Array.from(prepareFileTreeInput(Array.from(paths)).kindByPath, ([path, kind]) => ({
+      path,
+      kind,
+    })),
+    loadedDirectoryPaths: new Set(["", "dest"]),
+  }));
+  const root = createSubscribable<DirectoryLoadState>({
+    status: "loaded",
+    entries: [{ name: "alpha.ts", kind: "file" }],
+  });
+  const invalidations = new Set<(event: LazyInvalidationEvent) => void>();
+  const settlement = Promise.withResolvers<TreeEditResult>();
+  let firstMove: FixtureMove | undefined;
+
+  function publishMoves(moves: readonly FixtureMove[], edit?: TreeEditOptions) {
+    for (const { from, to } of moves) {
+      paths.delete(from);
+      paths.add(to);
+    }
+    if (!lazy) {
+      source.publishEdits(
+        [{ kind: "move", moves: moves.map((move) => ({ ...move, entryKind: "file" })) }],
+        edit,
+      );
+      return;
+    }
+    const event: LazyInvalidationEvent = {
+      directories: [""],
+      reset: false,
+      operations: moves.map((move) => ({ ...move, kind: "move" })),
+      operationId: edit?.operationId,
+    };
+    for (const listener of invalidations) listener(event);
+  }
+
+  const { adapter: base } = createIndexedFixture("tree-audit-move-confirmation", []);
+  const lazySource: NonNullable<FileSystemAdapter["lazy"]> = {
+    getDirectoryState: () => root,
+    async loadDirectory() {
+      root.set({ status: "loaded", entries: Array.from(paths, (name) => ({ name, kind: "file" })) });
+    },
+    subscribeInvalidation(listener) {
+      invalidations.add(listener);
+      return () => void invalidations.delete(listener);
+    },
+  };
+  const adapter: FileSystemAdapter = {
+    ...base,
+    ...(lazy ? { indexed: undefined, lazy: lazySource } : { indexed: source.indexed, lazy: undefined }),
+    listFiles: async () => Array.from(paths),
+    move(moves, edit) {
+      firstMove = moves[0];
+      publishMoves(moves, edit);
+      return settlement.promise;
+    },
+  };
+  const model = new FileTreeModel();
+  return {
+    adapter,
+    model,
+    getPendingCount: () => model.index.getPendingOptimistic().length,
+    reverseFirstMove() {
+      if (firstMove) publishMoves([{ from: firstMove.to, to: firstMove.from }]);
+    },
+    finishMove() {
+      settlement.resolve({ status: "completed" });
+    },
+  };
+}
+
+function MoveConfirmationTree({ lazy }: { readonly lazy: boolean }) {
+  const [fixture] = useState(() => createMoveConfirmationFixture(lazy));
+  const pendingCount = useSyncExternalStore(fixture.model.subscribe, fixture.getPendingCount);
+  return (
+    <>
+      <div>
+        <button type="button" onClick={fixture.reverseFirstMove}>
+          Reverse first move externally
+        </button>
+        <button type="button" onClick={fixture.finishMove}>
+          Finish original move
+        </button>
+        <output data-testid="pending-moves">{pendingCount}</output>
+      </div>
+      <FileTreeView label="Move confirmation workspace" model={fixture.model} adapter={fixture.adapter} />
+    </>
+  );
+}
+
 export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "workspaces") return <WorkspaceTrees />;
   if (scenario === "delete" || scenario === "replacement") {
@@ -308,5 +417,8 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "lazy-delete") return <LazyDeleteTree />;
   if (scenario === "bulk") return <BulkDeleteTree />;
   if (scenario === "path-state") return <PathStateTree />;
+  if (scenario === "indexed-confirmation" || scenario === "lazy-confirmation") {
+    return <MoveConfirmationTree lazy={scenario === "lazy-confirmation"} />;
+  }
   return <ScaleTree />;
 }

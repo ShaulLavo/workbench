@@ -78,6 +78,8 @@ export interface LazyInvalidationEvent {
   readonly reset: boolean;
   /** Move and remove operations in the order they committed. */
   readonly operations: readonly LazyInvalidationOperation[];
+  /** Echo the edit's ID for committed operations from that edit. External changes omit it. */
+  readonly operationId?: TreeOperationId;
 }
 
 interface TreeSourceBase {
