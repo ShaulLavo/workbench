@@ -1354,12 +1354,14 @@ describe("@shaulavo/workbench-editor", () => {
     };
 
     let editor: Editor | null = null;
+    const onDirtyChange = vi.fn();
     mount(
       <CodeEditor
         adapter={adapter}
         documentId="undo-save.ts"
         path="undo-save.ts"
         highlighting={false}
+        onDirtyChange={onDirtyChange}
         onEditorReady={(ed) => {
           editor = ed;
         }}
@@ -1408,9 +1410,11 @@ describe("@shaulavo/workbench-editor", () => {
     expect(directSession.isDirty()).toBe(true);
     expect(draft.buffer.isDirty()).toBe(true);
     expect(editor!.getState().isDirty).toBe(true);
+    onDirtyChange.mockClear();
     act(() => {
       directSession.markClean();
     });
+    expect(onDirtyChange).toHaveBeenCalledExactlyOnceWith("undo-save.ts", false);
     expect(directSession.isDirty()).toBe(false);
     expect(draft.buffer.isDirty()).toBe(false);
     expect(editor!.getState().isDirty).toBe(false);

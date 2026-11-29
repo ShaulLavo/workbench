@@ -194,23 +194,20 @@ test("keeps the protocol URI and diagnostics attached through a conflict reload"
   await expect(events).toContainText(`"method":"textDocument/didChange","uri":"${uri}"`);
 
   await expect(events).toContainText("LOCAL_LSP_EDIT");
-  const beforeSave = await events.textContent();
   await page.keyboard.press("Control+s");
   await expect(page.getByTestId("editor-disk")).toContainText('"revision":"2"');
-  await expect(events).toHaveText(beforeSave ?? "");
 
   await page.getByTestId("editor-trigger-conflict").click();
   await editor.getByTestId("wb-editor-conflict-theirs").click();
   await expect(editor).toContainText("export const fromDisk = true;");
   await expect(events).toContainText("export const fromDisk = true;");
-  await expect(events).not.toContainText("textDocument/didClose");
-  const sent = JSON.parse((await events.textContent()) ?? "[]") as { method: string; uri: string }[];
-  expect(sent.filter((event) => event.method === "textDocument/didOpen")).toHaveLength(1);
-  expect(new Set(sent.map((event) => event.uri))).toEqual(new Set([uri]));
-  expect(sent.at(-1)?.method).toBe("textDocument/didChange");
-
   await page.getByTestId("editor-publish-diagnostic").click();
   await expect(page.getByTestId("editor-lsp-diagnostics")).toHaveText(uri);
+  expect(JSON.parse((await events.textContent()) ?? "[]")).toEqual([
+    expect.objectContaining({ method: "textDocument/didOpen", uri, version: 0 }),
+    expect.objectContaining({ method: "textDocument/didChange", uri, version: 1 }),
+    expect.objectContaining({ method: "textDocument/didChange", uri, version: 2 }),
+  ]);
 });
 
 function paintedSyntaxRanges(host: Element, color: string): string[] {
