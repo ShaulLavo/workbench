@@ -123,9 +123,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       tree.publishEdits([{ kind: "create", path: p, entryKind: "directory" }], options);
     },
     move: async (moves, options) => tree.commit(moves, ({ from, to }) => move(from, to), options),
-    remove: async (p, options) => {
-      tree.publishEdits([remove(p)], options);
-    },
+    remove: async (p, options) => tree.publishEdits([remove(p)], options),
     checkedDelete: {
       async getIdentities(paths) {
         return new Map(
@@ -137,9 +135,8 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
           }),
         );
       },
-      async remove(targets, options) {
-        return tree.commit(targets, ({ path, identity }) => remove(path, identity), options);
-      },
+      remove: async (targets, options) =>
+        tree.commit(targets, ({ path, identity }) => remove(path, identity), options),
     },
     indexed: tree.indexed,
   };
@@ -158,12 +155,13 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
         return { written: false, currentText: e?.text, currentRevision };
       }
       if (dirs.has(id)) throw new Error(`${id} is a directory`);
-      files.set(id, { text, rev: ++fileRev });
+      const rev = ++fileRev;
+      files.set(id, { text, rev });
       if (!e) {
         addParents(id);
         tree.publishEdits([{ kind: "create", path: id, entryKind: "file" }]);
       }
-      return { written: true, nextRevision: String(fileRev) };
+      return { written: true, nextRevision: String(rev) };
     },
   };
 
