@@ -1,8 +1,9 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { reactOptions } from "../../scripts/react-compiler-config.ts";
 
 export default defineConfig({
-  plugins: [react({ compiler: true })],
+  plugins: [react(reactOptions)],
   resolve: {
     dedupe: [
       "react",
