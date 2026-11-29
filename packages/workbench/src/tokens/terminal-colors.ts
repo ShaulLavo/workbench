@@ -108,11 +108,20 @@ function readColors(host: Element, tokens: readonly string[]): readonly (RgbColo
   const view = doc.defaultView;
   if (!view) return tokens.map(() => undefined);
 
+  const style = view.getComputedStyle(host);
+  const values = tokens.map((token) => style.getPropertyValue(token).trim());
+  const { color, colorScheme } = style;
   const group = doc.createElement("span");
   group.style.setProperty("display", "none", "important");
-  const probes = tokens.map((token) => {
+  const probes = values.map((value) => {
     const probe = doc.createElement("span");
-    probe.style.setProperty("background-color", `color(from var(${token}) srgb r g b / 1)`, "important");
+    probe.style.setProperty("color", color, "important");
+    probe.style.setProperty("color-scheme", colorScheme, "important");
+    probe.style.setProperty(
+      "background-color",
+      value ? `color(from ${value} srgb r g b / 1)` : "transparent",
+      "important",
+    );
     return group.appendChild(probe);
   });
 

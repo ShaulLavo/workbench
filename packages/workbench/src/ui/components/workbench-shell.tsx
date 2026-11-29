@@ -9,6 +9,8 @@ import {
 import { attachKeyboardInset, ensurePointerModalityTracking } from "../../core/index";
 import { useLongPressContextMenu, useViewportMode } from "../../core/react/index";
 import { useEnsureFileIconSprite } from "../../icons/sprite-manager";
+import { bindWorkbenchThemeVersion } from "../../tokens/theme";
+import type { ThemeVersionSource } from "../../tokens/index";
 import { cx } from "../utils/cx";
 import { WorkbenchPortalProvider } from "./portal";
 import { ToastHost, type ToastStore } from "./toast-host";
@@ -87,6 +89,8 @@ export interface WorkbenchShellProps extends ComponentPropsWithoutRef<"div"> {
   readonly theme?: string;
   /** Sets `data-wb-color-scheme` on the shell. Omit to inherit the host's CSS color scheme. */
   readonly colorScheme?: "light" | "dark";
+  /** Publishes CSSOM changes to theme consumers in this shell. */
+  readonly themeVersion?: ThemeVersionSource;
   readonly density?: WorkbenchDensity;
   /** Layout shell mode. Defaults to `"auto"` via `useViewportMode()`. */
   readonly shell?: "auto" | WorkbenchShellMode;
@@ -118,6 +122,7 @@ export interface WorkbenchShellProps extends ComponentPropsWithoutRef<"div"> {
 export function WorkbenchShell({
   theme,
   colorScheme,
+  themeVersion,
   density = "default",
   shell = "auto",
   enableIconSprite = true,
@@ -151,6 +156,11 @@ export function WorkbenchShell({
   }, []);
 
   useEnsureFileIconSprite(scopeNode?.ownerDocument ?? null, enableIconSprite);
+
+  useEffect(() => {
+    if (!scopeNode || !themeVersion) return;
+    return bindWorkbenchThemeVersion(scopeNode, themeVersion);
+  }, [scopeNode, themeVersion]);
 
   useEffect(() => {
     if (!syncDocumentAttributes || !scopeNode) return;

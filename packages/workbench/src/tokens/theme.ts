@@ -16,6 +16,22 @@ export function resolveColorScheme(
   return view.matchMedia(SYSTEM_SCHEME).matches ? "dark" : "light";
 }
 
+export const DEFAULT_WORKBENCH_ROW_HEIGHT = 26;
+
+export function readWorkbenchRowHeight(host: Element): number {
+  const doc = host.ownerDocument;
+  const view = doc.defaultView;
+  if (!view) return DEFAULT_WORKBENCH_ROW_HEIGHT;
+
+  const raw = view.getComputedStyle(host).getPropertyValue("--wb-tree-row-height").trim();
+  const value = Number.parseFloat(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_WORKBENCH_ROW_HEIGHT;
+  if (!raw.endsWith("rem")) return Math.round(value);
+
+  const rootFont = Number.parseFloat(view.getComputedStyle(doc.documentElement).fontSize) || 16;
+  return Math.round(value * rootFont);
+}
+
 export interface ThemeVersionSource {
   subscribe(listener: () => void): () => void;
 }
@@ -25,25 +41,18 @@ export interface ThemeObserverOptions {
   readonly themeVersion?: ThemeVersionSource;
 }
 
-const THEME_ATTRIBUTES = [
-  "data-wb-color-scheme",
-  "data-wb-theme-scope",
-  "data-wb-theme",
-  "data-theme",
-  "data-wb-density",
-  "data-density",
-  "data-wb-shell",
-  "data-shell",
-  "class",
-  "style",
-  "media",
-  "href",
-  "rel",
-  "disabled",
-];
-
 function isStylesheetNode(node: Node | null): boolean {
   return !!node && "localName" in node && (node.localName === "style" || node.localName === "link");
+}
+
+function containsStylesheet(node: Node): boolean {
+  if (isStylesheetNode(node)) return true;
+  return (
+    !!node.firstChild &&
+    "querySelector" in node &&
+    typeof node.querySelector === "function" &&
+    !!node.querySelector('style, link[rel~="stylesheet"]')
+  );
 }
 
 interface ThemeTarget {
@@ -84,26 +93,26 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
     for (const target of Array.from(targets.values())) notify(target);
   }
 
-  function collectChangedNode(node: Node, changed: Set<ThemeTarget>, stylesheetChanged: boolean): boolean {
+  function collectChangedNode(node: Node, changed: Set<ThemeTarget>): void {
     for (const target of byAncestor.get(node) ?? []) changed.add(target);
-    return stylesheetChanged || isStylesheetNode(node);
   }
 
   const observer = new view.MutationObserver((records) => {
     const changed = new Set<ThemeTarget>();
     let stylesheetChanged = false;
+    const collectSubtree = (node: Node): void => {
+      collectChangedNode(node, changed);
+      stylesheetChanged ||= containsStylesheet(node);
+    };
     for (const record of records) {
       if (record.type === "attributes") {
-        stylesheetChanged = collectChangedNode(record.target, changed, stylesheetChanged);
+        collectChangedNode(record.target, changed);
+        stylesheetChanged ||= isStylesheetNode(record.target);
         continue;
       }
       stylesheetChanged ||= isStylesheetNode(record.target) || isStylesheetNode(record.target.parentNode);
-      record.addedNodes.forEach((node) => {
-        stylesheetChanged = collectChangedNode(node, changed, stylesheetChanged);
-      });
-      record.removedNodes.forEach((node) => {
-        stylesheetChanged = collectChangedNode(node, changed, stylesheetChanged);
-      });
+      record.addedNodes.forEach(collectSubtree);
+      record.removedNodes.forEach(collectSubtree);
     }
 
     for (const target of changed) trackAncestors(target);
@@ -113,7 +122,6 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
   observer.observe(doc, {
     subtree: true,
     attributes: true,
-    attributeFilter: THEME_ATTRIBUTES,
     childList: true,
     characterData: true,
   });
@@ -128,6 +136,9 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
   doc.addEventListener("error", onStylesheetLoad, true);
 
   return {
+    notifyScope(scope: Element): void {
+      for (const target of Array.from(byAncestor.get(scope) ?? [])) notify(target);
+    },
     subscribe(host: Element, listener: () => void) {
       let target = targets.get(host);
       if (!target) {
@@ -155,6 +166,11 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
 }
 
 const documentThemeSources = new WeakMap<Document, ReturnType<typeof createDocumentThemeSource>>();
+
+/** Broadcasts an application revision to theme consumers inside this scope. */
+export function bindWorkbenchThemeVersion(scope: Element, source: ThemeVersionSource): () => void {
+  return source.subscribe(() => documentThemeSources.get(scope.ownerDocument)?.notifyScope(scope));
+}
 
 /** Observes the host and its ancestors, reparenting, stylesheets and media in its own document. */
 export function observeWorkbenchTheme(

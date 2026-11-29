@@ -1,5 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
+import { createSubscribable } from "../../core/subscribable";
 import { observeWorkbenchTheme, parseCssColor, resolveColorScheme } from "../index";
+import { bindWorkbenchThemeVersion } from "../theme";
 
 describe("parseCssColor", () => {
   test("parses rgb, rgba, color(srgb), and hex formats", () => {
@@ -16,6 +18,31 @@ describe("parseCssColor", () => {
 });
 
 describe("resolveColorScheme & observeWorkbenchTheme", () => {
+  test("a scope publishes one explicit revision to each of its subscribed hosts", () => {
+    const scope = document.body.appendChild(document.createElement("div"));
+    const child = scope.appendChild(document.createElement("div"));
+    const revision = createSubscribable(0);
+    const onScope = vi.fn();
+    const onChild = vi.fn();
+    const onOutside = vi.fn();
+    const stops = [
+      bindWorkbenchThemeVersion(scope, revision),
+      observeWorkbenchTheme(scope, onScope),
+      observeWorkbenchTheme(child, onChild),
+      observeWorkbenchTheme(document.body, onOutside),
+    ];
+
+    try {
+      revision.set(1);
+      expect(onScope).toHaveBeenCalledTimes(1);
+      expect(onChild).toHaveBeenCalledTimes(1);
+      expect(onOutside).not.toHaveBeenCalled();
+    } finally {
+      stops.forEach((stop) => stop());
+      scope.remove();
+    }
+  });
+
   test("observes ancestors of each host and stops when the last listener unsubscribes", async () => {
     const container = document.body.appendChild(document.createElement("div"));
     container.style.colorScheme = "light";

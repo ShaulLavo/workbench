@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const probes = "/src/theme-probes.ts";
+const probes = "/src/theme-probes.tsx";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
@@ -65,6 +65,17 @@ test("nested theme observations follow the cascade, reparenting, and stylesheets
   await page.locator("#second-theme-ancestor").evaluate((el) => el.classList.add("dark"));
   await expect(output).toHaveCSS("color-scheme", "light");
   await expect(output).toHaveText("light");
+
+  await page.evaluate(() => {
+    const wrapper = document.body.appendChild(document.createElement("div"));
+    wrapper.id = "custom-scheme-sheet";
+    wrapper.appendChild(document.createElement("style")).textContent =
+      '#second-theme-ancestor[data-color-mode="night"] { color-scheme: dark; }';
+  });
+  await page.locator("#second-theme-ancestor").evaluate((el) => el.setAttribute("data-color-mode", "night"));
+  await expect(output).toHaveText("dark");
+  await page.locator("#custom-scheme-sheet").evaluate((el) => el.remove());
+  await expect(output).toHaveText("light");
 });
 
 test("theme observation uses the embedded document and its media queries", async ({ page }) => {
@@ -122,6 +133,57 @@ test("terminal colors resolve CSS aliases, wide gamut and missing tokens", async
       expect.stringContaining("--wb-term-cursor"),
     ]),
   );
+});
+
+test("terminal tokens use the host's registered properties and current color", async ({ page }) => {
+  const colors = await page.evaluate(async (url) => {
+    const { readTerminalTokenColors }: typeof import("../src/theme-probes") = await import(url);
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = `
+      @property --wb-term-bg {
+        syntax: "<color>";
+        inherits: false;
+        initial-value: red;
+      }
+      #terminal-color-host span { color: red; }
+    `;
+    const host = document.body.appendChild(document.createElement("div"));
+    host.id = "terminal-color-host";
+    host.style.color = "lime";
+    host.style.setProperty("--wb-term-bg", "lime");
+    host.style.setProperty("--wb-term-cursor", "currentColor");
+    return readTerminalTokenColors(host);
+  }, probes);
+
+  const lime = { r: 0, g: 255, b: 0 };
+  expect(colors.background).toEqual(lime);
+  expect(colors.cursor).toEqual(lime);
+});
+
+test("a shell revision applies a CSSOM row height change to both lists", async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const { mountThemeListProbes }: typeof import("../src/theme-probes") = await import(url);
+    mountThemeListProbes();
+  }, probes);
+
+  const selectors = ["#theme-list-probes [data-wb-virtual-list]", '[data-testid="theme-tree-probe"]'];
+  const rowSpacing = () =>
+    page.evaluate(
+      (lists) =>
+        lists.map((list) => {
+          const first = document.querySelector(`${list} [data-index="0"]`);
+          const second = document.querySelector(`${list} [data-index="1"]`);
+          if (!first || !second) return 0;
+          return second.getBoundingClientRect().top - first.getBoundingClientRect().top;
+        }),
+      selectors,
+    );
+
+  await expect.poll(rowSpacing).toEqual([28, 28]);
+  await page.getByRole("button", { name: "Update row height" }).evaluate((button) => {
+    if (button instanceof HTMLButtonElement) button.click();
+  });
+  await expect.poll(rowSpacing).toEqual([42, 42]);
 });
 
 test("a mounted Ghostty terminal applies a wide-gamut token from an intervening host", async ({
