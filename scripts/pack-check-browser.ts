@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, webkit, type Browser } from "playwright";
+import { withLoopbackServer } from "./loopback-server";
 
 export interface PackedBrowserCheckDirs {
   readonly minReactDir: string;
@@ -68,41 +69,23 @@ function buildVitePage(
   return { name: pageName, distDir: outDir };
 }
 
-function startStaticServer(
-  sites: readonly BuiltSite[],
-): Promise<{ readonly server: Server; readonly baseUrl: string }> {
-  const siteMap = new Map(sites.map((site) => [site.name, site.distDir] as const));
-  return new Promise((resolve, reject) => {
-    const server = createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      const segments = reqUrl.pathname.split("/").filter(Boolean);
-      const siteName = segments[0];
-      const distDir = siteName ? siteMap.get(siteName) : undefined;
-      if (!distDir) {
-        res.statusCode = 404;
-        res.end("Not found");
-        return;
-      }
-      const rel = segments.slice(1).join("/") || "index.html";
-      const filePath = path.resolve(distDir, rel);
-      if (!filePath.startsWith(distDir) || !existsSync(filePath) || statSync(filePath).isDirectory()) {
-        res.statusCode = 404;
-        res.end("Not found");
-        return;
-      }
-      const ext = path.extname(filePath);
-      res.setHeader("Content-Type", MIME_TYPES[ext] ?? "application/octet-stream");
-      res.end(readFileSync(filePath));
-    });
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        reject(new Error("Failed to bind pack-check static server"));
-        return;
-      }
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
-    });
+function createStaticServer(sites: readonly BuiltSite[]): Server {
+  const siteMap = new Map(sites.map((site) => [site.name, site.distDir]));
+  return createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const [siteName, ...segments] = url.pathname.split("/").filter(Boolean);
+    const dist = siteName && siteMap.get(siteName);
+    if (!dist) {
+      res.writeHead(404).end();
+      return;
+    }
+    const file = path.resolve(dist, segments.join("/") || "index.html");
+    if (path.relative(dist, file).startsWith("..") || !existsSync(file) || !statSync(file).isFile()) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader("Content-Type", MIME_TYPES[path.extname(file)] ?? "application/octet-stream");
+    res.end(readFileSync(file));
   });
 }
 
@@ -214,15 +197,23 @@ createRoot(document.getElementById("root")!).render(
       "main.tsx": `
 import { createRoot } from "react-dom/client";
 import { TerminalPanel } from "@shaulavo/workbench/terminal";
-const EMPTY_SESSIONS: readonly never[] = [];
-const adapter = {
-  sessions: { getSnapshot: () => EMPTY_SESSIONS, subscribe: () => () => {} },
-  activeId: { getSnapshot: () => undefined, subscribe: () => () => {} },
+import type { TerminalAdapter } from "@shaulavo/workbench/core";
+const sessions = [{ id: "t1", title: "Packed terminal", status: "running" }] as const;
+const adapter: TerminalAdapter = {
+  sessions: { getSnapshot: () => sessions, subscribe: () => () => {} },
+  activeId: { getSnapshot: () => "t1", subscribe: () => () => {} },
+  splitId: { getSnapshot: () => undefined, subscribe: () => () => {} },
   createSession: async () => "t1",
   closeSession: async () => {},
   selectSession: () => {},
   renameSession: () => {},
-  attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
+  toggleSplit: () => {},
+  async attach(_id, { onEvent }) {
+    onEvent({ type: "ready" });
+    onEvent({ type: "output", data: "Packed terminal ready\\r\\n" });
+    onEvent({ type: "replay-complete" });
+    return { write: () => {}, resize: () => {}, detach: () => {} };
+  },
 };
 createRoot(document.getElementById("root")!).render(
   <div style={{ width: 480, height: 240 }}><TerminalPanel adapter={adapter} /></div>,
@@ -418,7 +409,7 @@ function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", scheme === "dark");
-    document.documentElement.setAttribute("data-theme", scheme);
+    document.documentElement.setAttribute("data-wb-color-scheme", scheme);
   }, [scheme]);
 
   useEffect(() => {
@@ -515,7 +506,7 @@ function SsrApp() {
 hydrateRoot(document.getElementById("root")!, <SsrApp />);
 `,
       },
-      { ssrHtml, htmlAttrs: 'class="dark" data-theme="dark"' },
+      { ssrHtml, htmlAttrs: 'class="dark" data-wb-color-scheme="dark"' },
     ),
   );
 
@@ -579,7 +570,7 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
 
     // 5. `./terminal`
     await page.goto(`${baseUrl}/entry-terminal/`);
-    await page.waitForSelector(".wb-terminal-panel");
+    await page.waitForSelector('[data-wb-terminal][data-ready="true"] canvas');
     const termDisplay = await page.$eval(".wb-terminal-panel", (el) => getComputedStyle(el).display);
     if (termDisplay !== "flex") {
       throw new Error(`[${engineName}] entry-terminal missing terminal.css (display=${termDisplay})`);
@@ -587,7 +578,12 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
 
     // 6. `./editor` (Workbench + Singapore auto-imported renderer & Find CSS)
     await page.goto(`${baseUrl}/entry-editor/`);
-    await page.waitForSelector(".wb-editor-view");
+    const bareEditor = page.locator('[data-wb-editor][data-document-id="a.ts"][data-status="ready"]');
+    const surface = bareEditor.getByTestId("wb-editor-surface");
+    await surface.getByText("export const ok", { exact: false }).waitFor();
+    await surface.click();
+    await page.keyboard.type("/* packed input */");
+    await bareEditor.getByText("packed input", { exact: false }).waitFor();
     const editorCssOk = await page.evaluate(() => {
       const viewDisplay = getComputedStyle(document.querySelector(".wb-editor-view")!).display;
       const cssText = Array.from(document.styleSheets)
@@ -610,6 +606,8 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     // 7. `./editor/groups` (including tab drag between groups)
     await page.goto(`${baseUrl}/entry-editor-groups/`);
     await page.waitForSelector(".wb-editor-groups-root");
+    await page.waitForSelector('[data-testid="wb-editor-group-g1"] [data-wb-editor][data-status="ready"]');
+    await page.waitForSelector('[data-testid="wb-editor-group-g2"] [data-wb-editor][data-status="ready"]');
     const groupsDisplay = await page.$eval(".wb-editor-groups-root", (el) => getComputedStyle(el).display);
     if (groupsDisplay !== "flex") {
       throw new Error(`[${engineName}] entry-editor-groups missing editor.css (display=${groupsDisplay})`);
@@ -822,18 +820,14 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
 
 export async function runPackedBrowserChecks(dirs: PackedBrowserCheckDirs): Promise<void> {
   const sites = buildAllSites(dirs);
-  const { server, baseUrl } = await startStaticServer(sites);
-  const browsers: { readonly name: string; readonly instance: Browser }[] = [];
-  try {
-    browsers.push({ name: "chromium", instance: await chromium.launch() });
-    browsers.push({ name: "webkit", instance: await webkit.launch() });
-    for (const browser of browsers) {
-      await verifyEngine(browser.instance, browser.name, baseUrl);
+  await withLoopbackServer(createStaticServer(sites), async (baseUrl) => {
+    for (const type of [chromium, webkit]) {
+      const browser = await type.launch();
+      try {
+        await verifyEngine(browser, type.name(), baseUrl);
+      } finally {
+        await browser.close();
+      }
     }
-  } finally {
-    for (const browser of browsers) {
-      await browser.instance.close();
-    }
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  });
 }

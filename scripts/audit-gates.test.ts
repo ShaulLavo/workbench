@@ -1,0 +1,152 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { compilerViolations } from "./compiler-census";
+import { withLoopbackServer } from "./loopback-server";
+import { verifyDependencyLicenses, verifyNoticeContents } from "./package-licenses";
+import { readChunkGraph } from "./packed-chunks";
+
+const file = "fixture.tsx";
+const exception = {
+  file,
+  symbol: "Integration",
+  directive: "use no memo",
+  reason: "fixture for a mutable integration",
+};
+const integration = `export function Integration() { "use no memo"; return <div />; }`;
+
+test("compiler exceptions cover only the named function and exact directive", () => {
+  const source =
+    integration +
+    `
+    export function Another() { "use no memo"; return <div />; }
+    export function Broken({ flag }: { flag: boolean }) {
+      if (flag) useState(0);
+      return <div />;
+    }
+    import { useState } from "react";
+  `;
+  const errors = compilerViolations(file, source, [exception]);
+  expect(errors).toHaveLength(2);
+  expect(errors).toContain(`${file}:Another: unapproved 'use no memo' directive`);
+  expect(errors.some((error) => error.includes("Hooks must always be called"))).toBe(true);
+});
+
+test("compiler checks distinguish directives from strings and reject stale exceptions", () => {
+  const source = `
+    // "use no memo"
+    export const sample = "use no memo";
+    export function Integration() { const value = 1; "use no memo"; return <div>{value}</div>; }
+  `;
+  expect(compilerViolations(file, source, [])).toEqual([]);
+  expect(compilerViolations(file, source, [exception])).toEqual([
+    `${file}:Integration: stale 'use no memo' exception (${exception.reason})`,
+  ]);
+  const alternate = compilerViolations(file, '"use no forget"; ' + integration, [exception]);
+  expect(alternate).toContain(`${file}:<module>: unapproved 'use no forget' directive`);
+});
+
+function withFixture(run: (dir: string) => void): void {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "wb-gate-"));
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function fixtureFile(dir: string, file: string, contents: string): void {
+  const target = path.join(dir, file);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, contents);
+}
+
+test("licenses are checked through an installed peer and its transitive dependencies", () => {
+  withFixture((dir) => {
+    fixtureFile(
+      dir,
+      "package.json",
+      JSON.stringify({
+        name: "workbench-fixture",
+        version: "1.0.0",
+        peerDependencies: { renderer: "1.0.0", unused: "1.0.0" },
+        peerDependenciesMeta: { unused: { optional: true } },
+      }),
+    );
+    fixtureFile(
+      dir,
+      "node_modules/renderer/package.json",
+      JSON.stringify({
+        name: "renderer",
+        version: "1.0.0",
+        license: "MIT",
+        dependencies: { parser: "1.0.0" },
+      }),
+    );
+    fixtureFile(dir, "node_modules/renderer/LICENSE", "Renderer license");
+    const parser = "node_modules/renderer/node_modules/parser";
+    const parserManifest = { name: "parser", version: "1.0.0", license: "CC-BY-4.0" };
+    fixtureFile(dir, `${parser}/package.json`, JSON.stringify(parserManifest));
+    expect(() => verifyDependencyLicenses(dir)).toThrow(/parser@1.0.0 has an unapproved license/);
+    fixtureFile(
+      dir,
+      `${parser}/package.json`,
+      JSON.stringify({ ...parserManifest, license: "BSD-3-Clause" }),
+    );
+    expect(() => verifyDependencyLicenses(dir)).toThrow(/parser@1.0.0 does not ship a license file/);
+    fixtureFile(dir, `${parser}/LICENSE`, "Parser license");
+    expect(verifyDependencyLicenses(dir)).toBe(2);
+  });
+});
+
+test("notices must contain the upstream text even when the package heading survives", () => {
+  withFixture((dir) => {
+    const packageRoot = path.resolve(import.meta.dirname, "../packages/workbench");
+    for (const file of ["LICENSE", "NOTICE"]) {
+      fixtureFile(dir, file, readFileSync(path.join(packageRoot, file), "utf8"));
+    }
+    const file = "THIRD_PARTY_NOTICES.txt";
+    const notices = readFileSync(path.join(packageRoot, file), "utf8");
+    fixtureFile(dir, file, notices.replace("Copyright (c) 2023 thang-nm", ""));
+    expect(() => verifyNoticeContents(dir, [])).toThrow(
+      /missing upstream license or notice text for @iconify-json\/catppuccin/,
+    );
+    fixtureFile(dir, file, notices);
+    expect(() => verifyNoticeContents(dir, [])).not.toThrow();
+  });
+});
+
+test("packed graph follows re-exports and dynamic imports and rejects broken chunk links", () => {
+  withFixture((dir) => {
+    fixtureFile(dir, "index.js", 'export * from "./part.js";');
+    fixtureFile(dir, "part.js", 'export const load = () => import("./split.js");');
+    fixtureFile(dir, "split.js", 'import "react/compiler-runtime";');
+    const reachable = readChunkGraph(dir)("index.js").flatMap((chunk) => Array.from(chunk.specifiers));
+    expect(reachable).toContain("react/compiler-runtime");
+    rmSync(path.join(dir, "split.js"));
+    expect(() => readChunkGraph(dir)("index.js")).toThrow(/Invalid packed import .\/split.js/);
+  });
+});
+
+test("a failed verifier closes its dynamically bound server and leaves another server running", async () => {
+  const otherServer = createServer((_req, res) => res.end("other"));
+  const failingServer = createServer((_req, res) => res.end("failing"));
+  await withLoopbackServer(otherServer, async (otherUrl) => {
+    let failingUrl: string | undefined;
+    const failed = withLoopbackServer(failingServer, async (url) => {
+      failingUrl = url;
+      expect(url).not.toBe(otherUrl);
+      const response = await fetch(url);
+      expect(await response.text()).toBe("failing");
+      throw new Error("fixture page error");
+    });
+    await expect(failed).rejects.toThrow("fixture page error");
+    expect(failingServer.listening).toBe(false);
+    expect(failingUrl).toBeDefined();
+    await expect(fetch(failingUrl!, { signal: AbortSignal.timeout(5_000) })).rejects.toThrow();
+    const response = await fetch(otherUrl);
+    expect(await response.text()).toBe("other");
+  });
+});
