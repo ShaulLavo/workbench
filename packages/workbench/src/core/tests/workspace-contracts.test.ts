@@ -94,12 +94,7 @@ function applyIndexedPatch(
   };
 }
 
-/**
- * Pre-freeze contract validation spike for Fregat:
- * exercises multi-group split mutations (placeTab move/copy), revisioned indexed tree patches
- * with root-directory settlement and gap resync, and ordered terminal replay + reconnect.
- */
-describe("Fregat pre-freeze contract spike", () => {
+describe("Multi-group editor, indexed tree, and terminal replay contracts", () => {
   test("multi-group split editor supports file/diff tabs, selectTab by ID, and real cross-group placeTab move/copy", async () => {
     const groupsStore = createSubscribable<EditorGroupsSnapshot>({
       activeGroupId: "group:left",
@@ -241,7 +236,7 @@ describe("Fregat pre-freeze contract spike", () => {
         { path: "src/empty-dir", kind: "directory" },
         { path: "src/moved.ts", kind: "file" },
       ],
-      // Deliberately omit "" to prove root is ALWAYS treated as loaded (matching Fregat).
+      // Deliberately omit "" to prove root is ALWAYS treated as loaded.
       loadedDirectoryPaths: new Set(["src"]),
     };
 
@@ -254,7 +249,7 @@ describe("Fregat pre-freeze contract spike", () => {
       }),
     ).toBe(false);
 
-    // Moving into an unloaded subdirectory counts as settled so Fregat intents do not stall.
+    // Moving into an unloaded subdirectory counts as settled so mutation intents can finish.
     expect(
       isOptimisticTreeMutationConfirmed(initial, {
         kind: "move",
@@ -267,7 +262,7 @@ describe("Fregat pre-freeze contract spike", () => {
     let resyncCount = 0;
 
     const fsAdapter: FileSystemAdapter = {
-      workspaceId: "fregat:main",
+      workspaceId: "workspace:main",
       writable: createSubscribable(true),
       listFiles: async () => ["src/moved.ts"],
       readText: async () => "export {};\n",

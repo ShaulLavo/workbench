@@ -1223,7 +1223,7 @@ describe("@shaulavo/workbench-editor", () => {
     expect(editor!.getState().isDirty).toBe(false);
   });
 
-  it("preserves Sprockt session-mode contract: persistent editor, onBeforeDetach before swap & unmount, reveal.seq, scroll clamp, and fonts.ready", async () => {
+  it("preserves the session-mode contract: persistent editor, onBeforeDetach before swap & unmount, reveal.seq, scroll clamp, and fonts.ready", async () => {
     const bufA = createEditorTextBuffer("line 1\nline 2\nline 3");
     const sessionA = createEditorBufferSession(bufA, createEditorViewSession(bufA));
     const bufB = createEditorTextBuffer("alpha\nbeta\ngamma");

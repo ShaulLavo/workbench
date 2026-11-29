@@ -1,6 +1,6 @@
 {
   "name": "@shaulavo/workbench",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Shared MIT React 19 workbench UI library (tokens, core adapters, icons, UI shell, virtualized file tree, Ghostty terminal, live preview, and Singapore editor)",
   "license": "MIT",
   "repository": {
@@ -102,8 +102,6 @@
     "./layers.css": "./dist/layers.css",
     "./reset.css": "./dist/reset.css",
     "./tailwind.css": "./dist/tailwind.css",
-    "./themes/fregat.css": "./dist/themes/fregat.css",
-    "./themes/sprockt.css": "./dist/themes/sprockt.css",
     "./THIRD_PARTY_NOTICES.txt": "./THIRD_PARTY_NOTICES.txt",
     "./package.json": "./package.json"
   },

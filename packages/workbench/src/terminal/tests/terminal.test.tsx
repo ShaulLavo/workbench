@@ -149,7 +149,7 @@ function makeBaseTheme(): TerminalTheme {
 }
 
 describe("@shaulavo/workbench-terminal", () => {
-  it("projects opaque Sprockt colors and transparent Fregat cursorAccent backgrounds", () => {
+  it("projects opaque colors and transparent cursorAccent backgrounds", () => {
     const base = makeBaseTheme();
     const colors = {
       background: { r: 255, g: 255, b: 255 },

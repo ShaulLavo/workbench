@@ -5,10 +5,10 @@ description: Drive apps/harness in Chromium and WebKit (desktop and touch) to ve
 
 # Verify workbench
 
-`apps/harness` mounts every `@shaulavo/workbench-*` package over in-memory mock adapters on two hosts:
+`apps/harness` mounts Workbench over in-memory adapters on two hosts.
 
-- `/` — plain-CSS host (Sprockt-like, zero Tailwind, uses `@shaulavo/workbench-tokens/reset.css` + `themes/sprockt.css`).
-- `/tailwind.html` — Tailwind v4 host (Fregat-like, uses `@tailwindcss/vite` + `themes/fregat.css` + `tailwind-bridge.css`).
+- `/` mounts the plain CSS host and imports `@shaulavo/workbench/reset.css` over default `--wb-*` custom properties.
+- `/tailwind.html` mounts the Tailwind v4 host with `@tailwindcss/vite` and imports `@shaulavo/workbench/layers.css`, `tailwindcss`, and `@shaulavo/workbench/tailwind.css`.
 
 ## Commands
 

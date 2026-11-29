@@ -47,7 +47,7 @@ export function createCommandRegistry(): CommandRegistry {
 
 export interface DefaultHotkeyAdapterOptions {
   readonly registry?: CommandRegistry;
-  /** Optional binding overrides (e.g. Fregat user preset bindings). */
+  /** Optional per-command binding overrides. */
   readonly resolveOverrides?: (commandId: string) => readonly string[] | undefined;
   readonly platform?: "mac" | "windows" | "linux";
 }
@@ -59,7 +59,7 @@ function normalizeBindings(binding: string | readonly string[] | undefined): rea
 
 /**
  * Default backend-neutral `HotkeyAdapter` built on `@shaulavo/hotkeys` with EditContext-aware
- * text-entry detection (fixes Fregat Plan 171 row 21 where `isContentEditable` is false).
+ * text-entry detection for editors where `isContentEditable` is false.
  */
 export function createDefaultHotkeyAdapter(options?: DefaultHotkeyAdapterOptions): HotkeyAdapter {
   const registry = options?.registry ?? createCommandRegistry();

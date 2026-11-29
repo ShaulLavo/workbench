@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 
 const VIBE_URL = "http://127.0.0.1:4174/";
 
-test("vibe-builder starter kit runs complete Consumer 3 workbench loop in under 300 lines of adapter glue", async ({
+test("vibe-builder starter kit runs the complete workbench loop in under 300 lines of adapter glue", async ({
   page,
 }, testInfo) => {
   const adaptersPath = path.resolve(import.meta.dirname, "../../../examples/vibe-builder/src/adapters.ts");

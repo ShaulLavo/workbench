@@ -378,37 +378,31 @@ createRoot(document.getElementById("root")!).render(
     }),
   );
 
-  // 11. Tailwind v4 Fregat host-precedence + oklch() exact-match + syntax token mapping + lazy ./tree
+  // 11. Tailwind v4 utility precedence, host theme overrides, syntax tokens, and lazy tree loading
   const tailwindSite = buildVitePage(
     dirs.fullPeerDir,
-    "entry-tailwind-fregat",
+    "entry-tailwind",
     {
       "app.css": `
 @import "@shaulavo/workbench/layers.css";
 @import "tailwindcss";
 @import "@shaulavo/workbench/tailwind.css";
-@import "@shaulavo/workbench/themes/fregat.css";
-
 :root {
-  --background: oklch(0.95 0.01 250);
-  --content-well: oklch(0.91 0.03 210);
-  --foreground: oklch(0.24 0.04 260);
-  --warning: oklch(0.71 0.17 72);
-  --accent: oklch(0.62 0.21 255);
   --density-row-padding-x: 14px;
   --density-row-padding-y: 7px;
 }
 
-.dark {
-  --background: oklch(0.16 0.02 250);
-  --content-well: oklch(0.22 0.04 235);
-  --foreground: oklch(0.89 0.03 245);
-  --warning: oklch(0.81 0.16 82);
-  --accent: oklch(0.72 0.19 250);
-}
-
-@theme inline {
-  --color-accent: var(--accent);
+@layer workbench-app {
+  [data-wb-theme="custom"] {
+    --custom-well: light-dark(oklch(0.91 0.03 210), oklch(0.22 0.04 235));
+    --custom-fg: light-dark(oklch(0.24 0.04 260), oklch(0.89 0.03 245));
+    --custom-warn: light-dark(oklch(0.71 0.17 72), oklch(0.81 0.16 82));
+    --custom-accent: light-dark(oklch(0.62 0.21 255), oklch(0.72 0.19 250));
+    --wb-bg-well: var(--custom-well);
+    --wb-fg: var(--custom-fg);
+    --wb-warn: var(--custom-warn);
+    --wb-accent: var(--custom-accent);
+  }
 }
 `,
       "main.tsx": `
@@ -439,15 +433,15 @@ function App() {
   }, []);
 
   return (
-    <WorkbenchShell theme="fregat" colorScheme={scheme} data-testid="fregat-shell" data-tree-loaded={treeLoaded ? "true" : "false"}>
-      <div id="probe-well" style={{ backgroundColor: "var(--content-well)" }} />
-      <div id="probe-fg" style={{ color: "var(--foreground)" }} />
-      <div id="probe-warn" style={{ backgroundColor: "color-mix(in oklab, var(--warning) 20%, transparent)" }} />
-      <div id="probe-accent" style={{ backgroundColor: "var(--accent)" }} />
+    <WorkbenchShell theme="custom" colorScheme={scheme} data-testid="tailwind-shell" data-tree-loaded={treeLoaded ? "true" : "false"}>
+      <div id="probe-well" style={{ backgroundColor: "var(--custom-well)" }} />
+      <div id="probe-fg" style={{ color: "var(--custom-fg)" }} />
+      <div id="probe-warn" style={{ backgroundColor: "color-mix(in oklab, var(--custom-warn) 20%, transparent)" }} />
+      <div id="probe-accent" style={{ backgroundColor: "var(--custom-accent)" }} />
       <InlineRenameInput data-testid="plain-rename" initialValue="plain.ts" onCommit={() => {}} onCancel={() => {}} />
       <InlineRenameInput
         data-testid="tw-rename"
-        className="bg-accent h-auto border-transparent px-(--density-row-padding-x) py-(--density-row-padding-y)"
+        className="bg-wb-accent h-auto border-transparent px-(--density-row-padding-x) py-(--density-row-padding-y)"
         initialValue="tw.ts"
         onCommit={() => {}}
         onCancel={() => {}}
@@ -485,7 +479,7 @@ function SsrApp() {
   const viewport = useViewportMode();
   const theme = useWorkbenchTheme(null);
   return (
-    <WorkbenchShell theme="fregat" colorScheme={theme.scheme}>
+    <WorkbenchShell colorScheme={theme.scheme}>
       <FileIconSprite />
       <div data-testid="hydrate-state" data-viewport={viewport} data-scheme={theme.scheme}>{viewport}:{theme.scheme}</div>
       <FileTypeIcon entry={{ name: "CLAUDE.md", type: "file" }} sprite />
@@ -510,7 +504,7 @@ function SsrApp() {
   const viewport = useViewportMode();
   const theme = useWorkbenchTheme(null);
   return (
-    <WorkbenchShell theme="fregat" colorScheme={theme.scheme}>
+    <WorkbenchShell colorScheme={theme.scheme}>
       <FileIconSprite />
       <div data-testid="hydrate-state" data-viewport={viewport} data-scheme={theme.scheme}>{viewport}:{theme.scheme}</div>
       <FileTypeIcon entry={{ name: "CLAUDE.md", type: "file" }} sprite />
@@ -669,9 +663,9 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
       throw new Error(`[${engineName}] entry-editor-diff missing editor.css (display=${diffDisplay})`);
     }
 
-    // 11. Tailwind v4 host-precedence + Fregat oklch() exact-match (light + dark) + syntax token mapping
-    await page.goto(`${baseUrl}/entry-tailwind-fregat/`);
-    await page.waitForSelector('[data-testid="fregat-shell"][data-tree-loaded="true"]');
+    // 11. Tailwind v4 precedence, host color overrides, and syntax token mapping
+    await page.goto(`${baseUrl}/entry-tailwind/`);
+    await page.waitForSelector('[data-testid="tailwind-shell"][data-tree-loaded="true"]');
     const twResult = await page.evaluate(() => {
       const resolveColor = (cssColor: string): string => {
         const probe = document.createElement("div");
@@ -708,7 +702,7 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
       ).__probe;
 
       const checkScheme = (): { readonly ok: boolean; readonly detail: string } => {
-        const shell = document.querySelector('[data-testid="fregat-shell"]')!;
+        const shell = document.querySelector('[data-testid="tailwind-shell"]')!;
         const built = probe.buildTheme(shell);
         const refWell = getComputedStyle(document.getElementById("probe-well")!).backgroundColor;
         const refFg = getComputedStyle(document.getElementById("probe-fg")!).color;
@@ -739,12 +733,12 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
       throw new Error(`[${engineName}] Tailwind v4 InlineRenameInput precedence check failed`);
     }
     if (!twResult.lightCheck.ok) {
-      throw new Error(`[${engineName}] Fregat oklch light exact-match failed: ${twResult.lightCheck.detail}`);
+      throw new Error(`[${engineName}] Host light color matching failed: ${twResult.lightCheck.detail}`);
     }
     if (!twResult.syntaxOk) {
       throw new Error(`[${engineName}] Syntax token mapping check failed`);
     }
-    // Switch Fregat fixture to dark mode and re-assert exact oklch() match.
+    // Switch to dark mode and verify the same token mappings.
     await page.evaluate(() => {
       (window as unknown as { __probe: { setScheme: (s: "dark") => void } }).__probe.setScheme("dark");
     });
@@ -758,7 +752,7 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
         probeEl.remove();
         return computed;
       };
-      const shell = document.querySelector('[data-testid="fregat-shell"]')!;
+      const shell = document.querySelector('[data-testid="tailwind-shell"]')!;
       const built = (
         window as unknown as {
           __probe: {
@@ -782,7 +776,7 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
       };
     });
     if (!darkCheck.ok) {
-      throw new Error(`[${engineName}] Fregat oklch dark exact-match failed: ${darkCheck.detail}`);
+      throw new Error(`[${engineName}] Host dark color matching failed: ${darkCheck.detail}`);
     }
 
     if (errors.length > 0) {

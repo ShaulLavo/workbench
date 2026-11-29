@@ -72,7 +72,7 @@ const tabFor = (path: string): EditorTabDescriptor => ({
   title: path,
 });
 
-/** Complete in-memory Consumer 3 workbench adapter set (< 295 lines of glue). */
+/** In-memory workbench adapters for the example. */
 export function createVibeBuilderBackend(): VibeBuilderBackend {
   const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: 1 }]));
   const dirs = new Set<string>(["src", "src/routes"]);

@@ -17,9 +17,8 @@ export interface ReplayGate {
 }
 
 /**
- * Ordered terminal replay gate matching Fregat's `ready -> output -> replay-complete -> paint`
- * contract: restores saved scroll position once on first replay completion and enables user input
- * only after the first painted frame lands.
+ * Restores saved scroll position on the first terminal replay completion and enables user input
+ * after the first painted frame.
  */
 export function createReplayGate(options: {
   readonly terminal: ReplayGateTerminal;

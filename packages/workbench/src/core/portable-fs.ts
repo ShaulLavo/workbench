@@ -28,7 +28,7 @@ export interface FileTreeGitState {
   readonly ignoredDirectories: ReadonlySet<string>;
 }
 
-/** Confirmed indexed snapshot for daemon-backed repos (e.g. Fregat). Preserves empty directories. */
+/** Confirmed indexed snapshot for indexed file trees. Preserves empty directories. */
 export interface IndexedTreeSnapshot {
   readonly revision: number;
   readonly entries: readonly { readonly path: string; readonly kind: EntryKind }[];
@@ -110,14 +110,14 @@ export interface LazyInvalidationEvent {
 export interface FileTreeSourceAdapter {
   listFiles(): Promise<readonly string[]>;
 
-  /** Mode A (lazy, e.g. Sprockt Waffle): per-directory state, load/retry, and invalidation. */
+  /** Lazy mode: per-directory state, load/retry, and invalidation. */
   readonly lazy?: {
     getDirectoryState(dirPath: string): Subscribable<DirectoryLoadState>;
     loadDirectory(dirPath: string, options?: { readonly force?: boolean }): Promise<void>;
     subscribeInvalidation(listener: (event: LazyInvalidationEvent) => void): () => void;
   };
 
-  /** Mode B (indexed, e.g. Fregat daemon): confirmed snapshot + ordered patch stream. */
+  /** Indexed mode: confirmed snapshot + ordered patch stream. */
   readonly indexed?: {
     readonly snapshot: Subscribable<IndexedTreeSnapshot | undefined>;
     subscribePatches(listener: (patch: IndexedTreePatch) => void): () => void;

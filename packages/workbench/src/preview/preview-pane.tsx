@@ -117,8 +117,8 @@ function safeExternalHref(raw: string | undefined): string | undefined {
 
 /**
  * Backend-agnostic live preview pane over `PreviewAdapter` + `PreviewFrameController`.
- * Supports both bridged per-document `hello` handshakes (Sprockt) and bridge-less remote previews
- * (Fregat / cloud sandboxes), with port switching, URL bar navigation, back/forward/reload,
+ * Supports per-document `hello` handshakes and remote previews without a bridge,
+ * with port switching, URL bar navigation, back/forward/reload,
  * open-in-tab, responsive viewport presets, and an iframe pointer-events drag shield.
  */
 export function PreviewPane({

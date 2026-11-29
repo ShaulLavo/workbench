@@ -51,7 +51,7 @@ afterEach(() => {
 describe("@shaulavo/workbench-ui", () => {
   it("mounts Base UI dialogs inside the scoped WorkbenchPortalProvider root", () => {
     const host = mount(
-      <WorkbenchShell theme="sprockt" colorScheme="dark" density="compact">
+      <WorkbenchShell theme="demo" colorScheme="dark" density="compact">
         <ConfirmDialog
           open
           title="Delete file?"
@@ -66,7 +66,7 @@ describe("@shaulavo/workbench-ui", () => {
     const scope = host.querySelector("[data-wb-theme-scope]");
     const portalRoot = scope?.querySelector("[data-wb-portal-root]");
     const dialog = portalRoot?.querySelector('[data-testid="wb-confirm-dialog"]');
-    expect(scope?.getAttribute("data-wb-theme")).toBe("sprockt");
+    expect(scope?.getAttribute("data-wb-theme")).toBe("demo");
     expect(scope?.getAttribute("data-wb-density")).toBe("compact");
     expect(dialog).not.toBeNull();
   });
@@ -823,20 +823,20 @@ describe("@shaulavo/workbench-ui", () => {
     try {
       act(() => {
         root1.render(
-          <WorkbenchShell theme="fregat" colorScheme="dark" density="compact" syncDocumentAttributes>
+          <WorkbenchShell theme="custom" colorScheme="dark" density="compact" syncDocumentAttributes>
             <div>shell-1</div>
           </WorkbenchShell>,
         );
       });
       expect(document.body.querySelectorAll("svg[data-wb-icon-sprite]")).toHaveLength(1);
-      expect(document.documentElement.getAttribute("data-wb-theme")).toBe("fregat");
+      expect(document.documentElement.getAttribute("data-wb-theme")).toBe("custom");
       expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
       expect(document.documentElement.classList.contains("dark")).toBe(true);
 
       // Second shell shares the single sprite and warns on duplicate syncDocumentAttributes ownership.
       act(() => {
         root2.render(
-          <WorkbenchShell theme="sprockt" colorScheme="light" syncDocumentAttributes>
+          <WorkbenchShell theme="demo" colorScheme="light" syncDocumentAttributes>
             <div>shell-2</div>
           </WorkbenchShell>,
         );
@@ -844,7 +844,7 @@ describe("@shaulavo/workbench-ui", () => {
       expect(document.body.querySelectorAll("svg[data-wb-icon-sprite]")).toHaveLength(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
       // First owner keeps document attributes intact until unmount.
-      expect(document.documentElement.getAttribute("data-wb-theme")).toBe("fregat");
+      expect(document.documentElement.getAttribute("data-wb-theme")).toBe("custom");
 
       // Unmounting shell 1 keeps the shared sprite alive for shell 2 and restores previous document attributes.
       act(() => {

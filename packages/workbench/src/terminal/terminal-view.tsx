@@ -36,7 +36,7 @@ export interface TerminalViewProps {
   readonly adapter: TerminalAdapter;
   readonly sessionId: string;
   readonly active?: boolean;
-  /** Optional typed palette override (e.g. Fregat) bypassing CSS token probing. */
+  /** Optional typed palette override bypassing CSS token probing. */
   readonly theme?: Subscribable<TerminalThemeInput>;
   /** Optional invalidation signal when consumer updates a stylesheet without mutating attributes. */
   readonly themeVersion?: ThemeVersionSource;

@@ -22,7 +22,7 @@ function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): vo
   };
 }
 
-/** Bridged Sprockt-style preview adapter over loopback `/preview-bridged.html` with hello handshake. */
+/** Bridged preview adapter over loopback `/preview-bridged.html` with hello handshake. */
 export function createBridgedHarnessPreviewAdapter(): PreviewAdapter {
   const servers = createSubscribable<readonly PreviewServerInfo[]>([
     { port: 5173, label: "vite" },

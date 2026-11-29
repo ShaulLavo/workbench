@@ -64,7 +64,6 @@ export function VibeBuilderApp() {
 
   return (
     <WorkbenchShell
-      theme="fregat"
       colorScheme={mode}
       syncDocumentAttributes
       data-testid="vibe-ready"
@@ -84,10 +83,7 @@ export function VibeBuilderApp() {
         />
       }
       statusBar={
-        <StatusBar
-          leading="Consumer 3 starter kit"
-          trailing={<span data-testid="vibe-command-status">command: {lastCommand}</span>}
-        />
+        <StatusBar trailing={<span data-testid="vibe-command-status">command: {lastCommand}</span>} />
       }
     >
       {isPhone ? (

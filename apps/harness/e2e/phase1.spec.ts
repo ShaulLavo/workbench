@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 for (const host of [
-  { name: "plain-CSS (Sprockt)", path: "/" },
-  { name: "Tailwind v4 (Fregat)", path: "/tailwind.html" },
+  { name: "plain CSS", path: "/" },
+  { name: "Tailwind v4", path: "/tailwind.html" },
 ] as const) {
   test(`overlays-and-portals on ${host.name}`, async ({ page }, testInfo) => {
     const errors: string[] = [];
@@ -21,7 +21,6 @@ for (const host of [
       document.documentElement.setAttribute("data-theme", "dark");
       const probe = document.createElement("div");
       probe.setAttribute("data-wb-theme-scope", "");
-      probe.setAttribute("data-wb-theme", "sprockt");
       document.body.append(probe);
       const scheme = getComputedStyle(probe).colorScheme;
       const bg = getComputedStyle(probe).getPropertyValue("--wb-bg").trim();

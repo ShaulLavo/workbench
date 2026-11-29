@@ -14,7 +14,6 @@ import { WorkbenchPortalProvider } from "./portal";
 import { ToastHost, type ToastStore } from "./toast-host";
 import { TooltipLayer } from "./tooltip-layer";
 
-export type WorkbenchThemePreset = "sprockt" | "fregat" | (string & {});
 export type WorkbenchDensity = "default" | "compact";
 export type WorkbenchShellMode = "desktop" | "phone";
 
@@ -49,7 +48,7 @@ function restoreDocumentAttributes(root: HTMLElement, prior: DocumentAttrOwnerRe
 
 function applyDocumentAttributes(
   root: HTMLElement,
-  theme: WorkbenchThemePreset | undefined,
+  theme: string | undefined,
   colorScheme: "light" | "dark" | undefined,
 ): void {
   if (theme === undefined) root.removeAttribute("data-wb-theme");
@@ -93,7 +92,8 @@ function releaseDocumentAttrOwner(doc: Document, owner: symbol): void {
 }
 
 export interface WorkbenchShellProps extends ComponentPropsWithoutRef<"div"> {
-  readonly theme?: WorkbenchThemePreset;
+  /** Sets `data-wb-theme` for host styles that override `--wb-*` tokens. */
+  readonly theme?: string;
   readonly colorScheme?: "light" | "dark";
   readonly density?: WorkbenchDensity;
   /** Layout shell mode. Defaults to `"auto"` via `useViewportMode()`. */

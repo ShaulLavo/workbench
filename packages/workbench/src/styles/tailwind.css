@@ -1,4 +1,4 @@
-/* Optional Tailwind v4 bridge for consumers like Fregat that run `@tailwindcss/vite`. */
+/* Optional Workbench color utilities for Tailwind v4. */
 @theme inline {
   --color-wb-bg: var(--wb-bg);
   --color-wb-chrome: var(--wb-bg-chrome);

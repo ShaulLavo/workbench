@@ -24,7 +24,7 @@ const REQUIRED_MIGRATED_SUITES: readonly {
   },
   {
     legacyPath: "packages/core/src/tests/fregat-contract-spike.test.ts",
-    migratedPath: "packages/workbench/src/core/tests/fregat-contract-spike.test.ts",
+    migratedPath: "packages/workbench/src/core/tests/workspace-contracts.test.ts",
   },
   {
     legacyPath: "packages/core/src/tests/layout.test.ts",
