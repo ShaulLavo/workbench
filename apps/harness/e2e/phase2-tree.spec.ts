@@ -474,3 +474,20 @@ test("retries a failed first snapshot without losing the committed rename", asyn
   await expect(renamed).toHaveAttribute("aria-selected", "true");
   await expect(renamed).toHaveAttribute("tabindex", "0");
 });
+
+test("shares failed snapshot recovery across two indexed trees", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  await page.goto("/?tree-audit=delayed-edit-shared");
+  const first = page.getByRole("tree", { name: "Delayed indexed workspace" });
+  const second = page.getByRole("tree", { name: "Second delayed workspace" });
+  await first.getByTestId("wb-tree-row-a.ts").focus();
+  await page.keyboard.press("F2");
+  const input = first.getByTestId("wb-tree-inline-input");
+  await input.fill("b.ts");
+  await input.press("Enter");
+
+  await expect(first.getByTestId("wb-tree-row-b.ts")).toHaveAttribute("aria-selected", "true");
+  await expect(second.getByTestId("wb-tree-row-b.ts")).toBeVisible();
+  await expect(page.getByTestId("wb-tree-retry-root")).toHaveCount(0);
+  await expect(page.getByTestId("delayed-snapshot-builds")).toHaveText("2");
+});

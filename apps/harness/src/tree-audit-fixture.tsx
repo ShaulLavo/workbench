@@ -447,14 +447,26 @@ function MoveConfirmationTree({ lazy }: { readonly lazy: boolean }) {
   );
 }
 
-function DelayedIndexedEditTree({ failSnapshot }: { readonly failSnapshot: boolean }) {
+function DelayedIndexedEditTree({
+  failSnapshot,
+  shared,
+}: {
+  readonly failSnapshot: boolean;
+  readonly shared: boolean;
+}) {
   const [fixture] = useState(() => {
     let blocked = failSnapshot;
+    const snapshotBuilds = createSubscribable(0);
     return {
+      snapshotBuilds,
       ...createIndexedFixture("tree-audit-delayed-edit", ["a.ts", "untouched.ts"], {
         delayed: true,
         beforeSnapshot() {
-          if (blocked) throw new Error("Snapshot unavailable");
+          const builds = snapshotBuilds.getSnapshot() + 1;
+          snapshotBuilds.set(builds);
+          if (blocked || (shared && (builds === 1 || builds === 3))) {
+            throw new Error("Snapshot unavailable");
+          }
         },
       }),
       allowSnapshot: () => {
@@ -463,6 +475,8 @@ function DelayedIndexedEditTree({ failSnapshot }: { readonly failSnapshot: boole
     };
   });
   const [model] = useState(() => new FileTreeModel({ paths: ["a.ts"] }));
+  const [other] = useState(() => new FileTreeModel({ paths: ["a.ts"] }));
+  const builds = useSubscribable(fixture.snapshotBuilds);
   return (
     <>
       {failSnapshot ? (
@@ -471,6 +485,12 @@ function DelayedIndexedEditTree({ failSnapshot }: { readonly failSnapshot: boole
         </button>
       ) : null}
       <FileTreeView label="Delayed indexed workspace" model={model} adapter={fixture.adapter} />
+      {shared ? (
+        <>
+          <output data-testid="delayed-snapshot-builds">{builds}</output>
+          <FileTreeView label="Second delayed workspace" model={other} adapter={fixture.adapter} />
+        </>
+      ) : null}
     </>
   );
 }
@@ -483,8 +503,17 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "lazy-delete") return <LazyDeleteTree />;
   if (scenario === "bulk") return <BulkDeleteTree />;
   if (scenario === "path-state") return <PathStateTree />;
-  if (scenario === "delayed-edit" || scenario === "delayed-edit-retry") {
-    return <DelayedIndexedEditTree failSnapshot={scenario === "delayed-edit-retry"} />;
+  if (
+    scenario === "delayed-edit" ||
+    scenario === "delayed-edit-retry" ||
+    scenario === "delayed-edit-shared"
+  ) {
+    return (
+      <DelayedIndexedEditTree
+        failSnapshot={scenario === "delayed-edit-retry"}
+        shared={scenario === "delayed-edit-shared"}
+      />
+    );
   }
   if (scenario === "indexed-confirmation" || scenario === "lazy-confirmation") {
     return <MoveConfirmationTree lazy={scenario === "lazy-confirmation"} />;

@@ -600,6 +600,51 @@ describe("@shaulavo/workbench-tree engine", () => {
     }
   });
 
+  it("shares recovery across models bound to the same delayed source", async () => {
+    let path = "a.ts";
+    let builds = 0;
+    const source = createIndexedTreeSource(
+      (revision) => {
+        builds += 1;
+        if (builds === 1 || builds === 3) throw new Error("Snapshot unavailable");
+        return { revision, entries: [{ path, kind: "file" }], loadedDirectoryPaths: new Set([""]) };
+      },
+      { delayed: true },
+    );
+    const adapter = { indexed: source.indexed, listFiles: async () => [path] };
+    const models = [new FileTreeModel({ paths: ["a.ts"] }), new FileTreeModel({ paths: ["a.ts"] })];
+    const bindings = models.map((model) => bindFileSystemAdapter(model, adapter));
+
+    try {
+      const first = models[0]!;
+      first.select("a.ts", "replace", "keyboard");
+      const move = { kind: "move", moves: [{ from: "a.ts", to: "b.ts", entryKind: "file" }] } as const;
+      const id = first.beginOptimistic([move]);
+      expect(
+        source.commit(
+          [move],
+          (mutation) => {
+            path = "b.ts";
+            return mutation;
+          },
+          { operationId: id },
+        ),
+      ).toEqual({ status: "completed" });
+      first.finishOptimistic(id, [move], true);
+      await Promise.all(bindings.map((binding) => binding.requestResync()));
+
+      expect(builds).toBe(2);
+      for (const model of models) {
+        expect(model.index.revision).toBe(1);
+        expect(model.index.hasPath("b.ts")).toBe(true);
+        expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+      }
+      expect(first.getSelectedPaths()).toEqual(["b.ts"]);
+    } finally {
+      for (const binding of bindings) binding.dispose();
+    }
+  });
+
   it("keeps receiving edit confirmations while the last view is unmounted", () => {
     const paths = new Set(["a.ts"]);
     const source = createIndexedTreeSource((revision) => ({

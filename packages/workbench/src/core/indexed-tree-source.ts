@@ -15,6 +15,7 @@ export function createIndexedTreeSource(
   let revision = available ? 1 : 0;
   let snapshot: IndexedTreeSnapshot | undefined;
   let unpublished: IndexedTreeDelta[] = [];
+  let recovery: Promise<void> | undefined;
   const snapshotListeners = new Set<() => void>();
   const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
 
@@ -108,8 +109,13 @@ export function createIndexedTreeSource(
         patchListeners.add(listener);
         return () => void patchListeners.delete(listener);
       },
-      async requestResync() {
-        publishSnapshot();
+      requestResync() {
+        recovery ??= Promise.resolve()
+          .then(publishSnapshot)
+          .finally(() => {
+            recovery = undefined;
+          });
+        return recovery;
       },
     },
     publishSnapshot,
