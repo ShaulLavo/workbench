@@ -1,31 +1,15 @@
-import type {
-  DirectoryLoadState,
-  EntryKind,
-  FileSystemAdapter,
-  FileTreeGitState,
-  IndexedTreePatch,
-  IndexedTreeSnapshot,
-  Subscribable,
+import {
+  createSubscribable,
+  createIndexedTreeSource,
+  type DirectoryLoadState,
+  type EntryKind,
+  type FileSystemAdapter,
+  type FileTreeGitState,
+  type IndexedTreeSnapshot,
+  type OptimisticTreeMutation,
+  type Subscribable,
 } from "@shaulavo/workbench/core";
 import { FileTreeModel, prepareFileTreeInput, type PreparedFileTreeInput } from "@shaulavo/workbench/tree";
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
 
 export interface HarnessTreeBundle {
   readonly model: FileTreeModel;
@@ -71,107 +55,128 @@ const DEMO_GIT: FileTreeGitState = {
   ignoredDirectories: new Set(["node_modules"]),
 };
 
-/** Interactive 25-file indexed workspace fixture with compact chains, git badges, and mutations. */
-export function createDemoIndexedTree(): HarnessTreeBundle {
-  let revision = 1;
-  const entriesMap = new Map<string, EntryKind>();
-  for (const path of DEMO_PATHS) {
-    entriesMap.set(path, "file");
-  }
-
-  const buildSnapshot = (): IndexedTreeSnapshot => {
-    const loadedDirectoryPaths = new Set<string>([""]);
-    for (const p of entriesMap.keys()) {
-      let slash = p.indexOf("/");
-      while (slash !== -1) {
-        loadedDirectoryPaths.add(p.slice(0, slash));
-        slash = p.indexOf("/", slash + 1);
-      }
-    }
+export function createIndexedFixture(
+  workspaceId: string,
+  paths: readonly string[],
+  options?: {
+    readonly delayed?: boolean;
+    readonly git?: FileTreeGitState;
+    readonly refreshDeleteSnapshot?: boolean;
+    readonly beforeSnapshot?: () => void;
+    readonly beforeRemove?: (path: string, recreate: (path: string) => void) => void;
+  },
+) {
+  let sequence = 0;
+  const entries = new Map(
+    Array.from(
+      prepareFileTreeInput(paths).kindByPath,
+      ([path, kind]) => [path, { kind, identity: String(++sequence) }] as const,
+    ),
+  );
+  const buildSnapshot = (revision: number): IndexedTreeSnapshot => {
+    options?.beforeSnapshot?.();
     return {
       revision,
-      entries: Array.from(entriesMap, ([path, kind]) => ({ path, kind })),
-      loadedDirectoryPaths,
+      entries: Array.from(entries, ([path, { kind }]) => ({ path, kind })),
+      loadedDirectoryPaths: new Set(
+        [""].concat(Array.from(entries).flatMap(([path, { kind }]) => (kind === "directory" ? [path] : []))),
+      ),
     };
   };
 
-  const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>(buildSnapshot());
-  const git = createSubscribable<FileTreeGitState>(DEMO_GIT);
-  const writable = createSubscribable(true);
-  const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
+  const source = createIndexedTreeSource(buildSnapshot, options);
 
-  function emitPatch(patch: IndexedTreePatch): void {
-    for (const listener of patchListeners) listener(patch);
+  function create(path: string, kind: EntryKind): OptimisticTreeMutation {
+    if (entries.has(path)) throw new Error(`${path} already exists`);
+    entries.set(path, { kind, identity: String(++sequence) });
+    return { kind: "create", path, entryKind: kind };
+  }
+
+  function remove(path: string): OptimisticTreeMutation {
+    if (entries.get(path)?.kind === "directory") {
+      for (const existing of entries.keys()) {
+        if (existing.startsWith(`${path}/`)) entries.delete(existing);
+      }
+    }
+    entries.delete(path);
+    return { kind: "delete", path };
+  }
+
+  function move(from: string, to: string): OptimisticTreeMutation {
+    const source = entries.get(from);
+    if (!source || entries.has(to)) throw new Error(`Cannot move ${from} to ${to}`);
+    for (const [path, entry] of Array.from(entries)) {
+      if (path !== from && !path.startsWith(`${from}/`)) continue;
+      entries.delete(path);
+      entries.set(to + path.slice(from.length), entry);
+    }
+    return { kind: "move", moves: [{ from, to, entryKind: source.kind }] };
   }
 
   const adapter: FileSystemAdapter = {
-    workspaceId: "harness-demo",
-    writable,
-    git,
-    indexed: {
-      snapshot,
-      subscribePatches(listener) {
-        patchListeners.add(listener);
-        return () => {
-          patchListeners.delete(listener);
-        };
-      },
-      async requestResync() {
-        snapshot.set(buildSnapshot());
-      },
-    },
+    workspaceId,
+    writable: createSubscribable(true),
+    git: options?.git ? createSubscribable(options.git) : undefined,
+    indexed: source.indexed,
     async listFiles() {
-      return Array.from(entriesMap.keys());
+      return Array.from(entries.keys());
     },
     async readText(path) {
-      return `// ${path}\nexport const ok = true;\n`;
+      return entries.has(path) ? `// ${path}\nexport const ok = true;\n` : undefined;
     },
-    async createFile(path) {
-      const baseRevision = revision;
-      revision += 1;
-      entriesMap.set(path, "file");
-      emitPatch({ kind: "create", baseRevision, nextRevision: revision, path, entryKind: "file" });
+    async createFile(path, _content, edit) {
+      source.publishEdits([create(path, "file")], edit);
     },
-    async createDirectory(path) {
-      const baseRevision = revision;
-      revision += 1;
-      entriesMap.set(path, "directory");
-      emitPatch({
-        kind: "create",
-        baseRevision,
-        nextRevision: revision,
-        path,
-        entryKind: "directory",
-      });
+    async createDirectory(path, edit) {
+      source.publishEdits([create(path, "directory")], edit);
     },
-    async move(from, to) {
-      const baseRevision = revision;
-      revision += 1;
-      const entryKind = entriesMap.get(from) ?? "file";
-      entriesMap.delete(from);
-      entriesMap.set(to, entryKind);
-      emitPatch({
-        kind: "move",
-        baseRevision,
-        nextRevision: revision,
-        moves: [{ from, to, entryKind }],
-      });
+    async move(moves, edit) {
+      return source.commit(moves, ({ from, to }) => move(from, to), edit);
     },
-    async remove(path) {
-      const baseRevision = revision;
-      revision += 1;
-      entriesMap.delete(path);
-      for (const existing of Array.from(entriesMap.keys())) {
-        if (existing.startsWith(`${path}/`)) entriesMap.delete(existing);
-      }
-      emitPatch({ kind: "delete", baseRevision, nextRevision: revision, path });
+    async remove(path, edit) {
+      source.publishEdits([remove(path)], edit);
+    },
+    checkedDelete: {
+      async getIdentities(paths) {
+        return new Map(
+          paths.flatMap((path): [string, string][] => {
+            const entry = entries.get(path);
+            return entry ? [[path, entry.identity]] : [];
+          }),
+        );
+      },
+      async remove(targets, edit) {
+        const replacements: OptimisticTreeMutation[] = [];
+        const recreate = (path: string): void => {
+          if (entries.has(path)) replacements.push(remove(path));
+          replacements.push(create(path, "file"));
+        };
+        const result = source.commit(
+          targets,
+          ({ path, identity }) => {
+            options?.beforeRemove?.(path, recreate);
+            if (entries.get(path)?.identity !== identity) {
+              throw new Error(`${path} changed since it was selected for deletion`);
+            }
+            return remove(path);
+          },
+          edit,
+        );
+        source.publishEdits(replacements);
+        if (options?.refreshDeleteSnapshot) source.publishSnapshot();
+        return result;
+      },
     },
   };
+  return { adapter, publish: source.publishSnapshot };
+}
 
+/** Interactive indexed workspace fixture with compact chains, git badges, and mutations. */
+export function createDemoIndexedTree(): HarnessTreeBundle {
+  const { adapter } = createIndexedFixture("harness-demo", DEMO_PATHS, { git: DEMO_GIT });
   const model = new FileTreeModel({
     initialExpanded: ["src", "src/features", "src/features/editor", "docs"],
   });
-
   return { model, adapter, entryCountLabel: "25 files" };
 }
 
@@ -212,7 +217,7 @@ export function create50kScaleTree(): HarnessTreeBundle {
     readText: async (path) => `// ${path}\n`,
     createFile: async () => {},
     createDirectory: async () => {},
-    move: async () => {},
+    move: async () => ({ status: "completed" }),
     remove: async () => {},
   };
   return { model, adapter, entryCountLabel: "50,000 files" };
@@ -256,8 +261,7 @@ export function createLazyDemoTree(): HarnessTreeBundle {
         remoteAttempts += 1;
         const sub = getState(dir);
         if (remoteAttempts === 1) {
-          sub.set({ status: "error", message: "Connection timed out", retryable: true });
-          return;
+          throw new Error("Connection timed out");
         }
         sub.set({
           status: "loaded",
@@ -273,7 +277,7 @@ export function createLazyDemoTree(): HarnessTreeBundle {
     readText: async (path) => `// ${path}\n`,
     createFile: async () => {},
     createDirectory: async () => {},
-    move: async () => {},
+    move: async () => ({ status: "completed" }),
     remove: async () => {},
   };
 

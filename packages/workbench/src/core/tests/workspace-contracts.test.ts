@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
+import { bindFileSystemAdapter, FileTreeModel } from "../../tree/model";
 import {
   createReplayGate,
   createSubscribable,
-  isOptimisticTreeMutationConfirmed,
   resolveActivationFocus,
   type EditorDocumentAdapter,
   type EditorGroupAdapter,
@@ -41,57 +41,6 @@ function findGroup(node: EditorGroupTreeNode, groupId: string): EditorGroupNode 
     if (found) return found;
   }
   return undefined;
-}
-
-function applyIndexedPatch(
-  snapshot: IndexedTreeSnapshot,
-  patch: IndexedTreePatch,
-): { readonly snapshot: IndexedTreeSnapshot; readonly needsResync: boolean } {
-  if (patch.kind === "reset" || patch.baseRevision !== snapshot.revision) {
-    return { snapshot, needsResync: true };
-  }
-  if (patch.kind === "create") {
-    return {
-      needsResync: false,
-      snapshot: {
-        ...snapshot,
-        revision: patch.nextRevision,
-        entries: snapshot.entries.concat([{ path: patch.path, kind: patch.entryKind }]),
-      },
-    };
-  }
-  if (patch.kind === "delete") {
-    return {
-      needsResync: false,
-      snapshot: {
-        ...snapshot,
-        revision: patch.nextRevision,
-        entries: snapshot.entries.filter((e) => e.path !== patch.path),
-      },
-    };
-  }
-  if (patch.kind === "move") {
-    const moveMap = new Map(patch.moves.map((m) => [m.from, m.to]));
-    return {
-      needsResync: false,
-      snapshot: {
-        ...snapshot,
-        revision: patch.nextRevision,
-        entries: snapshot.entries.map((e) => {
-          const target = moveMap.get(e.path);
-          return target ? { ...e, path: target } : e;
-        }),
-      },
-    };
-  }
-  return {
-    needsResync: false,
-    snapshot: {
-      ...snapshot,
-      revision: patch.nextRevision,
-      entries: snapshot.entries.concat([{ path: patch.to, kind: patch.entryKind }]),
-    },
-  };
 }
 
 describe("Multi-group editor, indexed tree, and terminal replay contracts", () => {
@@ -227,7 +176,7 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
     });
   });
 
-  test("indexed tree patch stream enforces root-loaded settlement, preserves empty dirs, and triggers gap resync", async () => {
+  test("indexed tree patch stream preserves empty directories and triggers gap resync", async () => {
     const initial: IndexedTreeSnapshot = {
       revision: 10,
       entries: [
@@ -238,23 +187,6 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       // Deliberately omit "" to prove root is ALWAYS treated as loaded.
       loadedDirectoryPaths: new Set(["src"]),
     };
-
-    // Pending root-level create must NOT settle early when snapshot omits "" from loadedDirectoryPaths.
-    expect(
-      isOptimisticTreeMutationConfirmed(initial, {
-        kind: "create",
-        path: "README.md",
-        entryKind: "file",
-      }),
-    ).toBe(false);
-
-    // Moving into an unloaded subdirectory counts as settled so mutation intents can finish.
-    expect(
-      isOptimisticTreeMutationConfirmed(initial, {
-        kind: "move",
-        moves: [{ from: "src/old.ts", to: "unloaded/moved.ts", entryKind: "file" }],
-      }),
-    ).toBe(true);
 
     const snapshotStore = createSubscribable<IndexedTreeSnapshot | undefined>(initial);
     const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
@@ -267,7 +199,7 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       readText: async () => "export {};\n",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       indexed: {
         snapshot: snapshotStore,
@@ -286,28 +218,15 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       }),
     };
 
-    const unsubscribe = fsAdapter.indexed!.subscribePatches((patch) => {
-      const current = snapshotStore.getSnapshot();
-      if (!current) return;
-      const result = applyIndexedPatch(current, patch);
-      if (result.needsResync) {
-        void fsAdapter.indexed!.requestResync();
-      } else {
-        snapshotStore.set(result.snapshot);
-      }
-    });
+    const tree = new FileTreeModel();
+    const binding = bindFileSystemAdapter(tree, fsAdapter);
+    expect(tree.index.isDirectoryLoaded("")).toBe(true);
+    expect(tree.index.hasPath("src/empty-dir")).toBe(true);
 
-    // Apply in-order patch creating root README.md -> now root create settles.
     for (const listener of patchListeners) {
       listener({ kind: "create", baseRevision: 10, nextRevision: 11, path: "README.md", entryKind: "file" });
     }
-    expect(
-      isOptimisticTreeMutationConfirmed(snapshotStore.getSnapshot()!, {
-        kind: "create",
-        path: "README.md",
-        entryKind: "file",
-      }),
-    ).toBe(true);
+    expect(tree.index.hasPath("README.md")).toBe(true);
 
     // Out-of-order revision gap triggers resync.
     for (const listener of patchListeners) {
@@ -319,7 +238,7 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       kind: "directory",
     });
     expect(fsAdapter.git?.getSnapshot().directoriesWithChanges.has("src")).toBe(true);
-    unsubscribe();
+    binding.dispose();
   });
 
   test("ordered PTY replay stream handles reconnects and distinguishes view detach from session kill", async () => {

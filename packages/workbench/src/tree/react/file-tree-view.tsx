@@ -3,6 +3,7 @@ import {
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -19,6 +20,11 @@ import {
   type ActivationFocusDecision,
   type FileSystemAdapter,
   type Subscribable,
+  type TreeEditOptions,
+  type TreeDeleteTarget,
+  type TreeEditResult,
+  type OptimisticTreeMutation,
+  type DirEntry,
 } from "../../core/index";
 import { useSubscribable } from "../../core/react/index";
 import { useEnsureFileIconSprite } from "../../icons/sprite-manager";
@@ -29,7 +35,7 @@ import {
   type ContextMenuItem,
   type FilterFieldHandle,
 } from "../../ui/index";
-import { bindFileSystemAdapter, type BoundFileTreeAdapter } from "../adapter-bridge";
+import { bindFileSystemAdapter, retryFileTreeSource, type BoundFileTreeAdapter } from "../adapter-bridge";
 import {
   canMoveInto,
   FileTreeModel,
@@ -40,7 +46,7 @@ import {
   type TreeNavigationKey,
   type TreeRow,
 } from "../tree-model";
-import { ancestorsOf, baseName, joinPath, normalizeTreePath, parentOf } from "../paths";
+import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from "../paths";
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from "./tree-row";
 import { FileTreeViewport } from "./tree-viewport";
 
@@ -52,6 +58,62 @@ const ALWAYS_WRITABLE: Subscribable<boolean> = {
   getSnapshot: () => true,
   subscribe: () => () => {},
 };
+
+const NO_SIBLINGS: ReadonlySet<string> = new Set();
+
+type TreeMove = Extract<OptimisticTreeMutation, { readonly kind: "move" }>["moves"][number];
+
+type DeleteConfirmation =
+  | { readonly kind: "adapter"; readonly targets: readonly TreeDeleteTarget[] }
+  | {
+      readonly kind: "local";
+      readonly targets: readonly { readonly path: string; readonly entry: DirEntry }[];
+    };
+
+function deleteChanged(path: string): Error {
+  return new Error(`${path} changed since it was selected for deletion`);
+}
+
+async function runTreeBatch({
+  model,
+  adapter,
+  active,
+  isWritable,
+  edits,
+  apply,
+}: {
+  readonly model: FileTreeModel;
+  readonly adapter: FileSystemAdapter | undefined;
+  readonly active: Set<AbortController>;
+  readonly isWritable: () => boolean;
+  readonly edits: readonly OptimisticTreeMutation[];
+  readonly apply: (options: TreeEditOptions) => Promise<TreeEditResult> | TreeEditResult;
+}): Promise<TreeEditResult | undefined> {
+  const controller = new AbortController();
+  const checkWritable = (): void => {
+    if (!isWritable()) controller.abort();
+  };
+  active.add(controller);
+  const unsubscribeWritable = adapter?.writable.subscribe(checkWritable);
+  const unsubscribeSource = model.subscribe(checkWritable);
+  const operationId = model.beginOptimistic(edits);
+  checkWritable();
+  let result: TreeEditResult;
+  try {
+    const applied = apply({ operationId, signal: controller.signal });
+    result = "then" in applied ? await applied : applied;
+  } catch (error) {
+    result = { status: "failed", count: 0, error };
+  } finally {
+    unsubscribeWritable?.();
+    unsubscribeSource();
+    active.delete(controller);
+  }
+  const committed = result.status === "completed" ? edits : edits.slice(0, result.count);
+  return model.finishOptimistic(operationId, committed, Boolean(adapter?.indexed || adapter?.lazy))
+    ? result
+    : undefined;
+}
 
 export interface FileTreeViewHandle {
   focus(): void;
@@ -99,6 +161,7 @@ export interface FileTreeViewProps {
     row: TreeEntryRow | null,
     anchor: { readonly x: number; readonly y: number } | HTMLElement,
   ) => void;
+  /** Receives the visible, top-level paths chosen for deletion. */
   readonly onRequestDelete?: (paths: readonly string[]) => void;
   readonly onCreate?: (parent: string, kind: "file" | "directory", name: string) => void | Promise<void>;
   readonly onRename?: (fromPath: string, toPath: string) => void | Promise<void>;
@@ -164,10 +227,12 @@ function lazyDirStatus(
   lazy: NonNullable<FileSystemAdapter["lazy"]>,
   dir: string,
 ): "idle" | "loading" | "loaded" | "error" {
+  const indexStatus = model.index.getDirectoryLoadState(dir).status;
+  if (indexStatus === "error") return indexStatus;
   const adapterStatus = lazy.getDirectoryState(dir).getSnapshot().status;
   if (adapterStatus === "idle" || adapterStatus === "loading") return adapterStatus;
   if (adapterStatus === "error") return "error";
-  return model.index.getDirectoryLoadState(dir).status;
+  return indexStatus;
 }
 
 function isInitialLazyDirPending(
@@ -209,8 +274,25 @@ function hasPendingInitialLazyLoads(
   return false;
 }
 
+function ensureRenameDirectory(
+  model: FileTreeModel,
+  bound: BoundFileTreeAdapter,
+  dir: string,
+): Promise<void> | undefined {
+  if (model.index.getDirectoryLoadState(dir).status === "loaded" && !bound.isDirectoryStale(dir)) {
+    return undefined;
+  }
+  return bound.ensureDirectoryLoaded(dir, { force: true }).then(() => {
+    const load = model.index.getDirectoryLoadState(dir);
+    if (load.status === "error") throw new Error(load.message);
+    if (load.status !== "loaded" || bound.isDirectoryStale(dir)) {
+      throw new Error("The folder changed before rename");
+    }
+  });
+}
+
 function startModelCreate(model: FileTreeModel, parent: string, kind: "file" | "directory"): void {
-  if (parent !== "" && model.index.getKind(parent) !== "directory") return;
+  if (!isTreePath(parent) || (parent !== "" && model.index.getKind(parent) !== "directory")) return;
   if (model.getSnapshot().filter) model.setFilter("");
   model.setDraft({ mode: "create", kind, parent });
 }
@@ -223,7 +305,21 @@ function startModelRename(model: FileTreeModel, path: string): void {
   model.setDraft({ mode: "rename", path });
 }
 
-export function FileTreeView({
+export function FileTreeView(props: FileTreeViewProps) {
+  const workspaceId = props.adapter?.workspaceId;
+  const [scope, setScope] = useState({
+    adapter: props.adapter,
+    model: props.model,
+    workspaceId,
+    generation: 0,
+  });
+  if (scope.adapter !== props.adapter || scope.workspaceId !== workspaceId || scope.model !== props.model) {
+    setScope({ adapter: props.adapter, workspaceId, model: props.model, generation: scope.generation + 1 });
+  }
+  return <WorkspaceFileTreeView key={scope.generation} {...props} />;
+}
+
+function WorkspaceFileTreeView({
   model: externalModel,
   adapter,
   ref,
@@ -267,7 +363,6 @@ export function FileTreeView({
   const filterRef = useRef<FilterFieldHandle | null>(null);
   const hoverOpenTimerRef = useRef<number | undefined>(undefined);
   const hoverOpenDirRef = useRef<string | undefined>(undefined);
-  const optimisticSeqRef = useRef(0);
   const draggingPathsRef = useRef<readonly string[]>([]);
   const touchSuppressClickUntilRef = useRef(0);
   const touchDragRef = useRef<{
@@ -275,15 +370,13 @@ export function FileTreeView({
     pointerId: number;
     startX: number;
     startY: number;
-    rowPath: string;
     element: HTMLElement;
     active: boolean;
     sources: readonly string[];
-    dropTarget: { readonly directory: string; readonly segmentPath?: string } | null;
   } | null>(null);
 
   const [filterVisible, setFilterVisible] = useState(showFilter);
-  const [draggingPaths, setDraggingPaths] = useState<readonly string[]>([]);
+  const [dragOwner, setDragOwner] = useState<string | null>(null);
   const [touchDragging, setTouchDragging] = useState(false);
   const [touchDragY, setTouchDragY] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{
@@ -296,7 +389,8 @@ export function FileTreeView({
     readonly y: number;
     readonly row: TreeEntryRow | null;
   }>({ open: false, x: 0, y: 0, row: null });
-  const [deleteTarget, setDeleteTarget] = useState<readonly string[] | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmation | null>(null);
+  const [deleteError, setDeleteError] = useState<string | undefined>();
   const [deleting, setDeleting] = useState(false);
   const [pendingRename, setPendingRename] = useState<{
     readonly path: string;
@@ -313,11 +407,15 @@ export function FileTreeView({
   }>({ seq: 0, index: -1, behavior: "auto", align: "auto" });
   const focusSeqRef = useRef(0);
   const readOnlyRef = useRef(readOnly);
+  const activeBatches = useRef(new Set<AbortController>());
   const lastSelectedRef = useRef<ReadonlySet<string>>(state.selected);
   const [initialExpandedPaths] = useState<readonly string[]>(() => model.getExpandedPaths());
 
   useLayoutEffect(() => {
     readOnlyRef.current = readOnly;
+    if (readOnly) {
+      for (const batch of activeBatches.current) batch.abort();
+    }
   }, [readOnly]);
 
   useEffect(() => {
@@ -328,10 +426,18 @@ export function FileTreeView({
   }, [onSelectionChange, state.selected]);
 
   const adapterWritable = useSubscribable(adapter?.writable ?? ALWAYS_WRITABLE);
-  const writable = !readOnly && adapterWritable;
+  const writable = !readOnly && adapterWritable && (adapter !== undefined || !state.hasSource);
+  const canDelete =
+    writable && (onRequestDelete !== undefined || !adapter || adapter.checkedDelete !== undefined);
+  const workspaceId = adapter?.workspaceId;
 
   function isCurrentlyWritable(): boolean {
-    return !readOnlyRef.current && (adapter ? adapter.writable.getSnapshot() : true);
+    return (
+      model.isSource(adapter) &&
+      workspaceId === adapter?.workspaceId &&
+      !readOnlyRef.current &&
+      (adapter?.writable.getSnapshot() ?? true)
+    );
   }
 
   function findRowIndexByPath(targetPath: string): number {
@@ -391,9 +497,8 @@ export function FileTreeView({
       try {
         for (const dir of dirs) {
           if (cancelled) return;
-          const needsLoad =
-            model.index.getDirectoryLoadState(dir).status !== "loaded" || bound.isDirectoryStale(dir);
-          if (needsLoad) await bound.ensureDirectoryLoaded(dir, { force: true });
+          const loading = ensureRenameDirectory(model, bound, dir);
+          if (loading) await loading;
         }
         if (
           cancelled ||
@@ -503,16 +608,13 @@ export function FileTreeView({
     setFocusRequest((current) => (current && current.seq === seq ? null : current));
   }
 
-  useEffect(() => {
-    if (!adapter) {
-      boundRef.current = null;
-      return;
-    }
+  useLayoutEffect(() => {
+    if (!adapter) return;
     const bound = bindFileSystemAdapter(model, adapter);
     boundRef.current = bound;
     return () => {
-      bound.dispose();
       boundRef.current = null;
+      queueMicrotask(bound.dispose);
     };
   }, [model, adapter]);
 
@@ -553,11 +655,6 @@ export function FileTreeView({
       model.setExpanded(dirPath, true);
       void boundRef.current?.ensureDirectoryLoaded(dirPath);
     }, HOVER_OPEN_MS);
-  }
-
-  function nextOptimisticId(): string {
-    optimisticSeqRef.current += 1;
-    return `wb-opt-${optimisticSeqRef.current}`;
   }
 
   function toggleDirectory(dirPath: string): void {
@@ -602,6 +699,13 @@ export function FileTreeView({
     }
   }
 
+  function finishEdits(
+    operationId: TreeEditOptions["operationId"],
+    edits: readonly OptimisticTreeMutation[],
+  ): boolean {
+    return model.finishOptimistic(operationId, edits, Boolean(adapter?.indexed || adapter?.lazy));
+  }
+
   async function commitCreate(parent: string, kind: "file" | "directory", name: string): Promise<void> {
     model.setDraft(undefined);
     if (!isCurrentlyWritable()) return;
@@ -614,26 +718,41 @@ export function FileTreeView({
       return;
     }
     const fullPath = joinPath(parent, name);
-    const optId = nextOptimisticId();
-    model.index.applyOptimistic(
-      optId,
-      { kind: "create", path: fullPath, entryKind: kind },
-      { inFlight: Boolean(adapter) },
-    );
-    model.notifyIndexChange();
+    const edit = { kind: "create", path: fullPath, entryKind: kind } satisfies OptimisticTreeMutation;
+    const operationId = model.beginOptimistic([edit]);
     model.select(fullPath, "replace", "keyboard");
     requestRowFocus(fullPath);
-    if (!adapter) return;
     try {
-      if (kind === "directory") await adapter.createDirectory(fullPath);
-      else await adapter.createFile(fullPath, "");
-      model.index.settleOptimistic(optId);
-      model.notifyIndexChange();
+      if (kind === "directory") await adapter?.createDirectory(fullPath, { operationId });
+      if (kind === "file") await adapter?.createFile(fullPath, "", { operationId });
+      if (adapter?.lazy && boundRef.current?.isDirectoryStale(parent)) {
+        await boundRef.current.ensureDirectoryLoaded(parent);
+      }
+      finishEdits(operationId, [edit]);
     } catch (error) {
-      model.index.rollbackOptimistic(optId);
-      model.notifyIndexChange();
-      onError?.(`Unable to create ${name}`, error);
+      if (finishEdits(operationId, [])) onError?.(`Unable to create ${name}`, error);
     }
+  }
+
+  function runBatch(
+    edits: readonly OptimisticTreeMutation[],
+    apply: (options: TreeEditOptions) => Promise<TreeEditResult> | TreeEditResult,
+  ): Promise<TreeEditResult | undefined> {
+    return runTreeBatch({
+      model,
+      adapter,
+      active: activeBatches.current,
+      isWritable: isCurrentlyWritable,
+      edits,
+      apply,
+    });
+  }
+
+  function moveEntries(
+    moves: readonly TreeMove[],
+    edits: readonly OptimisticTreeMutation[],
+  ): Promise<TreeEditResult | undefined> {
+    return runBatch(edits, (options) => adapter?.move(moves, options) ?? { status: "completed" });
   }
 
   async function commitRename(fromPath: string, nextName: string): Promise<void> {
@@ -653,110 +772,71 @@ export function FileTreeView({
       }
       return;
     }
-    const entryKind = model.index.getKind(fromPath) ?? "file";
-    const optId = nextOptimisticId();
-    model.index.applyOptimistic(
-      optId,
-      {
-        kind: "move",
-        moves: [{ from: fromPath, to: toPath, entryKind }],
-      },
-      { inFlight: Boolean(adapter) },
-    );
-    model.notifyIndexChange();
-    model.select(toPath, "replace", "keyboard");
-    requestRowFocus(toPath);
-    if (!adapter) return;
-    try {
-      await adapter.move(fromPath, toPath);
-      model.index.settleOptimistic(optId);
-      model.notifyIndexChange();
-    } catch (error) {
-      model.index.rollbackOptimistic(optId);
-      model.notifyIndexChange({ movedPaths: [{ from: toPath, to: fromPath }] });
-      onError?.(`Unable to rename ${baseName(fromPath)}`, error);
+    const entryKind = model.index.getKind(fromPath);
+    if (!entryKind) return;
+    const edit = {
+      kind: "move",
+      moves: [{ from: fromPath, to: toPath, entryKind }],
+    } satisfies OptimisticTreeMutation;
+    model.select(fromPath, "replace", "keyboard");
+    const outcome = await moveEntries(edit.moves, [edit]);
+    if (!outcome) return;
+    if (outcome.status === "completed") {
+      if (model.getSnapshot().focusedPath === toPath) requestRowFocus(toPath);
+      return;
     }
+    if (model.getSnapshot().focusedPath === fromPath) requestRowFocus(fromPath);
+    if (outcome.status === "failed") onError?.(`Unable to rename ${baseName(fromPath)}`, outcome.error);
   }
 
-  function rollbackOptimisticFrom(optIds: readonly string[], startIndex: number): void {
-    for (let j = startIndex; j < optIds.length; j += 1) {
-      const pendingId = optIds[j];
-      if (pendingId) model.index.rollbackOptimistic(pendingId);
+  async function ensureMoveDestinationReady(directory: string): Promise<boolean> {
+    const bound = boundRef.current;
+    if (!adapter?.lazy || !bound) return true;
+    if (
+      model.index.getDirectoryLoadState(directory).status !== "loaded" ||
+      bound.isDirectoryStale(directory)
+    ) {
+      await bound.ensureDirectoryLoaded(directory);
     }
-  }
-
-  async function ensureMoveDestinationReady(destinationDir: string): Promise<boolean> {
-    if (!adapter?.lazy) return true;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const needsLoad =
-        model.index.getDirectoryLoadState(destinationDir).status !== "loaded" ||
-        Boolean(boundRef.current?.isDirectoryStale(destinationDir));
-      if (!needsLoad) return true;
-      try {
-        await boundRef.current?.ensureDirectoryLoaded(destinationDir, { force: true });
-      } catch (error) {
-        onError?.("Unable to inspect destination folder", error);
-        return false;
-      }
-      if (!isCurrentlyWritable()) return false;
-      const destState = model.index.getDirectoryLoadState(destinationDir);
-      if (destState.status === "loaded" && !boundRef.current?.isDirectoryStale(destinationDir)) {
-        return true;
-      }
-      if (destState.status === "error") {
-        onError?.("Unable to move selected items", new Error(destState.message));
-        return false;
-      }
-    }
-    onError?.("Unable to move selected items", new Error("Destination folder changed before move"));
+    if (!isCurrentlyWritable()) return false;
+    const state = model.index.getDirectoryLoadState(directory);
+    if (state.status === "loaded" && !bound.isDirectoryStale(directory)) return true;
+    const message = state.status === "error" ? state.message : "Destination folder changed before move";
+    onError?.("Unable to move selected items", new Error(message));
     return false;
   }
 
-  async function executeMove(sources: readonly string[], destinationDir: string): Promise<void> {
-    if (!isCurrentlyWritable()) return;
-    const top = topLevelPaths(sources);
-    if (!canMoveInto(top, destinationDir)) return;
-    if (canDrop && !canDrop(top, destinationDir)) return;
-    const moves = top.map((from) => ({
-      from,
-      to: joinPath(destinationDir, baseName(from)),
-      entryKind: model.getEntryKind(from) ?? ("file" as const),
-    }));
-    const seenDestinations = new Set<string>();
-    for (const move of moves) {
-      if (seenDestinations.has(move.to)) {
+  function resolveMoves(sources: readonly string[], directory: string): TreeMove[] | undefined {
+    const moves: TreeMove[] = [];
+    const destinations = new Set<string>();
+    for (const from of sources) {
+      const entryKind = model.getEntryKind(from);
+      if (!entryKind || !isTreePath(from)) {
+        onError?.("Unable to move selected items", new Error(`Unknown source: ${from}`));
+        return undefined;
+      }
+      const to = joinPath(directory, baseName(from));
+      if (destinations.has(to)) {
         onError?.(
-          `Cannot move multiple items named ${baseName(move.to)} into the same folder`,
-          new Error(`Duplicate destination: ${move.to}`),
+          `Cannot move multiple items named ${baseName(to)} into the same folder`,
+          new Error(`Duplicate destination: ${to}`),
         );
-        return;
+        return undefined;
       }
-      seenDestinations.add(move.to);
+      destinations.add(to);
+      moves.push({ from, to, entryKind });
     }
-    if (!onMove) {
-      if (adapter?.lazy && !(await ensureMoveDestinationReady(destinationDir))) return;
-      if (
-        adapter?.lazy &&
-        (model.index.getDirectoryLoadState(destinationDir).status !== "loaded" ||
-          boundRef.current?.isDirectoryStale(destinationDir))
-      ) {
-        onError?.("Unable to move selected items", new Error("Destination folder changed before move"));
-        return;
-      }
-      if (model.index.getDirectoryLoadState(destinationDir).status === "loaded") {
-        const sourceSet = new Set(top);
-        const collision = moves.find((move) => !sourceSet.has(move.to) && model.index.hasPath(move.to));
-        if (collision) {
-          onError?.(
-            `${baseName(collision.to)} already exists in destination`,
-            new Error(`Destination already exists: ${collision.to}`),
-          );
-          return;
-        }
-      }
-    }
+    return moves;
+  }
+
+  async function executeMove(sources: readonly string[], directory: string): Promise<void> {
+    if (!isCurrentlyWritable() || !isTreePath(directory) || !canMoveInto(sources, directory)) return;
+    if (canDrop && !canDrop(sources, directory)) return;
+    if (!onMove && adapter?.lazy && !(await ensureMoveDestinationReady(directory))) return;
+    const moves = resolveMoves(sources, directory);
+    if (!moves) return;
     if (onMove) {
-      if (destinationDir) model.setExpanded(destinationDir, true);
+      if (directory) model.setExpanded(directory, true);
       try {
         await onMove(moves.map(({ from, to }) => ({ from, to })));
       } catch (error) {
@@ -764,129 +844,98 @@ export function FileTreeView({
       }
       return;
     }
-    const optIds: string[] = [];
-    for (const move of moves) {
-      const id = nextOptimisticId();
-      optIds.push(id);
-      model.index.applyOptimistic(id, { kind: "move", moves: [move] }, { inFlight: Boolean(adapter) });
-    }
-    if (destinationDir) model.setExpanded(destinationDir, true);
-    if (!adapter) {
-      model.notifyIndexChange({ movedPaths: moves });
+    const collision = moves.find((move) => model.index.hasPath(move.to));
+    if (collision) {
+      onError?.(
+        `${baseName(collision.to)} already exists in destination`,
+        new Error(`Destination already exists: ${collision.to}`),
+      );
       return;
     }
-    model.notifyIndexChange();
-    const ok = await executeMoveBatch(moves, optIds);
-    if (ok) model.notifyIndexChange({ movedPaths: moves });
+    const edits = moves.map((move): OptimisticTreeMutation => ({ kind: "move", moves: [move] }));
+    if (directory) model.setExpanded(directory, true);
+    const outcome = await moveEntries(moves, edits);
+    if (outcome?.status === "failed") onError?.("Unable to move selected items", outcome.error);
+  }
+
+  function removeTargets(
+    confirmation: DeleteConfirmation,
+    options: TreeEditOptions,
+  ): Promise<TreeEditResult> | TreeEditResult {
+    if (confirmation.kind === "adapter") {
+      const checkedDelete = adapter?.checkedDelete;
+      if (!checkedDelete) throw new Error("Checked deletion is unavailable");
+      return checkedDelete.remove(confirmation.targets, options);
+    }
+    const changed = confirmation.targets.findIndex(
+      ({ path, entry }) => model.index.getConfirmedEntry(path) !== entry,
+    );
+    if (changed === -1) return { status: "completed" };
+    const path = confirmation.targets[changed]?.path ?? "";
+    return { status: "failed", count: changed, error: deleteChanged(path) };
   }
 
   async function confirmDelete(): Promise<void> {
-    if (!deleteTarget || deleteTarget.length === 0) return;
-    if (!isCurrentlyWritable()) {
+    if (!deleteTarget || !isCurrentlyWritable() || deleting) return;
+    setDeleting(true);
+    setDeleteError(undefined);
+    const edits = deleteTarget.targets.map(({ path }): OptimisticTreeMutation => ({ kind: "delete", path }));
+    const outcome = await runBatch(edits, (options) => removeTargets(deleteTarget, options));
+    setDeleting(false);
+    if (outcome?.status !== "failed") {
       setDeleteTarget(null);
       return;
     }
-    const targets = topLevelPaths(deleteTarget);
-    setDeleting(true);
-    const optIds: string[] = [];
-    for (const target of targets) {
-      const id = nextOptimisticId();
-      optIds.push(id);
-      model.index.applyOptimistic(id, { kind: "delete", path: target }, { inFlight: Boolean(adapter) });
+    if (deleteTarget.kind === "adapter") {
+      setDeleteTarget({ kind: "adapter", targets: deleteTarget.targets.slice(outcome.count) });
+    } else {
+      setDeleteTarget({ kind: "local", targets: deleteTarget.targets.slice(outcome.count) });
     }
-    model.notifyIndexChange();
-    const ok = await executeDeleteBatch(targets, optIds);
-    if (!ok) return;
-    model.notifyIndexChange({ removedPaths: targets });
-    setDeleteTarget(null);
-    setDeleting(false);
+    const error = outcome.error;
+    setDeleteError(error instanceof Error ? error.message : "Unable to delete selected items");
+    onError?.("Unable to delete selected items", error);
   }
 
-  function abortInFlightMoves(
-    optIds: readonly string[],
-    startIndex: number,
-    moves: readonly { readonly from: string; readonly to: string }[],
-    completed: number,
-  ): void {
-    rollbackOptimisticFrom(optIds, startIndex);
-    model.notifyIndexChange({ movedPaths: moves.slice(0, completed) });
-    if (completed > 0) void adapter?.indexed?.requestResync();
-  }
-
-  function abortInFlightDeletes(
-    optIds: readonly string[],
-    startIndex: number,
-    targets: readonly string[],
-    completed: number,
-  ): void {
-    rollbackOptimisticFrom(optIds, startIndex);
-    model.notifyIndexChange({ removedPaths: targets.slice(0, completed) });
-    if (completed > 0) void adapter?.indexed?.requestResync();
-    setDeleteTarget(null);
-    setDeleting(false);
-  }
-
-  async function executeMoveBatch(
-    moves: readonly { readonly from: string; readonly to: string }[],
-    optIds: readonly string[],
-  ): Promise<boolean> {
-    if (!adapter) return false;
-    let completed = 0;
-    try {
-      for (let i = 0; i < moves.length; i += 1) {
-        const move = moves[i];
-        if (!move) continue;
-        if (!isCurrentlyWritable()) {
-          abortInFlightMoves(optIds, i, moves, completed);
-          return false;
-        }
-        await adapter.move(move.from, move.to);
-        const doneId = optIds[i];
-        if (doneId) model.index.settleOptimistic(doneId);
-        completed += 1;
-      }
-      return true;
-    } catch (error) {
-      abortInFlightMoves(optIds, completed, moves, completed);
-      onError?.("Unable to move selected items", error);
-      return false;
+  async function captureDeleteTargets(paths: readonly string[]): Promise<DeleteConfirmation> {
+    if (adapter) {
+      const identities = await adapter.checkedDelete?.getIdentities(paths);
+      const targets = paths.map((path) => {
+        const identity = identities?.get(path);
+        if (identity === undefined) throw new Error(`${path} is no longer available for deletion`);
+        return { path, identity };
+      });
+      return { kind: "adapter", targets };
     }
+    const targets = paths.map((path) => {
+      const entry = model.index.getConfirmedEntry(path);
+      if (!entry) throw new Error(`${path} is no longer available for deletion`);
+      return { path, entry };
+    });
+    return { kind: "local", targets };
   }
 
-  async function executeDeleteBatch(targets: readonly string[], optIds: readonly string[]): Promise<boolean> {
-    if (!adapter) return true;
-    let completed = 0;
-    try {
-      for (let i = 0; i < targets.length; i += 1) {
-        const target = targets[i];
-        if (!target) continue;
-        if (!isCurrentlyWritable()) {
-          abortInFlightDeletes(optIds, i, targets, completed);
-          return false;
-        }
-        await adapter.remove(target);
-        const doneId = optIds[i];
-        if (doneId) model.index.settleOptimistic(doneId);
-        completed += 1;
-      }
-      return true;
-    } catch (error) {
-      rollbackOptimisticFrom(optIds, completed);
-      model.notifyIndexChange({ removedPaths: targets.slice(0, completed) });
-      setDeleting(false);
-      if (completed > 0) void adapter.indexed?.requestResync();
-      onError?.("Unable to delete selected items", error);
-      return false;
-    }
-  }
-
-  function requestDeletePaths(paths: readonly string[]): void {
-    if (paths.length === 0) return;
+  async function requestDeletePaths(focusedPath: string | undefined, fromMenu = false): Promise<void> {
+    const current = model.getSnapshot();
+    const visible = collectVisibleEntryPaths(current.rows);
+    const useSelection =
+      current.selected.size > 0 &&
+      (!fromMenu || (focusedPath !== undefined && current.selected.has(focusedPath)));
+    const focused = focusedPath ? [focusedPath] : [];
+    const candidates = useSelection ? Array.from(current.selected) : focused;
+    const paths = topLevelPaths(candidates.filter((path) => visible.has(path)));
+    if (paths.length === 0 || !canDelete || !model.isSource(adapter)) return;
     if (onRequestDelete) {
       onRequestDelete(paths);
       return;
     }
-    setDeleteTarget(paths);
+    try {
+      const targets = await captureDeleteTargets(paths);
+      if (!model.isSource(adapter) || workspaceId !== adapter?.workspaceId) return;
+      setDeleteError(undefined);
+      setDeleteTarget(targets);
+    } catch (error) {
+      onError?.("Unable to prepare selected items for deletion", error);
+    }
   }
 
   function openMenuFor(
@@ -990,16 +1039,8 @@ export function FileTreeView({
       (event.key === "Delete" || event.key === "Backspace") &&
       writable
     ) {
-      const visiblePaths = collectVisibleEntryPaths(state.rows);
-      let targets: string[] = [];
-      if (state.selected.size > 0) {
-        targets = Array.from(state.selected).filter((path) => visiblePaths.has(path));
-      } else if (focusedRow) {
-        targets = [state.focusedPath ?? focusedRow.path];
-      }
-      if (targets.length === 0) return;
       event.preventDefault();
-      requestDeletePaths(targets);
+      void requestDeletePaths(state.focusedPath ?? focusedRow?.path);
       return;
     }
     if ((event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) && focusedRow) {
@@ -1021,36 +1062,21 @@ export function FileTreeView({
     clientY: number,
     sources: readonly string[],
   ): { readonly directory: string; readonly segmentPath?: string } | null {
-    if (typeof document.elementFromPoint !== "function") return null;
-    const hit = document.elementFromPoint(clientX, clientY);
-    if (!hit) return null;
-    const segEl = hit.closest<HTMLElement>("[data-wb-drop-segment]");
-    if (segEl?.dataset.wbDropSegment) {
-      const segPath = segEl.dataset.wbDropSegment;
-      const top = topLevelPaths(sources);
-      if (!canMoveInto(top, segPath) || (canDrop && !canDrop(top, segPath))) return null;
-      return { directory: segPath, segmentPath: segPath };
-    }
-    const rowEl = hit.closest<HTMLElement>("[data-wb-tree-row]");
-    if (rowEl?.dataset.path) {
-      const kind = rowEl.dataset.kind === "directory" ? "directory" : "file";
-      const destDir = targetDirectory(rowEl.dataset.path, kind);
-      const top = topLevelPaths(sources);
-      if (!canMoveInto(top, destDir) || (canDrop && !canDrop(top, destDir))) return null;
-      return { directory: destDir };
-    }
-    const scrollerEl = hit.closest<HTMLElement>("[data-wb-tree-scroller]");
-    const top = topLevelPaths(sources);
-    if (scrollerEl && canMoveInto(top, "") && (!canDrop || canDrop(top, ""))) {
-      return { directory: "" };
-    }
-    return null;
+    const scroller = scrollerRef.current;
+    const hit = scroller?.ownerDocument.elementFromPoint?.(clientX, clientY);
+    if (!scroller || !hit || hit.closest("[data-wb-tree-scroller]") !== scroller) return null;
+    const segmentPath = hit.closest<HTMLElement>("[data-wb-drop-segment]")?.dataset.wbDropSegment;
+    const row = hit.closest<HTMLElement>("[data-wb-tree-row]");
+    const kind = row?.dataset.kind === "directory" ? "directory" : "file";
+    const directory = segmentPath ?? targetDirectory(row?.dataset.path, kind);
+    if (!canMoveInto(sources, directory) || (canDrop && !canDrop(sources, directory))) return null;
+    return { directory, segmentPath };
   }
 
   function clearDragState(): void {
     clearHoverOpen();
     draggingPathsRef.current = [];
-    setDraggingPaths([]);
+    setDragOwner(null);
     setTouchDragging(false);
     setDropTarget(null);
     setTouchDragY(null);
@@ -1063,8 +1089,8 @@ export function FileTreeView({
       event.preventDefault();
       return;
     }
-    draggingPathsRef.current = paths;
-    setDraggingPaths(paths);
+    draggingPathsRef.current = topLevelPaths(paths);
+    setDragOwner(row.path);
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(TREE_DRAG_MIME, JSON.stringify(paths));
   }
@@ -1087,7 +1113,7 @@ export function FileTreeView({
       return;
     }
     if (!canMoveInto(sources, destDir)) return;
-    if (canDrop && !canDrop(topLevelPaths(sources), destDir)) return;
+    if (canDrop && !canDrop(sources, destDir)) return;
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = "move";
@@ -1122,7 +1148,7 @@ export function FileTreeView({
   }
 
   function handleTouchPointerDown(row: TreeEntryRow, event: PointerEvent<HTMLElement>): void {
-    if (!isCurrentlyWritable() || event.pointerType !== "touch") return;
+    if (!isCurrentlyWritable() || event.pointerType !== "touch" || touchDragRef.current) return;
     const el = event.currentTarget;
     el.setAttribute("draggable", "false");
     const pointerId = event.pointerId;
@@ -1137,9 +1163,8 @@ export function FileTreeView({
       }
       current.timer = undefined;
       current.active = true;
-      current.sources = sources;
-      draggingPathsRef.current = sources;
-      setDraggingPaths(sources);
+      current.sources = topLevelPaths(sources);
+      setDragOwner(row.path);
       setTouchDragging(true);
       setTouchDragY(current.startY);
       if (typeof el.setPointerCapture === "function") {
@@ -1155,11 +1180,9 @@ export function FileTreeView({
       pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      rowPath: row.path,
       element: el,
       active: false,
       sources: [],
-      dropTarget: null,
     };
   }
 
@@ -1179,7 +1202,6 @@ export function FileTreeView({
     event.preventDefault();
     setTouchDragY(event.clientY);
     const target = resolveTouchDropTarget(event.clientX, event.clientY, active.sources);
-    active.dropTarget = target;
     setDropTarget(target);
     if (target?.directory) scheduleHoverOpen(target.directory);
     else clearHoverOpen();
@@ -1209,9 +1231,9 @@ export function FileTreeView({
     }
   }
 
-  function handleTouchPointerCancel(): void {
+  function handleTouchPointerCancel(event: PointerEvent<HTMLElement>): void {
     const active = touchDragRef.current;
-    if (!active) return;
+    if (!active || event.pointerId !== active.pointerId) return;
     if (active.timer !== undefined) window.clearTimeout(active.timer);
     active.element.setAttribute("draggable", writable ? "true" : "false");
     touchDragRef.current = null;
@@ -1223,20 +1245,16 @@ export function FileTreeView({
   const firstEntryIndex = state.rows.findIndex((row) => row.type === "entry");
   const tabStopIndex = activeIndex >= 0 ? activeIndex : firstEntryIndex;
 
-  // Park focused, tab-stop, editing/draft, and dragged rows so scroll virtualization never unmounts them.
-  const parkedIndices: number[] = [];
-  for (let i = 0; i < state.rows.length; i += 1) {
-    const row = state.rows[i];
-    if (!row) continue;
-    if (row.type === "draft") {
-      parkedIndices.push(i);
-    } else if (
-      row.type === "entry" &&
-      (row.focused || i === tabStopIndex || row.editing || draggingPaths.includes(row.path))
-    ) {
-      parkedIndices.push(i);
+  const parkedIndices = useMemo(() => {
+    const indices: number[] = [];
+    for (let i = 0; i < state.rows.length; i += 1) {
+      const row = state.rows[i];
+      if (row?.type === "draft") indices.push(i);
+      if (row?.type !== "entry") continue;
+      if (row.focused || i === tabStopIndex || row.editing || dragOwner === row.path) indices.push(i);
     }
-  }
+    return indices;
+  }, [state.rows, tabStopIndex, dragOwner]);
 
   const menuRow = contextMenu.row;
   const baseMenuItems: readonly ContextMenuItem[] =
@@ -1267,12 +1285,10 @@ export function FileTreeView({
             label: "Delete",
             hint: "⌫",
             danger: true,
+            disabled: !canDelete,
             separatorBefore: true,
             testId: "wb-tree-ctx-delete",
-            onSelect: () =>
-              requestDeletePaths(
-                state.selected.has(menuRow.path) ? Array.from(state.selected) : [menuRow.path],
-              ),
+            onSelect: () => void requestDeletePaths(menuRow.path, true),
           },
         ]
       : [];
@@ -1333,7 +1349,7 @@ export function FileTreeView({
         hasEntryTabStop={tabStopIndex >= 0}
         label={label}
         focusModality={state.focusModality}
-        dragging={draggingPaths.length > 0}
+        dragging={dragOwner !== null}
         touchDragging={touchDragging}
         touchDragY={touchDragY}
         directDomUpdates={directDomUpdates}
@@ -1359,7 +1375,7 @@ export function FileTreeView({
             return;
           }
           if (!canMoveInto(sources, "")) return;
-          if (canDrop && !canDrop(topLevelPaths(sources), "")) return;
+          if (canDrop && !canDrop(sources, "")) return;
           event.preventDefault();
           setDropTarget({ directory: "" });
         }}
@@ -1390,14 +1406,11 @@ export function FileTreeView({
             );
           }
           if (row.type !== "entry") {
-            return (
-              <FileTreeStatusRow
-                row={row}
-                onRetry={(dir) => void boundRef.current?.ensureDirectoryLoaded(dir, { force: true })}
-              />
-            );
+            return <FileTreeStatusRow row={row} onRetry={(dir) => retryFileTreeSource(model, dir)} />;
           }
-          const siblings = new Set(model.index.getChildren(parentOf(row.path)).map((e) => e.name));
+          const siblings = row.editing
+            ? new Set(model.index.getChildren(parentOf(row.path)).map((entry) => entry.name))
+            : NO_SIBLINGS;
           return (
             <FileTreeRow
               row={row}
@@ -1475,14 +1488,20 @@ export function FileTreeView({
 
       {!onRequestDelete ? (
         <ConfirmDialog
-          open={deleteTarget !== null && deleteTarget.length > 0}
+          open={(writable || deleting) && deleteTarget !== null && deleteTarget.targets.length > 0}
           title={
-            deleteTarget && deleteTarget.length === 1
-              ? `Delete ${baseName(deleteTarget[0] ?? "")}?`
-              : `Delete ${deleteTarget?.length ?? 0} items?`
+            deleteTarget && deleteTarget.targets.length === 1
+              ? `Delete ${baseName(deleteTarget.targets[0]?.path ?? "")}?`
+              : `Delete ${deleteTarget?.targets.length ?? 0} items?`
           }
-          description="This removes the selected paths from the workspace."
-          confirmLabel="Delete"
+          description="These paths will be removed from the workspace."
+          details={
+            <pre className="wb-tree-delete-paths" aria-label="Paths to delete">
+              {deleteTarget?.targets.map(({ path }) => path).join("\n")}
+            </pre>
+          }
+          error={deleteError}
+          confirmLabel={deleteError ? "Retry" : "Delete"}
           danger
           busy={deleting}
           onConfirm={() => void confirmDelete()}

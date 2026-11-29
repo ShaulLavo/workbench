@@ -1,11 +1,14 @@
 import type {
+  DirectoryLoadState,
   FileTreeSourceAdapter,
+  IndexedTreeSnapshot,
+  IndexedTreePatch,
   LazyInvalidationEvent,
   LazyInvalidationOperation,
 } from "../core/portable-fs.js";
-import { applyLazyOpsToPath, resolveLazyOperations } from "./index-store.js";
+import { createPathRebaser, normalizeLazyOperations } from "./index-store.js";
 import type { FileTreeModel } from "./tree-model.js";
-import { ancestorsOf, normalizeTreePath } from "./paths.js";
+import { ancestorsOf, isTreePath, normalizeTreePath, parentOf } from "./paths.js";
 
 function applyOpsToFilterPaths(
   paths: readonly string[],
@@ -14,11 +17,12 @@ function applyOpsToFilterPaths(
   if (ops.length === 0) return paths.slice();
   const next: string[] = [];
   const seen = new Set<string>();
+  const rebase = createPathRebaser(ops);
   for (const rawPath of paths) {
     const isExplicitDir = rawPath.endsWith("/");
     const normalized = normalizeTreePath(rawPath);
     if (!normalized) continue;
-    const rebased = applyLazyOpsToPath(normalized, ops);
+    const rebased = rebase(normalized);
     if (!rebased || seen.has(rebased)) continue;
     seen.add(rebased);
     next.push(isExplicitDir ? `${rebased}/` : rebased);
@@ -31,23 +35,98 @@ export interface BoundFileTreeAdapter {
   ensureDirectoryLoaded(dirPath: string, options?: { readonly force?: boolean }): Promise<void>;
   /** True when a lazy directory was invalidated while collapsed and has not been reloaded yet. */
   isDirectoryStale(dirPath: string): boolean;
-  /** Stops all snapshot, patch, lazy directory, invalidation, and git subscriptions. */
+  /** Retries an indexed snapshot resync. */
+  requestResync(): Promise<void>;
+  /** Releases source subscriptions after the last view and pending edit are gone. */
   dispose(): void;
 }
 
-/**
- * Binds a `FileTreeModel` to either Mode A (lazy per-directory `FileSystemAdapter.lazy`) or
- * Mode B (indexed snapshot + ordered patch stream `FileSystemAdapter.indexed`) plus optional Git
- * decorations. On patch revision gap or `reset`, automatically triggers `requestResync()`.
- */
+interface SharedBinding {
+  readonly adapter: FileTreeSourceAdapter;
+  readonly workspaceId: string | undefined;
+  readonly binding: BoundFileTreeAdapter;
+  references: number;
+  stopWaitingForEdits?: () => void;
+}
+
+interface LazyDirectory {
+  readonly getState: () => DirectoryLoadState;
+  unsubscribe: () => void;
+  applied?: DirectoryLoadState;
+  generation: number;
+  publication: number;
+  requested: boolean;
+  runningGeneration?: number;
+  inFlight?: Promise<void>;
+}
+
+const bindings = new WeakMap<FileTreeModel, SharedBinding>();
+
+function closeBinding(model: FileTreeModel, owner: SharedBinding): void {
+  bindings.delete(model);
+  owner.stopWaitingForEdits?.();
+  owner.binding.dispose();
+}
+
+function releaseBinding(model: FileTreeModel, owner: SharedBinding): void {
+  if (owner.references > 0 || bindings.get(model) !== owner) return;
+  if (!model.index.hasPendingOptimistic) {
+    closeBinding(model, owner);
+    return;
+  }
+  owner.stopWaitingForEdits ??= model.subscribe(() => releaseBinding(model, owner));
+}
+
+export function retryFileTreeSource(model: FileTreeModel, directory: string): void {
+  const owner = bindings.get(model);
+  if (!owner) return;
+  if (owner.adapter.indexed) {
+    void owner.binding.requestResync();
+    return;
+  }
+  void owner.binding.ensureDirectoryLoaded(directory, { force: true });
+}
+
+/** Binds and shares source subscriptions across views of the same model and workspace. */
 export function bindFileSystemAdapter(
   model: FileTreeModel,
   adapter: FileTreeSourceAdapter,
 ): BoundFileTreeAdapter {
+  let current = bindings.get(model);
+  if (!current || current.adapter !== adapter || current.workspaceId !== adapter.workspaceId) {
+    if (current) closeBinding(model, current);
+    model.connectSource(adapter);
+    current = {
+      adapter,
+      workspaceId: adapter.workspaceId,
+      binding: connectAdapter(model, adapter),
+      references: 0,
+    };
+    bindings.set(model, current);
+  }
+  const owner = current;
+  owner.references += 1;
+  owner.stopWaitingForEdits?.();
+  owner.stopWaitingForEdits = undefined;
+  let released = false;
+  return {
+    ...owner.binding,
+    dispose() {
+      if (released) return;
+      released = true;
+      owner.references -= 1;
+      releaseBinding(model, owner);
+    },
+  };
+}
+
+function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): BoundFileTreeAdapter {
   const cleanups: (() => void)[] = [];
-  const lazyUnsubs = new Map<string, () => void>();
-  const staleLazyDirs = new Set<string>();
+  const lazyDirs = new Map<string, LazyDirectory>();
+  const staleDirs = new Set<string>();
   let handlingInvalidation = false;
+  let syncingExpanded = false;
+  let syncQueued = false;
   let wasFiltering = false;
   let filterListGen = 0;
   let cachedFilterPaths: readonly string[] | undefined;
@@ -67,37 +146,33 @@ export function bindFileSystemAdapter(
     );
   }
 
+  function applyIndexedSnapshot(snapshot: IndexedTreeSnapshot | undefined): void {
+    if (disposed || !snapshot) return;
+    model.replaceSnapshot(snapshot);
+  }
+
+  function requestResync(): Promise<void> {
+    return disposed ? Promise.resolve() : model.requestIndexedResync(adapter);
+  }
+
+  function applyIndexedPatch(patch: IndexedTreePatch): void {
+    if (disposed || model.applyPatch(patch).status !== "resync-required") return;
+    void model.requestIndexedResync(adapter, patch.nextRevision);
+  }
+
   if (adapter.indexed) {
     const indexed = adapter.indexed;
-    const initial = indexed.snapshot.getSnapshot();
-    if (initial) model.replaceSnapshot(initial);
-
-    cleanups.push(
-      indexed.snapshot.subscribe(() => {
-        if (disposed) return;
-        const next = indexed.snapshot.getSnapshot();
-        if (next) model.replaceSnapshot(next);
-      }),
-    );
-
-    cleanups.push(
-      indexed.subscribePatches((patch) => {
-        if (disposed) return;
-        const result = model.applyPatch(patch);
-        if (result.status === "resync-required") {
-          void indexed.requestResync();
-        }
-      }),
-    );
+    applyIndexedSnapshot(indexed.snapshot.getSnapshot());
+    cleanups.push(indexed.snapshot.subscribe(() => applyIndexedSnapshot(indexed.snapshot.getSnapshot())));
+    cleanups.push(indexed.subscribePatches(applyIndexedPatch));
   }
 
   function isDirectoryConfirmedAbsent(dirPath: string): boolean {
     const chain = ancestorsOf(dirPath).concat([dirPath]);
-    for (let i = 0; i < chain.length; i += 1) {
-      const seg = chain[i];
+    for (const seg of chain) {
       if (!seg) continue;
-      const parent = i === 0 ? "" : (chain[i - 1] ?? "");
-      if (staleLazyDirs.has(parent)) return false;
+      const parent = parentOf(seg);
+      if (staleDirs.has(parent)) return false;
       if (model.index.getDirectoryLoadState(parent).status !== "loaded") return false;
       if (model.index.getConfirmedKind(seg) !== "directory") return true;
     }
@@ -106,49 +181,130 @@ export function bindFileSystemAdapter(
 
   function pruneRetiredLazySubscriptions(parentDir: string): void {
     const prefix = parentDir === "" ? "" : `${parentDir}/`;
-    for (const [subDir, unsub] of Array.from(lazyUnsubs.entries())) {
-      if (subDir === "" || subDir === parentDir) continue;
-      if (prefix && !subDir.startsWith(prefix)) continue;
-      if (isDirectoryConfirmedAbsent(subDir)) {
-        unsub();
-        lazyUnsubs.delete(subDir);
-        staleLazyDirs.delete(subDir);
-      }
+    for (const [subDir, slot] of lazyDirs) {
+      if (subDir === "" || subDir === parentDir || !subDir.startsWith(prefix)) continue;
+      if (!isDirectoryConfirmedAbsent(subDir)) continue;
+      slot.unsubscribe();
+      lazyDirs.delete(subDir);
+      staleDirs.delete(subDir);
     }
   }
 
-  function subscribeLazyDir(dirPath: string): void {
-    const lazy = adapter.lazy;
-    const normalized = normalizeTreePath(dirPath);
-    if (!lazy || lazyUnsubs.has(normalized)) return;
-    const stateSub = lazy.getDirectoryState(normalized);
-    const applyState = (): void => {
-      const nextState = stateSub.getSnapshot();
-      model.index.setLazyDirectoryState(normalized, nextState);
-      if (nextState.status === "loaded") pruneRetiredLazySubscriptions(normalized);
-      model.notifyIndexChange();
-    };
-    const unsub = stateSub.subscribe(() => {
-      if (disposed) return;
-      applyState();
-    });
-    lazyUnsubs.set(normalized, unsub);
-    applyState();
+  function publishLazyState(dir: string, slot: LazyDirectory, state: DirectoryLoadState): void {
+    if (disposed || lazyDirs.get(dir) !== slot || slot.applied === state) return;
+    slot.applied = state;
+    model.index.setLazyDirectoryState(dir, state);
+    if (state.status === "loaded") pruneRetiredLazySubscriptions(dir);
+    model.notifyIndexChange();
   }
 
-  async function ensureDirectoryLoaded(
-    dirPath: string,
-    options?: { readonly force?: boolean },
+  function subscribeLazyDir(dir: string, lazy: NonNullable<FileTreeSourceAdapter["lazy"]>): LazyDirectory {
+    const existing = lazyDirs.get(dir);
+    if (existing) return existing;
+    const state = lazy.getDirectoryState(dir);
+    const slot: LazyDirectory = {
+      getState: () => state.getSnapshot(),
+      unsubscribe: () => {},
+      generation: 0,
+      publication: 0,
+      requested: false,
+    };
+    lazyDirs.set(dir, slot);
+    slot.unsubscribe = state.subscribe(() => {
+      slot.publication += 1;
+      if (!slot.inFlight && !staleDirs.has(dir)) publishLazyState(dir, slot, slot.getState());
+    });
+    if (!staleDirs.has(dir)) publishLazyState(dir, slot, slot.getState());
+    return slot;
+  }
+
+  function markDirectoryStale(dir: string): void {
+    const slot = lazyDirs.get(dir);
+    staleDirs.add(dir);
+    if (!slot) return;
+    slot.generation += 1;
+    slot.applied = undefined;
+  }
+
+  async function loadLazyDirectory(
+    lazy: NonNullable<FileTreeSourceAdapter["lazy"]>,
+    dir: string,
+    slot: LazyDirectory,
+    force: boolean,
   ): Promise<void> {
+    const generation = slot.generation;
+    const publication = slot.publication;
+    const before = slot.getState();
+    slot.runningGeneration = generation;
+    publishLazyState(dir, slot, { status: "loading" });
+    let next: DirectoryLoadState;
+    try {
+      await lazy.loadDirectory(dir, force ? { force: true } : undefined);
+      next = slot.getState();
+      if (next.status === "idle" || next.status === "loading") {
+        throw new Error("The directory did not finish loading");
+      }
+      if (
+        staleDirs.has(dir) &&
+        next.status === "loaded" &&
+        next === before &&
+        slot.publication === publication
+      ) {
+        throw new Error("The directory did not publish an updated listing");
+      }
+    } catch (error) {
+      next = {
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+      };
+    }
+    if (disposed || lazyDirs.get(dir) !== slot) return;
+    if (generation !== slot.generation) {
+      slot.requested ||= dir === "" || model.isExpanded(dir);
+      return;
+    }
+    if (next.status === "loaded") {
+      staleDirs.delete(dir);
+    }
+    publishLazyState(dir, slot, next);
+  }
+
+  async function runLazyLoads(
+    lazy: NonNullable<FileTreeSourceAdapter["lazy"]>,
+    dir: string,
+    slot: LazyDirectory,
+    force: boolean,
+  ): Promise<void> {
+    while (slot.requested && !disposed && lazyDirs.get(dir) === slot) {
+      slot.requested = false;
+      await loadLazyDirectory(lazy, dir, slot, force || staleDirs.has(dir));
+    }
+  }
+
+  function ensureDirectoryLoaded(dirPath: string, options?: { readonly force?: boolean }): Promise<void> {
     const lazy = adapter.lazy;
-    if (!lazy || disposed) return;
-    const normalized = normalizeTreePath(dirPath);
-    subscribeLazyDir(normalized);
-    const wasStale = staleLazyDirs.delete(normalized);
-    const force = Boolean(options?.force) || wasStale;
-    const current = lazy.getDirectoryState(normalized).getSnapshot();
-    if (!force && current.status !== "idle") return;
-    await lazy.loadDirectory(normalized, force ? { force: true } : options);
+    const dir = normalizeTreePath(dirPath);
+    if (!lazy || disposed || !isTreePath(dir)) return Promise.resolve();
+    const slot = subscribeLazyDir(dir, lazy);
+    if (slot.inFlight) {
+      if (slot.generation !== slot.runningGeneration) slot.requested = true;
+      return slot.inFlight;
+    }
+    if (!options?.force && !staleDirs.has(dir) && slot.getState().status !== "idle") return Promise.resolve();
+
+    const request = Promise.withResolvers<void>();
+    slot.inFlight = request.promise;
+    slot.requested = true;
+    void runLazyLoads(lazy, dir, slot, Boolean(options?.force)).finally(() => {
+      if (slot.inFlight === request.promise) {
+        slot.inFlight = undefined;
+        slot.runningGeneration = undefined;
+      }
+      request.resolve();
+      syncExpandedLazyDirectories();
+    });
+    return request.promise;
   }
 
   function refreshFilterFiles(options?: { readonly clearOnError?: boolean }): void {
@@ -183,71 +339,89 @@ export function bindFileSystemAdapter(
 
   function syncExpandedLazyDirectories(): void {
     if (disposed || handlingInvalidation) return;
-    const lazy = adapter.lazy;
-    syncLazyFilterSubscription();
-    if (!lazy) return;
+    if (syncingExpanded) {
+      if (!syncQueued) {
+        syncQueued = true;
+        queueMicrotask(() => {
+          syncQueued = false;
+          syncExpandedLazyDirectories();
+        });
+      }
+      return;
+    }
+    syncingExpanded = true;
+    try {
+      syncLazyFilterSubscription();
+      loadExpandedDirectories();
+    } finally {
+      syncingExpanded = false;
+    }
+  }
+
+  function loadExpandedDirectories(): void {
     for (const dir of model.getSnapshot().expanded) {
       const normalized = normalizeTreePath(dir);
       if (!normalized || model.index.getConfirmedKind(normalized) !== "directory") continue;
-      if (!lazyUnsubs.has(normalized) || staleLazyDirs.has(normalized)) {
+      const slot = lazyDirs.get(normalized);
+      if (!slot || (staleDirs.has(normalized) && !slot.applied && !slot.inFlight)) {
         void ensureDirectoryLoaded(normalized);
-        continue;
-      }
-      const adapterState = lazy.getDirectoryState(normalized).getSnapshot();
-      const indexState = model.index.getDirectoryLoadState(normalized);
-      if (adapterState.status !== indexState.status) {
-        model.index.setLazyDirectoryState(normalized, adapterState);
-        model.notifyIndexChange();
       }
     }
   }
 
-  function reloadInvalidatedLazyDirs(event: LazyInvalidationEvent): void {
+  function invalidatedDirectories(event: LazyInvalidationEvent): readonly string[] {
     if (event.reset) {
-      for (const dir of lazyUnsubs.keys()) staleLazyDirs.add(dir);
-      for (const dir of model.getSnapshot().expanded) {
-        const normalized = normalizeTreePath(dir);
-        if (normalized) staleLazyDirs.add(normalized);
-      }
-      staleLazyDirs.add("");
+      return Array.from(
+        new Set([""].concat(Array.from(lazyDirs.keys()), Array.from(model.getSnapshot().expanded))),
+      );
+    }
+    return event.directories.map(normalizeTreePath);
+  }
+
+  function reloadInvalidatedLazyDirs(event: LazyInvalidationEvent, dirs: readonly string[]): void {
+    if (event.reset) {
       void ensureDirectoryLoaded("", { force: true });
       return;
     }
     const expanded = model.getSnapshot().expanded;
-    for (const dir of event.directories) {
-      const normalized = normalizeTreePath(dir);
-      if (normalized === "" || expanded.has(normalized)) {
-        void ensureDirectoryLoaded(normalized, { force: true });
-      } else {
-        staleLazyDirs.add(normalized);
-      }
+    for (const dir of dirs) {
+      if (dir === "" || expanded.has(dir)) void ensureDirectoryLoaded(dir, { force: true });
     }
   }
 
-  function syncFilterPathsForInvalidation(
+  function filterPathsForInvalidation(
     event: LazyInvalidationEvent,
     ops: readonly LazyInvalidationOperation[],
     wasActiveFilter: boolean,
-  ): void {
-    if (!wasActiveFilter || event.reset) {
-      setFilterPaths(undefined);
-      return;
+  ): readonly string[] | undefined {
+    if (!wasActiveFilter || event.reset || !cachedFilterPaths) return undefined;
+    return ops.length > 0 ? applyOpsToFilterPaths(cachedFilterPaths, ops) : cachedFilterPaths;
+  }
+
+  function retireChangedDirectories(ops: readonly LazyInvalidationOperation[]): void {
+    if (ops.length === 0) return;
+    const rebase = createPathRebaser(ops);
+    for (const [dir, slot] of lazyDirs) {
+      if (rebase(dir) === dir) continue;
+      slot.unsubscribe();
+      lazyDirs.delete(dir);
+      staleDirs.delete(dir);
     }
-    if (!cachedFilterPaths || ops.length === 0) return;
-    setFilterPaths(applyOpsToFilterPaths(cachedFilterPaths, ops));
   }
 
   function handleLazyInvalidation(event: LazyInvalidationEvent): void {
     if (disposed) return;
     const wasActiveFilter = model.getSnapshot().filter.trim().length > 0;
-    const ops = event.reset ? [] : resolveLazyOperations(event);
+    const operations = normalizeLazyOperations(event.operations);
+    const dirs = invalidatedDirectories(event);
+    retireChangedDirectories(operations);
+    for (const dir of dirs) markDirectoryStale(dir);
     handlingInvalidation = true;
     try {
       filterListGen += 1;
-      syncFilterPathsForInvalidation(event, ops, wasActiveFilter);
-      model.index.applyLazyInvalidation(event);
-      model.notifyIndexChange(ops.length > 0 ? { operations: ops } : undefined);
-      reloadInvalidatedLazyDirs(event);
+      cachedFilterPaths = filterPathsForInvalidation(event, operations, wasActiveFilter);
+      model.applyLazyInvalidation({ ...event, operations }, cachedFilterPaths);
+      reloadInvalidatedLazyDirs(event, dirs);
     } finally {
       handlingInvalidation = false;
     }
@@ -261,15 +435,15 @@ export function bindFileSystemAdapter(
     const lazy = adapter.lazy;
     cleanups.push(model.subscribe(syncExpandedLazyDirectories));
     cleanups.push(lazy.subscribeInvalidation(handleLazyInvalidation));
-    subscribeLazyDir("");
     void ensureDirectoryLoaded("");
     syncExpandedLazyDirectories();
   }
 
   return {
     ensureDirectoryLoaded,
+    requestResync,
     isDirectoryStale(dirPath) {
-      return staleLazyDirs.has(normalizeTreePath(dirPath));
+      return staleDirs.has(normalizeTreePath(dirPath));
     },
     dispose() {
       disposed = true;
@@ -277,8 +451,9 @@ export function bindFileSystemAdapter(
       setFilterPaths(undefined);
       for (const cleanup of cleanups) cleanup();
       cleanups.length = 0;
-      for (const unsub of lazyUnsubs.values()) unsub();
-      lazyUnsubs.clear();
+      for (const slot of lazyDirs.values()) slot.unsubscribe();
+      lazyDirs.clear();
+      staleDirs.clear();
     },
   };
 }

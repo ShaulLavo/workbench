@@ -1,16 +1,17 @@
 export {
-  isOptimisticTreeMutationConfirmed,
   type DirEntry,
   type DirectoryLoadState,
   type EntryKind,
   type FileTreeGitState,
   type FileTreeSourceAdapter,
   type GitStatusCode,
+  type IndexedTreeDelta,
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
   type LazyInvalidationEvent,
   type LazyInvalidationOperation,
   type OptimisticTreeMutation,
+  type TreeOperationId,
 } from "../core/portable-fs.js";
 export { bindFileSystemAdapter, type BoundFileTreeAdapter } from "./adapter-bridge.js";
 export {

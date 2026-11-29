@@ -28,7 +28,7 @@ describe("Vibe-builder adapter contracts", () => {
         files.set(path, typeof content === "string" ? content : "");
       },
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async (path) => {
         files.delete(path);
       },

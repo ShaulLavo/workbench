@@ -27,7 +27,7 @@ test("vibe-builder starter kit runs the complete workbench loop in under 300 lin
       readonly createVibeBuilderBackend: () => {
         readonly fs: {
           createDirectory(p: string): Promise<void>;
-          move(from: string, to: string): Promise<void>;
+          move(targets: readonly { from: string; to: string }[]): Promise<unknown>;
           remove(p: string): Promise<void>;
           readText(p: string): Promise<string | undefined>;
           readonly indexed?: {
@@ -46,7 +46,7 @@ test("vibe-builder starter kit runs the complete workbench loop in under 300 lin
       backendCheck.fs.indexed?.snapshot
         .getSnapshot()
         ?.entries.some((e) => e.path === "src/empty-dir" && e.kind === "directory") ?? false;
-    await backendCheck.fs.move("src/routes", "src/pages");
+    await backendCheck.fs.move([{ from: "src/routes", to: "src/pages" }]);
     const movedText = await backendCheck.fs.readText("src/pages/pricing.tsx");
     const oldText = await backendCheck.fs.readText("src/routes/pricing.tsx");
     await backendCheck.fs.remove("src/pages");

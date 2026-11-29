@@ -1,5 +1,6 @@
 export * from "./adapters/editor.js";
 export * from "./adapters/fs.js";
+export { createIndexedTreeSource } from "./indexed-tree-source.js";
 export * from "./adapters/hotkeys.js";
 export * from "./adapters/layout.js";
 export * from "./adapters/lsp.js";
