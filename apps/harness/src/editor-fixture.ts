@@ -15,6 +15,26 @@ import type {
 } from "@shaulavo/workbench/core";
 import type { ComposerMentionItem, ComposerSlashCommand } from "@shaulavo/workbench/editor/composer";
 import { applyTabPlacement } from "@shaulavo/workbench/editor/groups";
+import { createHighlightingService, type HighlightingThemeSource } from "@singapore-editor/highlighting";
+
+export const HARNESS_IMPORTED_THEME: HighlightingThemeSource = {
+  current: () => ({ format: "vscode", id: "workbench-harness" }),
+};
+
+export const HARNESS_IMPORTED_HIGHLIGHTING = createHighlightingService({
+  resolveTheme: async (name) => ({
+    name,
+    type: "dark",
+    tokenColors: [
+      { scope: "source.css.scss variable", settings: { foreground: "#0397a7" } },
+      { scope: "string", settings: { foreground: "#a65b27" } },
+    ],
+  }),
+});
+
+import.meta.hot?.dispose(() => {
+  void HARNESS_IMPORTED_HIGHLIGHTING.dispose();
+});
 
 function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
   let value = initial;
@@ -90,6 +110,10 @@ const INITIAL_DOCS: Readonly<Record<string, { readonly text: string; readonly la
       "}",
       "",
     ].join("\n"),
+  },
+  "src/card.scss": {
+    languageId: "scss",
+    text: "$accent: red;\n.card { color: $accent; }\n",
   },
   "package.json": {
     languageId: "json",
@@ -184,6 +208,14 @@ export function createHarnessEditorBundle(): HarnessEditorBundle {
       path: "CLAUDE.md",
       label: "CLAUDE.md",
       title: "CLAUDE.md",
+    },
+    {
+      id: "src/card.scss",
+      documentId: "src/card.scss",
+      kind: "file",
+      path: "src/card.scss",
+      label: "card.scss",
+      title: "src/card.scss",
     },
   ];
 

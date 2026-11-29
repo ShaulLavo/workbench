@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful main push CI run that built and verified the release candidate
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  id-token: write
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" | jq -e '
+            .path == ".github/workflows/ci.yml" and .event == "push" and
+            .head_branch == "main" and .conclusion == "success" and
+            .head_repository.full_name == .repository.full_name
+          '
+      - uses: actions/download-artifact@v4
+        with:
+          name: workbench-release-candidate
+          path: release-candidate
+          run-id: ${{ inputs.ci_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - name: Verify candidate and select tarball
+        id: candidate
+        env:
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        working-directory: release-candidate
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, readFileSync } from 'node:fs';
+
+          const manifest = JSON.parse(readFileSync('candidate-manifest.json', 'utf8'));
+          const record = JSON.parse(readFileSync('pack-check-record.json', 'utf8'));
+          const tarball = `shaulavo-workbench-${manifest.packageVersion}.tgz`;
+          if (manifest.ciRunId !== process.env.CI_RUN_ID || manifest.workflowEvent !== 'push' ||
+              manifest.packageName !== '@shaulavo/workbench' || !/^\d+\.\d+\.\d+$/.test(manifest.packageVersion) ||
+              manifest.tarballFile !== tarball || manifest.dirty !== false || record.verifiedSha256 !== manifest.sha256) {
+            throw new Error('Release candidate metadata does not match the verified CI artifact');
+          }
+          const sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex');
+          if (sha256 !== record.verifiedSha256) throw new Error('Release candidate digest does not match');
+          appendFileSync(process.env.GITHUB_OUTPUT, `tarball=${tarball}\n`);
+          JS
+      - name: Publish verified tarball to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ steps.candidate.outputs.tarball }}
+        working-directory: release-candidate
+        run: |
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            echo '::error::The NPM_TOKEN Actions secret is required to publish @shaulavo/workbench.'
+            exit 1
+          fi
+          npm publish "./$TARBALL" --access public --provenance --ignore-scripts
