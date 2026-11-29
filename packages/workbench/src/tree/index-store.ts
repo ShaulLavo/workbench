@@ -2,6 +2,7 @@ import {
   type DirEntry,
   type DirectoryLoadState,
   type EntryKind,
+  type IndexedTreeDelta,
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
   type LazyInvalidationEvent,
@@ -60,6 +61,21 @@ export function treeMutationItems(mutations: readonly OptimisticTreeMutation[]):
     for (const move of mutation.moves) items.push({ ...move, kind: "move" });
   }
   return items;
+}
+
+function snapshotChanges(snapshot: IndexedTreeSnapshot, current: number): readonly IndexedTreeDelta[] {
+  const changes = snapshot.changes;
+  if (!changes || snapshot.revision <= current) return [];
+  const start = changes.findIndex((change) => change.nextRevision > current);
+  if (start < 0) return [];
+
+  const unseen = changes.slice(start);
+  let revision = current;
+  for (const change of unseen) {
+    if (change.baseRevision !== revision || change.nextRevision <= revision) return [];
+    revision = change.nextRevision;
+  }
+  return revision === snapshot.revision ? unseen : [];
 }
 
 export type PatchApplyResult =
@@ -504,6 +520,10 @@ export class FileTreeIndex {
     return this.activeKinds().size;
   }
 
+  get hasPendingOptimistic(): boolean {
+    return this.pendingOptimistic.size > 0;
+  }
+
   getPendingOptimistic(): readonly PendingOptimisticEntry[] {
     return Array.from(this.pendingOptimistic.values(), ({ id, items, confirmedCount }) => ({
       id,
@@ -623,15 +643,26 @@ export class FileTreeIndex {
     this.replacePreparedInput(prepareFileTreeInput([]));
   }
 
-  /** Applies a snapshot from the current workspace without moving its revision backwards. */
-  replaceSnapshot(snapshot: IndexedTreeSnapshot): boolean {
+  /** Replaces the confirmed index and acknowledges ordered edits included in the snapshot. */
+  replaceSnapshot(
+    snapshot: IndexedTreeSnapshot,
+    onChanges?: (items: readonly TreeMutationItem[]) => void,
+  ): boolean {
     if (snapshot.revision < this.revision) return false;
-    this.replacePreparedInput(
-      prepareFileTreeInput(snapshot.entries, {
-        revision: snapshot.revision,
-        loadedDirectoryPaths: snapshot.loadedDirectoryPaths,
-      }),
-    );
+    const prepared = prepareFileTreeInput(snapshot.entries, {
+      revision: snapshot.revision,
+      loadedDirectoryPaths: snapshot.loadedDirectoryPaths,
+    });
+    const changes = snapshotChanges(snapshot, this.revision);
+    const confirmed: TreeMutationItem[] = [];
+    for (const change of changes) {
+      const items = treeMutationItems(change.kind === "batch" ? change.mutations : [change]);
+      this.confirmPendingItems(change.operationId, items, matchesIndexedItem);
+      for (const item of items) confirmed.push(item);
+    }
+
+    this.replacePreparedInput(prepared);
+    if (confirmed.length > 0) onChanges?.(confirmed);
     return true;
   }
 

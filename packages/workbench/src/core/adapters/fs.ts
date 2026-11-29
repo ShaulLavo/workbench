@@ -8,6 +8,7 @@ export {
   type FileTreeGitState,
   type FileTreeSourceAdapter,
   type GitStatusCode,
+  type IndexedTreeDelta,
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
   type LazyInvalidationEvent,
@@ -56,7 +57,7 @@ export type FileSystemAdapter = FileTreeSourceAdapter & {
   readText(path: string): Promise<string | undefined>;
   size?(path: string): Promise<number | undefined>;
 
-  /** Publish indexed changes or lazy invalidation before resolving a successful edit. */
+  /** Publish the ordered edit confirmation before resolving, including when indexed updates use a snapshot. */
   createFile(path: string, content?: string | Uint8Array, options?: TreeEditOptions): Promise<void>;
   createDirectory(path: string, options?: TreeEditOptions): Promise<void>;
   /** Check destination collisions, honor cancellation between items, and publish the committed prefix once. */

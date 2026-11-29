@@ -409,3 +409,29 @@ test("preserves tree path state through snapshot confirmation, rollback, and an 
   await expect(page.getByTestId("wb-tree-row-victim")).toHaveCount(0);
   await expect(page.getByTestId("wb-tree-row-closed/sub")).toHaveCount(0);
 });
+
+test("preserves a recovered rename and a later move across view remount", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  await page.goto("/?tree-audit=path-state");
+  const row = (path: string) => page.getByTestId(`wb-tree-row-${path}`);
+  await row("old.ts").focus();
+  await page.keyboard.press("F2");
+  const input = page.getByTestId("wb-tree-inline-input");
+  await input.fill("during-recovery.ts");
+  await input.press("Enter");
+  await expect(row("during-recovery.ts")).toBeVisible();
+
+  const toggle = page.getByRole("button", { name: "Toggle observed tree" });
+  await toggle.click();
+  await expect(row("during-recovery.ts")).toHaveCount(0);
+  await page.getByRole("button", { name: "Recover pending rename" }).click();
+  await toggle.click();
+  await expect(row("during-recovery.ts")).toHaveAttribute("aria-selected", "true");
+
+  await page.getByRole("button", { name: "Publish later move" }).click();
+  await page.getByRole("button", { name: "Finish recovered rename" }).click();
+  await expect(row("old.ts")).toHaveCount(0);
+  await expect(row("during-recovery.ts")).toHaveCount(0);
+  await expect(row("after-recovery.ts")).toHaveAttribute("aria-selected", "true");
+  await expect(row("after-recovery.ts")).toHaveAttribute("tabindex", "0");
+});

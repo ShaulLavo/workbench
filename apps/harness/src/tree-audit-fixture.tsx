@@ -8,6 +8,7 @@ import {
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
   type TreeEditResult,
+  type TreeOperationId,
   type TreeEditOptions,
   type LazyInvalidationEvent,
 } from "@shaulavo/workbench/core";
@@ -203,6 +204,26 @@ function createPathStateTreeFixture() {
     for (const listener of patches) listener(patch);
   };
   const provisional = Promise.withResolvers<TreeEditResult>();
+  const delayedRename = Promise.withResolvers<TreeEditResult>();
+  let delayedRenameId: TreeOperationId | undefined;
+
+  function publishRename(from: string, to: string, operationId: TreeOperationId | undefined): void {
+    const current = snapshot.getSnapshot();
+    snapshot.set({
+      ...current,
+      revision: current.revision + 1,
+      entries: current.entries.map((entry) => (entry.path === from ? { ...entry, path: to } : entry)),
+      changes: [
+        {
+          kind: "move",
+          moves: [{ from, to, entryKind: "file" }],
+          baseRevision: current.revision,
+          nextRevision: current.revision + 1,
+          operationId,
+        },
+      ],
+    });
+  }
   const firstResync = Promise.withResolvers<void>();
   const resyncRequests = createSubscribable(0);
   const { adapter: base } = createIndexedFixture("tree-audit-path-state", paths);
@@ -224,22 +245,30 @@ function createPathStateTreeFixture() {
         else snapshot.set({ ...initial, revision: 3 });
       },
     },
-    async move(moves) {
+    async move(moves, edit) {
       const move = moves[0];
       if (!move) return { status: "completed" };
       if (move.from === "folder") return provisional.promise;
-      const current = snapshot.getSnapshot();
-      snapshot.set({
-        ...current,
-        revision: current.revision + 1,
-        entries: current.entries.map((entry) =>
-          entry.path === move.from ? { ...entry, path: move.to } : entry,
-        ),
-      });
+      if (move.to === "during-recovery.ts") {
+        delayedRenameId = edit?.operationId;
+        return delayedRename.promise;
+      }
+      publishRename(move.from, move.to, edit?.operationId);
       return { status: "completed" };
     },
   };
-  return { initial, snapshot, publishPatch, provisional, adapter, firstResync, resyncRequests };
+  return {
+    initial,
+    snapshot,
+    publishPatch,
+    provisional,
+    adapter,
+    firstResync,
+    resyncRequests,
+    delayedRename,
+    publishRecoveredRename: () => publishRename("old.ts", "during-recovery.ts", delayedRenameId),
+    publishLaterMove: () => publishRename("during-recovery.ts", "after-recovery.ts", undefined),
+  };
 }
 
 function PathStateTree() {
@@ -266,6 +295,15 @@ function PathStateTree() {
           Fail indexed recovery
         </button>
         <output data-testid="indexed-resync-requests">{resyncRequests}</output>
+        <button type="button" onClick={fixture.publishRecoveredRename}>
+          Recover pending rename
+        </button>
+        <button type="button" onClick={fixture.publishLaterMove}>
+          Publish later move
+        </button>
+        <button type="button" onClick={() => fixture.delayedRename.resolve({ status: "completed" })}>
+          Finish recovered rename
+        </button>
         <button type="button" onClick={() => setMounted((value) => !value)}>
           Toggle observed tree
         </button>

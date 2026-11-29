@@ -37,7 +37,7 @@ export interface BoundFileTreeAdapter {
   isDirectoryStale(dirPath: string): boolean;
   /** Retries an indexed snapshot resync. */
   requestResync(): Promise<void>;
-  /** Stops all snapshot, patch, lazy directory, invalidation, and git subscriptions. */
+  /** Releases source subscriptions after the last view and pending edit are gone. */
   dispose(): void;
 }
 
@@ -46,6 +46,7 @@ interface SharedBinding {
   readonly workspaceId: string | undefined;
   readonly binding: BoundFileTreeAdapter;
   references: number;
+  stopWaitingForEdits?: () => void;
 }
 
 interface LazyDirectory {
@@ -60,6 +61,21 @@ interface LazyDirectory {
 }
 
 const bindings = new WeakMap<FileTreeModel, SharedBinding>();
+
+function closeBinding(model: FileTreeModel, owner: SharedBinding): void {
+  bindings.delete(model);
+  owner.stopWaitingForEdits?.();
+  owner.binding.dispose();
+}
+
+function releaseBinding(model: FileTreeModel, owner: SharedBinding): void {
+  if (owner.references > 0 || bindings.get(model) !== owner) return;
+  if (!model.index.hasPendingOptimistic) {
+    closeBinding(model, owner);
+    return;
+  }
+  owner.stopWaitingForEdits ??= model.subscribe(() => releaseBinding(model, owner));
+}
 
 export function retryFileTreeSource(model: FileTreeModel, directory: string): void {
   const owner = bindings.get(model);
@@ -78,7 +94,7 @@ export function bindFileSystemAdapter(
 ): BoundFileTreeAdapter {
   let current = bindings.get(model);
   if (!current || current.adapter !== adapter || current.workspaceId !== adapter.workspaceId) {
-    current?.binding.dispose();
+    if (current) closeBinding(model, current);
     model.connectSource(adapter);
     current = {
       adapter,
@@ -90,6 +106,8 @@ export function bindFileSystemAdapter(
   }
   const owner = current;
   owner.references += 1;
+  owner.stopWaitingForEdits?.();
+  owner.stopWaitingForEdits = undefined;
   let released = false;
   return {
     ...owner.binding,
@@ -97,9 +115,7 @@ export function bindFileSystemAdapter(
       if (released) return;
       released = true;
       owner.references -= 1;
-      if (owner.references > 0 || bindings.get(model) !== owner) return;
-      bindings.delete(model);
-      owner.binding.dispose();
+      releaseBinding(model, owner);
     },
   };
 }

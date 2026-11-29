@@ -33,6 +33,8 @@ export interface IndexedTreeSnapshot {
   readonly revision: number;
   readonly entries: readonly { readonly path: string; readonly kind: EntryKind }[];
   readonly loadedDirectoryPaths: ReadonlySet<string>;
+  /** A contiguous suffix of committed changes when this snapshot replaces unseen patches. */
+  readonly changes?: readonly IndexedTreeDelta[];
 }
 
 /** Identifies one tree edit batch across a view remount and adapter publication. */
@@ -56,18 +58,17 @@ export type OptimisticTreeMutation =
     }
   | { readonly kind: "delete"; readonly path: string };
 
-/** Ordered patches advance a snapshot's revision. Publish bulk edits as one batch. */
-export type IndexedTreePatch =
-  | ((
-      | OptimisticTreeMutation
-      | { readonly kind: "batch"; readonly mutations: readonly OptimisticTreeMutation[] }
-    ) & {
-      readonly baseRevision: number;
-      readonly nextRevision: number;
-      /** Tag confirmed mutations from the matching optimistic transaction. */
-      readonly operationId?: TreeOperationId;
-    })
-  | { readonly kind: "reset"; readonly nextRevision: number };
+/** An ordered commit advances the indexed source and identifies matching optimistic edits. */
+export type IndexedTreeDelta = (
+  | OptimisticTreeMutation
+  | { readonly kind: "batch"; readonly mutations: readonly OptimisticTreeMutation[] }
+) & {
+  readonly baseRevision: number;
+  readonly nextRevision: number;
+  readonly operationId?: TreeOperationId;
+};
+
+export type IndexedTreePatch = IndexedTreeDelta | { readonly kind: "reset"; readonly nextRevision: number };
 
 export type LazyInvalidationOperation =
   | { readonly kind: "move"; readonly from: string; readonly to: string }

@@ -5,6 +5,7 @@ export {
   type FileTreeGitState,
   type FileTreeSourceAdapter,
   type GitStatusCode,
+  type IndexedTreeDelta,
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
   type LazyInvalidationEvent,

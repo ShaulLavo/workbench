@@ -497,10 +497,76 @@ describe("@shaulavo/workbench-tree engine", () => {
       revision: 1,
       entries: [{ path: "new.ts", kind: "file" }],
       loadedDirectoryPaths: new Set([""]),
+      changes: [{ ...move, operationId: operation, baseRevision: 0, nextRevision: 1 }],
     });
     model.finishOptimistic(operation, [move], true);
     expect(model.getSelectedPaths()).toEqual(["new.ts"]);
     expect(model.getSnapshot().focusedPath).toBe("new.ts");
+  });
+
+  it("keeps receiving edit confirmations while the last view is unmounted", () => {
+    const paths = new Set(["a.ts"]);
+    const source = createIndexedTreeSource((revision) => ({
+      revision,
+      entries: Array.from(paths, (path) => ({ path, kind: "file" })),
+      loadedDirectoryPaths: new Set([""]),
+    }));
+    const adapter = { indexed: source.indexed, listFiles: async () => Array.from(paths) };
+    const model = new FileTreeModel();
+    const binding = bindFileSystemAdapter(model, adapter);
+    const move = { kind: "move", moves: [{ from: "a.ts", to: "b.ts", entryKind: "file" }] } as const;
+    model.select("a.ts", "replace", "keyboard");
+    const operationId = model.beginOptimistic([move]);
+    binding.dispose();
+
+    paths.delete("a.ts");
+    paths.add("b.ts");
+    source.publishEdits([move], { operationId });
+    const remounted = bindFileSystemAdapter(model, adapter);
+    paths.delete("b.ts");
+    paths.add("c.ts");
+    source.publishEdits([{ kind: "move", moves: [{ from: "b.ts", to: "c.ts", entryKind: "file" }] }]);
+    remounted.dispose();
+    model.finishOptimistic(operationId, [move], true);
+
+    expect(model.index.hasPath("b.ts")).toBe(false);
+    expect(model.index.hasPath("c.ts")).toBe(true);
+    expect(model.getSelectedPaths()).toEqual(["c.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("c.ts");
+
+    source.publishEdits([{ kind: "delete", path: "c.ts" }]);
+    expect(model.index.hasPath("c.ts")).toBe(true);
+  });
+
+  it("replays only unseen ordered transitions from a recovery snapshot", () => {
+    const model = new FileTreeModel({ paths: ["a.ts"] });
+    const move = { kind: "move", moves: [{ from: "a.ts", to: "b.ts", entryKind: "file" }] } as const;
+    model.select("a.ts", "replace", "keyboard");
+    const operationId = model.beginOptimistic([move]);
+    const previous = { ...move, operationId, baseRevision: 0, nextRevision: 1 };
+    model.applyPatch(previous);
+    const snapshot = {
+      revision: 2,
+      entries: [{ path: "c.ts", kind: "file" }],
+      loadedDirectoryPaths: new Set([""]),
+      changes: [
+        previous,
+        {
+          kind: "move",
+          moves: [{ from: "b.ts", to: "c.ts", entryKind: "file" }],
+          baseRevision: 1,
+          nextRevision: 2,
+        },
+      ],
+    } satisfies IndexedTreeSnapshot;
+    expect(model.replaceSnapshot(snapshot)).toBe(true);
+    expect(model.replaceSnapshot(snapshot)).toBe(true);
+    model.finishOptimistic(operationId, [move], true);
+
+    expect(model.index.hasPath("b.ts")).toBe(false);
+    expect(model.index.hasPath("c.ts")).toBe(true);
+    expect(model.getSelectedPaths()).toEqual(["c.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("c.ts");
   });
 
   it("restores provisional move state on the surviving source", () => {

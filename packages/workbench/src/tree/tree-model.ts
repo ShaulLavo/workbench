@@ -902,7 +902,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   replaceSnapshot(snapshot: IndexedTreeSnapshot): boolean {
     const source = this.source;
     if (snapshot.revision < (source?.indexedRecovery?.revision ?? 0)) return false;
-    if (!this.index.replaceSnapshot(snapshot)) return false;
+    if (!this.index.replaceSnapshot(snapshot, (items) => this.applyPathOperations(items))) return false;
     if (source) source.indexedRecovery = undefined;
     this.reconcilePathState();
     this.emit();
@@ -912,13 +912,15 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   applyPatch(patch: IndexedTreePatch): PatchApplyResult {
     const result = this.index.applyPatch(patch);
     if (result.status !== "applied" || patch.kind === "reset") return result;
-    const operations = mutationPathOperations(
-      treeMutationItems(patch.kind === "batch" ? patch.mutations : [patch]),
-    );
-    if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
+    this.applyPathOperations(treeMutationItems(patch.kind === "batch" ? patch.mutations : [patch]));
     this.reconcilePathState();
     this.emit();
     return result;
+  }
+
+  private applyPathOperations(items: readonly TreeMutationItem[]): void {
+    const operations = mutationPathOperations(items);
+    if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
   }
 
   applyLazyInvalidation(event: LazyInvalidationEvent, filterPaths: readonly string[] | undefined): void {
@@ -944,23 +946,20 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     const pending = this.index.finishOptimistic(id, local);
     if (!pending) return false;
     const items = treeMutationItems(edits);
-    const committed = confirmedBySource
-      ? items.slice(pending.confirmedCount).filter((edit) => edit.kind === "move")
-      : items;
-    const committedOperations = mutationPathOperations(committed);
+    const committedOperations = confirmedBySource ? [] : mutationPathOperations(items);
     const rejectedEdits = pending.items.slice(Math.max(items.length, pending.confirmedCount));
     const rollbacks = rollbackPathOperations(rejectedEdits);
-    if (committedOperations.length > 0 || rollbacks.length > 0) {
+    const unsettledSources = moveSources(pending.items.slice(pending.confirmedCount));
+    if (committedOperations.length > 0 || rollbacks.length > 0 || unsettledSources.size > 0) {
       const confirmed = createPathRebaser(committedOperations);
       const restore = createPathRebaser(rollbacks);
-      const rejectedSources = moveSources(rejectedEdits);
       this.rebasePathState((path) => {
         const mapped = confirmed(path);
         if (mapped === undefined || this.hasPathStateTarget(mapped)) return mapped;
         const restored = restore(mapped);
         if (restored === undefined) return undefined;
         if (restored !== mapped) return this.hasPathStateTarget(restored) ? restored : undefined;
-        return containsPath(rejectedSources, mapped) ? undefined : mapped;
+        return containsPath(unsettledSources, mapped) ? undefined : mapped;
       }, true);
     }
     this.emit();
