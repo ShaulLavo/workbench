@@ -509,6 +509,37 @@ describe("@shaulavo/workbench-ui", () => {
     },
   );
 
+  it("cancels an active splitter when its layout adapter is replaced", () => {
+    const commitGeometry = vi.fn();
+    const geometry = createSubscribable(DEFAULT_PANE_GEOMETRY);
+    const first: LayoutAdapter = {
+      geometry,
+      setGeometry: geometry.set,
+      commitGeometry,
+      mobileActivePane: createSubscribable<WorkbenchPaneId>("editor"),
+      setMobileActivePane: () => {},
+    };
+    const next = { ...first, geometry: createSubscribable(DEFAULT_PANE_GEOMETRY) };
+    const view = (layout: LayoutAdapter) => (
+      <DesktopSplitGrid layout={layout} editor="Editor" explorer="Explorer" />
+    );
+    const host = mount(view(first));
+    const splitter = () => host.querySelector('[data-wb-splitter="explorer"]');
+    act(() => {
+      splitter()?.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: 240 }),
+      );
+    });
+    expect(host.querySelector("[data-wb-split-grid]")?.getAttribute("data-wb-dragging")).toBe("true");
+    act(() => activeRoot?.render(view(next)));
+    expect(host.querySelector("[data-wb-split-grid]")?.hasAttribute("data-wb-dragging")).toBe(false);
+    act(() => {
+      splitter()?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: 320 }));
+    });
+    expect(commitGeometry).not.toHaveBeenCalled();
+    expect(geometry.getSnapshot()).toBe(DEFAULT_PANE_GEOMETRY);
+  });
+
   it("fits a preview draft without an explorer and commits only the preview fields", async () => {
     const saved = createSubscribable(DEFAULT_PANE_GEOMETRY);
     const commitGeometry = vi.fn();

@@ -29,8 +29,11 @@ export function createBridgedHarnessPreviewAdapter(variant = "initial"): Preview
     { port: 3000, label: "api" },
   ]);
 
-  const makeUrl = (port: number, path: string): string =>
-    `/preview-bridged.html?port=${port}&path=${encodeURIComponent(path)}&variant=${variant}`;
+  const makeUrl = (port: number, path: string): string => {
+    const params = new URLSearchParams({ port: String(port), path, variant });
+    const document = path === "/toolbar-plain" ? "preview-remote.html" : "preview-bridged.html";
+    return `/${document}?${params}`;
+  };
 
   return {
     kind: "mounted",

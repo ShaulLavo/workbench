@@ -205,7 +205,22 @@ describe("@shaulavo/workbench-preview", () => {
       path: "/settings",
       token,
     });
-    controller.dispose();
+    vi.useFakeTimers();
+    try {
+      controller.onFrameLoad();
+      vi.runOnlyPendingTimers();
+      expect(events).toContainEqual(
+        frameSnapshot(5173, "/settings", {
+          status: "bridgeless",
+          documentGeneration: 2,
+        }),
+      );
+      controller.reload();
+      expect(frame.src).toBe("http://localhost:5173/settings");
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
 
     // Replacing the controller on the same iframe + port mints a distinct token and rejects old acks.
     const events2: PreviewFrameEvent[] = [];
@@ -509,6 +524,48 @@ describe("@shaulavo/workbench-preview", () => {
       servers.set([]);
     });
     expect(host.querySelector('[data-testid="custom-empty"]')).not.toBeNull();
+  });
+
+  it("consumes a cross-port address for a single adapter attachment", async () => {
+    const adapter: PreviewAdapter = {
+      kind: "mounted",
+      servers: createSubscribable([{ port: 5173 }, { port: 3000 }]),
+      whenReady: async () => {},
+      frameUrl: (port, path) => `http://localhost:${port}${path}`,
+      tabUrl: (port, path) => `http://localhost:${port}${path}`,
+      locate: () => ({ port: 3000, path: "/picked" }),
+      attachFrame(frame, port, onEvent, options) {
+        return createBridgelessPreviewController({
+          frame,
+          port,
+          onEvent,
+          frameUrl: adapter.frameUrl,
+          initialPath: options?.initialPath,
+        });
+      },
+    };
+    const other: PreviewAdapter = { ...adapter };
+    const view = (selected: PreviewAdapter) => <PreviewPane adapter={selected} initialPath="/fresh" />;
+    const host = mount(view(adapter));
+    const frame = () => host.querySelector("iframe")?.getAttribute("src");
+    await act(async () => {});
+    expect(frame()).toBe("http://localhost:5173/fresh");
+
+    act(() => {
+      const input = host.querySelector('[data-testid="wb-preview-url-input"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "http://localhost:3000/picked");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+      host.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(frame()).toBe("http://localhost:3000/picked");
+    await act(async () => {
+      activeRoot?.render(<WorkbenchPortalProvider>{view(other)}</WorkbenchPortalProvider>);
+    });
+    await act(async () => {
+      activeRoot?.render(<WorkbenchPortalProvider>{view(adapter)}</WorkbenchPortalProvider>);
+    });
+    expect(frame()).toBe("http://localhost:5173/fresh");
   });
 
   it("delegates Back and Forward using capabilities from the frame's history", async () => {

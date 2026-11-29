@@ -13,7 +13,6 @@ import type {
   PreviewFrameController,
   PreviewFrameEvent,
   PreviewFrameSnapshot,
-  PreviewLocation,
   PreviewServerInfo,
 } from "../core/index";
 import { useSubscribable } from "../core/react/index";
@@ -194,8 +193,12 @@ export function PreviewPane({
     ready: adapter.kind === "none" || servers.length > 0,
     error: null,
   }));
-  const [selection, setSelection] = useState<{ adapter: PreviewAdapter; location: PreviewLocation }>();
-  const requested = selection?.adapter === adapter ? selection.location : undefined;
+  const [selection, setSelection] = useState<{
+    readonly adapter: PreviewAdapter;
+    readonly port: number;
+    readonly initialPath?: string;
+  }>();
+  const requested = selection?.adapter === adapter ? selection : undefined;
   const activeServer = servers.find((srv) => srv.port === requested?.port) ?? servers[0];
   const activePort = activeServer?.port;
   const normalizedInitial = normalizePreviewPath(initialPath);
@@ -219,7 +222,7 @@ export function PreviewPane({
 
   if (session.adapter !== adapter || session.port !== activePort) {
     const firstPort = session.adapter !== adapter || !session.hadPort;
-    const selectedPath = requested?.port === activePort ? requested?.path : undefined;
+    const selectedPath = requested?.port === activePort ? requested?.initialPath : undefined;
     setSession({
       adapter,
       port: activePort,
@@ -227,7 +230,11 @@ export function PreviewPane({
       initialPath: selectedPath ?? (firstPort ? normalizedInitial : "/"),
       hadPort: activePort !== undefined || (session.adapter === adapter && session.hadPort),
     });
-    if (requested && requested.port !== activePort) setSelection(undefined);
+    if (selection && (!requested || requested.port !== activePort)) {
+      setSelection(undefined);
+    } else if (requested?.initialPath !== undefined) {
+      setSelection({ adapter, port: requested.port });
+    }
   }
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -346,7 +353,7 @@ export function PreviewPane({
     const located = /^https?:\/\//i.test(address) ? adapter.locate(address) : undefined;
     if (located && located.port !== activePort) {
       if (!servers.some((server) => server.port === located.port)) return;
-      setSelection({ adapter, location: { ...located, path: normalizePreviewPath(located.path) } });
+      setSelection({ adapter, port: located.port, initialPath: normalizePreviewPath(located.path) });
     } else {
       controllerRef.current?.navigate(normalizePreviewPath(located?.path ?? address));
     }
@@ -382,7 +389,7 @@ export function PreviewPane({
         onChange={(event) => {
           const nextPort = Number(event.target.value);
           if (!Number.isFinite(nextPort)) return;
-          setSelection({ adapter, location: { port: nextPort, path: "/" } });
+          setSelection({ adapter, port: nextPort, initialPath: "/" });
         }}
       >
         {servers.map((srv) => (

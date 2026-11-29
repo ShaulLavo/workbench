@@ -221,6 +221,51 @@ test("address submission opens the located server and path together", async ({ p
   await expect(address).toHaveValue("/api?x=1#top");
 });
 
+test("reloads the toolbar route when its new document has no bridge", async ({ page }, testInfo) => {
+  await page.goto("/?preview-path=%2Fstart");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  const pane = page.locator("[data-wb-preview]");
+  const iframe = page.getByTestId("wb-preview-iframe");
+  const address = page.getByTestId("wb-preview-url-input");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await expect(address).toHaveValue("/start");
+  await address.fill("/toolbar-plain");
+  await address.press("Enter");
+
+  const heading = iframe.contentFrame().locator("#remote-heading");
+  await expect(heading).toHaveText("Remote route: /toolbar-plain");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridgeless");
+  await expect(address).toHaveValue("/toolbar-plain");
+  await page.getByTestId("wb-preview-reload").click();
+  await expect(iframe).toHaveAttribute("src", /preview-remote.html.*path=%2Ftoolbar-plain/);
+  await expect(heading).toHaveText("Remote route: /toolbar-plain");
+});
+
+test("uses the configured path when returning to a previously selected adapter", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/?preview-lifecycle&preview-path=%2Ffresh");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  const pane = page.locator("[data-wb-preview]");
+  const address = page.getByTestId("wb-preview-url-input");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await address.fill("http://preview.test/?port=3000&path=%2Fpicked");
+  await address.press("Enter");
+  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("3000");
+  await expect(address).toHaveValue("/picked");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await address.fill("/latest");
+  await address.press("Enter");
+  await expect(address).toHaveValue("/latest");
+
+  const swap = page.getByTestId("replace-preview-adapter");
+  await swap.click();
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await swap.click();
+  await expect(page.getByTestId("wb-preview-port-select")).toHaveValue("5173");
+  await expect(address).toHaveValue("/fresh");
+});
+
 test("rediscovers the bridge after complete document replacements", async ({ page }, testInfo) => {
   await page.goto("/");
   if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();

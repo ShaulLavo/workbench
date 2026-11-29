@@ -59,7 +59,15 @@ export function DesktopSplitGrid({
   const geometry = useSubscribable(layout.geometry);
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const [space, setSpace] = useState<Space>({ width: 1200, height: 800 });
-  const [drags, setDrags] = useState<Partial<Record<SplitterId, GlobalPaneGeometry | null>>>({});
+  const [drafts, setDrafts] = useState<{
+    readonly layout: LayoutAdapter;
+    readonly generation: number;
+    readonly panes: Partial<Record<SplitterId, GlobalPaneGeometry | null>>;
+  }>({ layout, generation: 0, panes: {} });
+  if (drafts.layout !== layout) {
+    setDrafts({ layout, generation: drafts.generation + 1, panes: {} });
+  }
+  const drags = drafts.panes;
 
   const explorerId = useId();
   const previewId = useId();
@@ -89,14 +97,21 @@ export function DesktopSplitGrid({
   };
   const fitted = fitPaneGeometry(effectiveGeometry, space);
 
+  function setPaneDraft(pane: SplitterId, next: GlobalPaneGeometry | null | undefined): void {
+    setDrafts((previous) => {
+      if (previous.layout !== layout) return previous;
+      return { ...previous, panes: { ...previous.panes, [pane]: next } };
+    });
+  }
+
   function splitterGeometryProps(pane: SplitterId) {
     return {
       geometry: effectiveGeometry,
       onDraggingChange(active: boolean) {
-        setDrags((previous) => ({ ...previous, [pane]: active ? null : undefined }));
+        setPaneDraft(pane, active ? null : undefined);
       },
       onPreviewGeometry(next: GlobalPaneGeometry) {
-        setDrags((previous) => ({ ...previous, [pane]: next }));
+        setPaneDraft(pane, next);
       },
       onCommitGeometry(next: GlobalPaneGeometry) {
         layout.setGeometry(withPaneGeometry(layout.geometry.getSnapshot(), pane, next));
@@ -132,6 +147,7 @@ export function DesktopSplitGrid({
               {explorer}
             </aside>
             <Splitter
+              key={drafts.generation}
               splitter="explorer"
               label="Resize explorer"
               controls={explorerId}
@@ -150,6 +166,7 @@ export function DesktopSplitGrid({
         {preview !== undefined ? (
           <>
             <Splitter
+              key={drafts.generation}
               splitter="preview"
               label="Resize preview"
               controls={previewId}
@@ -175,6 +192,7 @@ export function DesktopSplitGrid({
       {terminal !== undefined ? (
         <>
           <Splitter
+            key={drafts.generation}
             splitter="terminal"
             label="Resize terminal"
             controls={terminalId}

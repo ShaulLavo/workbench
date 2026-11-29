@@ -92,6 +92,7 @@ function createFrameController(
   let bridgeState: BridgeState = { kind: "unavailable" };
   let path = normalizePreviewPath(initialPath);
   let toolbarHistory = [path];
+  let pendingPath: string | undefined;
   let cursor = 0;
 
   function clearBridge(): void {
@@ -129,7 +130,10 @@ function createFrameController(
   }
 
   function publishBridgeLocation(data: BridgeIncomingMessage): void {
-    if (typeof data.path === "string") path = normalizePreviewPath(data.path);
+    if (typeof data.path === "string") {
+      pendingPath = undefined;
+      path = normalizePreviewPath(data.path);
+    }
     toolbarHistory = [path];
     cursor = 0;
     publish("bridged", { canGoBack: data.canGoBack === true, canGoForward: data.canGoForward === true });
@@ -191,6 +195,12 @@ function createFrameController(
       if (disposed) return;
       generation += 1;
       clearBridge();
+      if (pendingPath !== undefined) {
+        path = pendingPath;
+        pendingPath = undefined;
+        toolbarHistory = [path];
+        cursor = 0;
+      }
       if (!bridge) {
         publishBridgeless();
         return;
@@ -208,6 +218,7 @@ function createFrameController(
       if (disposed) return;
       const next = normalizePreviewPath(rawPath);
       if (bridgeState.kind === "connected") {
+        pendingPath = next;
         post(bridgeState.token, { type: "navigate", path: next });
         return;
       }

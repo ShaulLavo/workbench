@@ -97,6 +97,10 @@
         if (data.token !== activeToken) return;
         const replyOrigin = parentOrigin !== "null" ? parentOrigin : "*";
         if (data.type === "navigate" && typeof data.path === "string") {
+          if (data.path === "/toolbar-plain") {
+            location.assign("/preview-remote.html?" + new URLSearchParams({ port, path: data.path }));
+            return;
+          }
           if (historyStack[cursor] !== data.path) {
             historyStack.splice(cursor + 1, historyStack.length, data.path);
             cursor += 1;

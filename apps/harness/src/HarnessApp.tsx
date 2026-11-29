@@ -138,7 +138,9 @@ function readRootTerminalBg(): string {
 }
 
 export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
-  const [layout] = useState<LayoutAdapter>(() => createInMemoryLayoutAdapter());
+  const [originalLayout] = useState(() => createInMemoryLayoutAdapter());
+  const [layout, setLayout] = useState(originalLayout);
+  const originalGeometry = useSubscribable(originalLayout.geometry);
   const [toastStore] = useState(() => createToastStore());
   const mobilePane = useSubscribable(layout.mobileActivePane);
 
@@ -633,6 +635,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const previewPane = (
     <PreviewPane
       adapter={previewMode === "bridged" ? mountedPreview : remotePreview}
+      initialPath={fixtureParams.get("preview-path") ?? undefined}
       toolbarActions={
         <>
           {previewMode === "bridged" && fixtureParams.has("preview-lifecycle") ? (
@@ -717,6 +720,9 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
       className="harness-root"
       data-testid="harness-ready"
       data-host-kind={hostKind}
+      data-original-explorer-width={
+        fixtureParams.has("splitter-lifecycle") ? originalGeometry.explorerWidthPx : undefined
+      }
       data-terminal-attachments={
         terminalLifecycle === "retain" ? JSON.stringify(terminalStats.attachments) : undefined
       }
@@ -736,6 +742,15 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
                   onClick={() => setShowExplorer((shown) => !shown)}
                 >
                   Toggle explorer fixture
+                </button>
+              ) : null}
+              {fixtureParams.has("splitter-lifecycle") ? (
+                <button
+                  type="button"
+                  className="harness-btn"
+                  onClick={() => setLayout(createInMemoryLayoutAdapter())}
+                >
+                  Replace layout fixture
                 </button>
               ) : null}
               <button

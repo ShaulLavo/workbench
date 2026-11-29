@@ -260,3 +260,27 @@ test("layout-splitter-mobile resizes desktop panes and switches/collapses mobile
   await expect(explorerPane).toBeVisible();
   expect((await explorerPane.boundingBox())?.width).toBe(afterDrag?.width);
 });
+
+test("cancels an active splitter when its layout adapter is replaced", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Desktop splitter gesture");
+  await page.goto("/?splitter-lifecycle");
+  const shell = page.getByTestId("harness-ready");
+  const grid = page.locator("[data-wb-split-grid]");
+  const originalWidth = await shell.getAttribute("data-original-explorer-width");
+  const splitter = page.locator('[data-wb-splitter="explorer"]');
+  const box = await splitter.boundingBox();
+  if (!box || !originalWidth) throw new Error("Expected a visible explorer and its layout");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 70, y, { steps: 4 });
+  await expect(grid).toHaveAttribute("data-wb-dragging", "true");
+  await page.getByRole("button", { name: "Replace layout fixture" }).evaluate((button) => {
+    if (button instanceof HTMLButtonElement) button.click();
+  });
+  await page.mouse.up();
+  await expect(grid).not.toHaveAttribute("data-wb-dragging");
+  await expect(shell).toHaveAttribute("data-original-explorer-width", originalWidth);
+});
