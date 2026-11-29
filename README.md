@@ -15,15 +15,22 @@ Install additional peers for the subpaths you import, including `@dnd-kit/*`, `g
 ```tsx
 import "@shaulavo/workbench/reset.css";
 import { TitleBar, ToolPane, WorkbenchShell } from "@shaulavo/workbench";
+import "./workbench.css";
 
 export const App = () => (
-  <WorkbenchShell colorScheme="dark" titleBar={<TitleBar leading="Workspace" />}>
+  <WorkbenchShell theme="custom" colorScheme="dark" titleBar={<TitleBar leading="Workspace" />}>
     <ToolPane title="Files" />
   </WorkbenchShell>
 );
 ```
 
 React entries import styles in `@layer workbench` with default light and dark `--wb-*` custom properties. Setting `theme` on `WorkbenchShell` writes `data-wb-theme` for host-owned CSS. Tailwind v4 hosts import `@shaulavo/workbench/layers.css` before `tailwindcss`, then `@shaulavo/workbench/tailwind.css` for token utilities.
+
+```css
+[data-wb-theme="custom"] {
+  --wb-accent: #a78bfa;
+}
+```
 
 ## Verification
 

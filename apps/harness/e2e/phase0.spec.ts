@@ -72,6 +72,30 @@ test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page }, testI
   expect(errors).toEqual([]);
 });
 
+test("a themed desktop shell keeps touch-sized tree rows on coarse pointers", async ({
+  browser,
+  baseURL,
+}) => {
+  const page = await browser.newPage({ baseURL, hasTouch: true, viewport: { width: 900, height: 800 } });
+  try {
+    await page.goto("/");
+    const shell = page.getByTestId("harness-ready");
+    await expect(shell).toHaveAttribute("data-wb-shell", "desktop");
+    await page.evaluate(() => {
+      document.documentElement.dataset.wbTheme = "custom";
+    });
+    await shell.evaluate((element) => element.setAttribute("data-wb-theme", "custom"));
+    await page.addStyleTag({
+      content: '@layer workbench { [data-wb-theme="custom"] { --wb-tree-row-height: 26px; } }',
+    });
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await expect(shell).toHaveCSS("--wb-tree-row-height", "2.75rem");
+    await expect(page.locator("html")).toHaveCSS("--wb-tree-row-height", "2.75rem");
+  } finally {
+    await page.close();
+  }
+});
+
 test("per-activation touch focus never focuses editor on file-tab tap", async ({ page }, testInfo) => {
   await page.goto("/");
   const editorInput = page.getByTestId("mock-editor-input");
