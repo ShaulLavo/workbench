@@ -104,6 +104,27 @@ test("theme observation uses the embedded document and its media queries", async
   await expect(output).toHaveText("light");
 });
 
+test("theme callbacks settle when they reflect the current scheme onto their host", async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    const { observeWorkbenchTheme, resolveColorScheme }: typeof import("../src/theme-probes") = await import(
+      url
+    );
+    const host = document.body.appendChild(document.createElement("div"));
+    host.style.colorScheme = "light";
+    let notifications = 0;
+    const stop = observeWorkbenchTheme(host, () => {
+      notifications += 1;
+      if (notifications >= 6) stop();
+      host.dataset.observedScheme = resolveColorScheme(host);
+    });
+    host.style.colorScheme = "dark";
+    await new Promise(requestAnimationFrame);
+    stop();
+    return { notifications, scheme: host.dataset.observedScheme };
+  }, probes);
+  expect(result).toEqual({ notifications: 2, scheme: "dark" });
+});
+
 test("terminal colors resolve CSS aliases, wide gamut and missing tokens", async ({ page }) => {
   const warnings: string[] = [];
   page.on("console", (message) => {

@@ -55,6 +55,14 @@ function containsStylesheet(node: Node): boolean {
   );
 }
 
+function attributeChanged(record: MutationRecord): boolean {
+  const { target, attributeName, attributeNamespace, oldValue } = record;
+  if (!attributeName || !("getAttributeNS" in target) || typeof target.getAttributeNS !== "function") {
+    return false;
+  }
+  return target.getAttributeNS(attributeNamespace, attributeName) !== oldValue;
+}
+
 interface ThemeTarget {
   readonly host: Element;
   readonly ancestors: Set<Node>;
@@ -106,6 +114,7 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
     };
     for (const record of records) {
       if (record.type === "attributes") {
+        if (!attributeChanged(record)) continue;
         collectChangedNode(record.target, changed);
         stylesheetChanged ||= isStylesheetNode(record.target);
         continue;
@@ -122,6 +131,7 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
   observer.observe(doc, {
     subtree: true,
     attributes: true,
+    attributeOldValue: true,
     childList: true,
     characterData: true,
   });
