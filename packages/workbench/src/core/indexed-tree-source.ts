@@ -24,6 +24,7 @@ export function createIndexedTreeSource(
     revision = next.revision;
     snapshot = next;
     unpublished = [];
+    recovery = undefined;
     for (const listener of snapshotListeners) listener();
   }
 
@@ -110,12 +111,17 @@ export function createIndexedTreeSource(
         return () => void patchListeners.delete(listener);
       },
       requestResync() {
-        recovery ??= Promise.resolve()
-          .then(publishSnapshot)
-          .finally(() => {
-            recovery = undefined;
-          });
-        return recovery;
+        if (recovery) return recovery;
+        const pending: Promise<void> = Promise.resolve().then(() => {
+          if (recovery !== pending) return;
+          try {
+            publishSnapshot();
+          } finally {
+            if (recovery === pending) recovery = undefined;
+          }
+        });
+        recovery = pending;
+        return pending;
       },
     },
     publishSnapshot,

@@ -450,9 +450,11 @@ function MoveConfirmationTree({ lazy }: { readonly lazy: boolean }) {
 function DelayedIndexedEditTree({
   failSnapshot,
   shared,
+  lateRecovery,
 }: {
   readonly failSnapshot: boolean;
   readonly shared: boolean;
+  readonly lateRecovery: boolean;
 }) {
   const [fixture] = useState(() => {
     let blocked = failSnapshot;
@@ -464,7 +466,7 @@ function DelayedIndexedEditTree({
         beforeSnapshot() {
           const builds = snapshotBuilds.getSnapshot() + 1;
           snapshotBuilds.set(builds);
-          if (blocked || (shared && (builds === 1 || builds === 3))) {
+          if (blocked || (shared && !lateRecovery && (builds === 1 || builds === 3))) {
             throw new Error("Snapshot unavailable");
           }
         },
@@ -482,6 +484,18 @@ function DelayedIndexedEditTree({
       {failSnapshot ? (
         <button type="button" onClick={fixture.allowSnapshot}>
           Allow indexed snapshot
+        </button>
+      ) : null}
+      {lateRecovery ? (
+        <button
+          type="button"
+          onClick={async () => {
+            const first = model.requestIndexedResync(fixture.adapter);
+            await Promise.resolve();
+            await Promise.all([first, other.requestIndexedResync(fixture.adapter)]);
+          }}
+        >
+          Refresh both indexed trees
         </button>
       ) : null}
       <FileTreeView label="Delayed indexed workspace" model={model} adapter={fixture.adapter} />
@@ -506,12 +520,14 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (
     scenario === "delayed-edit" ||
     scenario === "delayed-edit-retry" ||
-    scenario === "delayed-edit-shared"
+    scenario === "delayed-edit-shared" ||
+    scenario === "delayed-edit-late"
   ) {
     return (
       <DelayedIndexedEditTree
         failSnapshot={scenario === "delayed-edit-retry"}
-        shared={scenario === "delayed-edit-shared"}
+        shared={scenario === "delayed-edit-shared" || scenario === "delayed-edit-late"}
+        lateRecovery={scenario === "delayed-edit-late"}
       />
     );
   }

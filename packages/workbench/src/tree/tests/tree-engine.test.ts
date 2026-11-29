@@ -645,6 +645,35 @@ describe("@shaulavo/workbench-tree engine", () => {
     }
   });
 
+  it("starts a fresh recovery for a request made after snapshot delivery", async () => {
+    let builds = 0;
+    const source = createIndexedTreeSource(
+      (revision) => {
+        builds += 1;
+        return { revision, entries: [], loadedDirectoryPaths: new Set([""]) };
+      },
+      { delayed: true },
+    );
+    const adapter = { indexed: source.indexed, listFiles: async () => [] };
+    const modelA = new FileTreeModel();
+    const modelB = new FileTreeModel();
+    const bindingA = bindFileSystemAdapter(modelA, adapter);
+    const bindingB = bindFileSystemAdapter(modelB, adapter);
+    try {
+      const first = bindingA.requestResync();
+      await Promise.resolve();
+      expect(modelB.index.revision).toBe(1);
+
+      const second = bindingB.requestResync();
+      await Promise.all([first, second]);
+      expect(builds).toBe(2);
+      expect(modelB.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+    } finally {
+      bindingA.dispose();
+      bindingB.dispose();
+    }
+  });
+
   it("keeps receiving edit confirmations while the last view is unmounted", () => {
     const paths = new Set(["a.ts"]);
     const source = createIndexedTreeSource((revision) => ({

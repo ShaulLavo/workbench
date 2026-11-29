@@ -491,3 +491,17 @@ test("shares failed snapshot recovery across two indexed trees", async ({ page }
   await expect(page.getByTestId("wb-tree-retry-root")).toHaveCount(0);
   await expect(page.getByTestId("delayed-snapshot-builds")).toHaveText("2");
 });
+
+test("refreshes a second tree after the first recovery snapshot is delivered", async ({ page }, testInfo) => {
+  await page.goto("/?tree-audit=delayed-edit-late");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
+  await page.getByRole("button", { name: "Refresh both indexed trees" }).click();
+  await expect(page.getByTestId("delayed-snapshot-builds")).toHaveText("2");
+  await expect(
+    page.getByRole("tree", { name: "Delayed indexed workspace" }).getByTestId("wb-tree-row-untouched.ts"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("tree", { name: "Second delayed workspace" }).getByTestId("wb-tree-row-untouched.ts"),
+  ).toBeVisible();
+  await expect(page.getByTestId("wb-tree-retry-root")).toHaveCount(0);
+});
