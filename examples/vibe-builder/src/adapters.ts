@@ -61,7 +61,8 @@ const tabFor = (path: string): EditorTabDescriptor => ({
 
 /** In-memory workbench adapters for the example. */
 export function createVibeBuilderBackend(): VibeBuilderBackend {
-  const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: 1 }]));
+  let fileRev = 0;
+  const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: ++fileRev }]));
   const dirs = new Set<string>(["src", "src/routes"]);
   const addParents = (p: string): void => {
     for (let i = p.indexOf("/"); i !== -1; i = p.indexOf("/", i + 1)) dirs.add(p.slice(0, i));
@@ -112,7 +113,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       if (files.has(p) || dirs.has(p)) throw new Error(`${p} already exists`);
       const text = typeof content === "string" ? content : new TextDecoder().decode(content);
       addParents(p);
-      files.set(p, { text, rev: 1 });
+      files.set(p, { text, rev: ++fileRev });
       tree.publishEdits([{ kind: "create", path: p, entryKind: "file" }], options);
     },
     createDirectory: async (p, options) => {
@@ -122,9 +123,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       tree.publishEdits([{ kind: "create", path: p, entryKind: "directory" }], options);
     },
     move: async (moves, options) => tree.commit(moves, ({ from, to }) => move(from, to), options),
-    remove: async (p, options) => {
-      tree.publishEdits([remove(p)], options);
-    },
+    remove: async (p, options) => tree.publishEdits([remove(p)], options),
     checkedDelete: {
       async getIdentities(paths) {
         return new Map(
@@ -136,9 +135,8 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
           }),
         );
       },
-      async remove(targets, options) {
-        return tree.commit(targets, ({ path, identity }) => remove(path, identity), options);
-      },
+      remove: async (targets, options) =>
+        tree.commit(targets, ({ path, identity }) => remove(path, identity), options),
     },
     indexed: tree.indexed,
   };
@@ -150,17 +148,21 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       const e = files.get(id);
       return e ? { text: e.text, revision: String(e.rev), byteLength: e.text.length } : undefined;
     },
-    writeIfUnchanged: async (id, text, expected) => {
+    saveDocument: async (id, text, expected) => {
       const e = files.get(id);
-      if (!e) return { written: false, currentText: undefined, currentRevision: undefined };
-      if (expected !== undefined && expected !== String(e.rev)) {
-        return { written: false, currentText: e.text, currentRevision: String(e.rev) };
+      const currentRevision = e && String(e.rev);
+      if (expected !== currentRevision) {
+        return { written: false, currentText: e?.text, currentRevision };
       }
-      e.text = text;
-      e.rev += 1;
-      return { written: true, nextRevision: String(e.rev) };
+      if (dirs.has(id)) throw new Error(`${id} is a directory`);
+      const rev = ++fileRev;
+      files.set(id, { text, rev });
+      if (!e) {
+        addParents(id);
+        tree.publishEdits([{ kind: "create", path: id, entryKind: "file" }]);
+      }
+      return { written: true, nextRevision: String(rev) };
     },
-    save: async () => undefined,
   };
 
   const groupsState = createSubscribable<EditorGroupsSnapshot>({

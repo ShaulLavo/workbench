@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import type { EditorDocumentAdapter } from "@shaulavo/workbench/core";
 
 test("vibe-builder starter kit runs the complete workbench loop in under 300 lines of adapter glue", async ({
   page,
@@ -25,6 +26,7 @@ test("vibe-builder starter kit runs the complete workbench loop in under 300 lin
     const adaptersUrl = "/src/adapters.ts";
     const mod = (await import(adaptersUrl)) as {
       readonly createVibeBuilderBackend: () => {
+        readonly documents: EditorDocumentAdapter;
         readonly fs: {
           createDirectory(p: string): Promise<void>;
           move(targets: readonly { from: string; to: string }[]): Promise<unknown>;
@@ -53,13 +55,24 @@ test("vibe-builder starter kit runs the complete workbench loop in under 300 lin
     const removedText = await backendCheck.fs.readText("src/pages/pricing.tsx");
     const afterRemove = backendCheck.fs.indexed?.snapshot.getSnapshot()?.entries ?? [];
     const hasLeftover = afterRemove.some((e) => e.path === "src/pages" || e.path.startsWith("src/pages/"));
-    return { hasEmptyDir, movedText, oldText, removedText, hasLeftover };
+    const opened = await backendCheck.documents.loadDocument("src/App.tsx");
+    const replacement = await backendCheck.fs.readText("src/styles.css");
+    if (!opened || replacement === undefined) throw new Error("Missing starter files");
+    await backendCheck.fs.move([
+      { from: "src/App.tsx", to: "src/Original.tsx" },
+      { from: "src/styles.css", to: "src/App.tsx" },
+    ]);
+    const staleSave = await backendCheck.documents.saveDocument("src/App.tsx", "stale text", opened.revision);
+    const persisted = await backendCheck.fs.readText("src/App.tsx");
+    return { hasEmptyDir, movedText, oldText, removedText, hasLeftover, staleSave, replacement, persisted };
   });
   expect(fsCheck.hasEmptyDir).toBe(true);
   expect(fsCheck.movedText).toContain("Pro plan");
   expect(fsCheck.oldText).toBeUndefined();
   expect(fsCheck.removedText).toBeUndefined();
   expect(fsCheck.hasLeftover).toBe(false);
+  expect(fsCheck.staleSave).toMatchObject({ written: false, currentText: fsCheck.replacement });
+  expect(fsCheck.persisted).toBe(fsCheck.replacement);
 
   const isTouch = testInfo.project.name === "webkit-touch";
   if (isTouch) {

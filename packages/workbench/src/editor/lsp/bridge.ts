@@ -9,6 +9,7 @@ import {
   type LspConnectionProvider,
   type LspReconnectOptions,
 } from "@singapore-editor/lsp-plugin";
+import { createPathAwareLspPlugin } from "./document-path";
 
 /**
  * Typed Singapore LSP adapter extending `@shaulavo/workbench-core`'s backend-neutral
@@ -39,7 +40,7 @@ export interface WorkbenchLspPluginOptions {
  */
 export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): LanguageServerPlugin {
   const { adapter, languageId, rootUri } = options;
-  return createLanguageServerAdapterPlugin({
+  const config: LanguageServerAdapterPluginOptions = {
     name: options.name ?? `workbench.lsp.${languageId}`,
     rootUri,
     createTransport: () => {
@@ -51,7 +52,6 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
     },
     reconnect: options.reconnect,
     connectionProvider: options.connectionProvider,
-    documentSync: options.documentSync,
     onConnected: (context) => {
       adapter.onConnected?.(languageId);
       options.onConnected?.(context);
@@ -75,5 +75,23 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
         focus,
       );
     },
-  });
+  };
+  if (options.documentSync?.uriForDocument) {
+    return createLanguageServerAdapterPlugin({ ...config, documentSync: options.documentSync });
+  }
+
+  return createPathAwareLspPlugin((resolvePath) =>
+    createLanguageServerAdapterPlugin({
+      ...config,
+      documentSync: {
+        ...options.documentSync,
+        uriForDocument: ({ documentId }) => {
+          if (documentId === null) return null;
+          const path = resolvePath?.(documentId) ?? documentId;
+          if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path;
+          return adapter.pathToUri(path);
+        },
+      },
+    }),
+  );
 }

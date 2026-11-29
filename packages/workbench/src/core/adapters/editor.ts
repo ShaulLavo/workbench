@@ -18,6 +18,8 @@ export interface DocumentConflict {
   readonly documentId: DocumentId;
   readonly path?: string;
   readonly diskText: string | undefined;
+  /** The observed disk revision, or undefined when the document was removed. */
+  readonly diskRevision: string | undefined;
 }
 
 export interface MoveLockHandle {
@@ -85,17 +87,21 @@ export interface TabPlacement {
   readonly target: TabPlacementTarget;
 }
 
+/** Supply a separate adapter instance for each workspace. */
 export interface EditorDocumentAdapter {
+  /** Publishes external changes to an open document. Workbench owns conflict decisions. */
   getConflict(documentId: DocumentId): Subscribable<DocumentConflict | undefined>;
   loadDocument(documentId: DocumentId): Promise<LoadedDocument | undefined>;
-  writeIfUnchanged(
+  /**
+   * Atomically compare and persist the text. An undefined expected revision matches an absent file.
+   * Return the new revision only after persistence succeeds. If persistence fails, reject without
+   * changing the stored text or revision. On a mismatch, return the current text and revision.
+   */
+  saveDocument(
     documentId: DocumentId,
     text: string,
     expectedRevision: string | undefined,
   ): Promise<WriteOutcome>;
-  save(documentId: DocumentId): Promise<void>;
-  saveAll?(): Promise<void>;
-  resolveConflict?(documentId: DocumentId, choice: "keep-mine" | "take-theirs"): Promise<void>;
   lockPaths?(roots: readonly string[]): Promise<MoveLockHandle>;
   /** Size threshold in bytes (default 2 MiB) above which syntax highlighting and LSP disable cleanly. */
   readonly maxAnalysisBytes?: number;

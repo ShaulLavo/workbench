@@ -30,6 +30,7 @@ import type { EditorPlugin } from "@singapore-editor/core/extensions";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "../code-editor";
 import type { GroupDropEdge } from "./model";
+import { useOpenDocumentDrafts } from "./use-open-drafts";
 
 export interface EditorGroupLayoutProps {
   readonly documents: EditorDocumentAdapter;
@@ -174,9 +175,13 @@ function EditorGroupPane({
     data: { kind: "group-body", groupId: group.id },
   });
   const [focusRequest, setFocusRequest] = useState<{
+    readonly documents: EditorDocumentAdapter;
     readonly decision: ActivationFocusDecision | undefined;
     readonly seq: number;
-  }>({ decision: undefined, seq: 0 });
+  }>({ documents, decision: undefined, seq: 0 });
+  if (focusRequest.documents !== documents) {
+    setFocusRequest({ documents, decision: undefined, seq: 0 });
+  }
 
   const selectedTab = group.tabs.find((t) => t.id === group.selectedTabId) ?? group.tabs[0] ?? null;
   const sortableIds = group.tabs.map((tab) => `tab:${group.id}:${tab.id}`);
@@ -204,7 +209,7 @@ function EditorGroupPane({
                 if (!decision.shouldFocusEditor) {
                   dismissSoftKeyboardOnTouchActivation(decision, target);
                 }
-                setFocusRequest((prev) => ({ decision, seq: prev.seq + 1 }));
+                setFocusRequest((prev) => ({ documents, decision, seq: prev.seq + 1 }));
                 groups.selectTab(group.id, item.id, decision);
               }}
               onClose={(tabId) => groups.closeTabs(group.id, [tabId])}
@@ -277,6 +282,7 @@ export function EditorGroupLayout({
   className,
 }: EditorGroupLayoutProps) {
   const snapshot = useSubscribable(groups.groups);
+  useOpenDocumentDrafts(documents, groups.groups);
   const [draggingTabId, setDraggingTabId] = useState<TabId | null>(null);
   const sensors = useSensors(
     useSensor(NonTouchPointerSensor, {

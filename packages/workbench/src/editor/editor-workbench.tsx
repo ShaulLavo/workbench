@@ -17,6 +17,7 @@ import type { EditorPlugin } from "@singapore-editor/core/extensions";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "./code-editor";
 import { EditorTabBar } from "./editor-tab-bar";
+import { useOpenDocumentDrafts } from "./groups/use-open-drafts";
 
 export interface EditorWorkbenchProps {
   readonly documents: EditorDocumentAdapter;
@@ -81,17 +82,22 @@ export function EditorWorkbench({
   className,
 }: EditorWorkbenchProps) {
   const snapshot = useSubscribable(groups.groups);
+  useOpenDocumentDrafts(documents, groups.groups);
   const targetId = groupId ?? snapshot.activeGroupId;
   const group = findGroupById(snapshot.root, targetId) ?? findFirstGroup(snapshot.root);
   const selectedTab = group.tabs.find((tab) => tab.id === group.selectedTabId) ?? group.tabs[0] ?? null;
 
   const [focusRequest, setFocusRequest] = useState<{
+    readonly documents: EditorDocumentAdapter;
     readonly decision: ActivationFocusDecision | undefined;
     readonly seq: number;
-  }>({ decision: undefined, seq: 0 });
+  }>({ documents, decision: undefined, seq: 0 });
+  if (focusRequest.documents !== documents) {
+    setFocusRequest({ documents, decision: undefined, seq: 0 });
+  }
 
   function handleSelectTab(targetGroupId: GroupId, tabId: TabId, focus: ActivationFocusDecision): void {
-    setFocusRequest((prev) => ({ decision: focus, seq: prev.seq + 1 }));
+    setFocusRequest((prev) => ({ documents, decision: focus, seq: prev.seq + 1 }));
     groups.selectTab(targetGroupId, tabId, focus);
   }
 

@@ -136,11 +136,10 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
         revision: "rev-1",
         byteLength: 16,
       }),
-      writeIfUnchanged: async (_id, _text, expected) =>
+      saveDocument: async (_id, _text, expected) =>
         expected === "rev-1"
           ? { written: true, nextRevision: "rev-2" }
           : { written: false, currentText: "// newer\n", currentRevision: "rev-2" },
-      save: async () => {},
     };
 
     const touchTap = resolveActivationFocus(undefined, "auto", { coarseViewport: true });
@@ -166,11 +165,11 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       "tab:file-1",
     ]);
 
-    await expect(docAdapter.writeIfUnchanged("file:src/app.ts", "next", "rev-1")).resolves.toEqual({
+    await expect(docAdapter.saveDocument("file:src/app.ts", "next", "rev-1")).resolves.toEqual({
       written: true,
       nextRevision: "rev-2",
     });
-    await expect(docAdapter.writeIfUnchanged("file:src/app.ts", "stale", "rev-0")).resolves.toEqual({
+    await expect(docAdapter.saveDocument("file:src/app.ts", "stale", "rev-0")).resolves.toEqual({
       written: false,
       currentText: "// newer\n",
       currentRevision: "rev-2",
