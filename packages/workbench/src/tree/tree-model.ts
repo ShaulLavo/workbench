@@ -5,26 +5,22 @@ import type {
   GitStatusCode,
   IndexedTreePatch,
   IndexedTreeSnapshot,
+  LazyInvalidationEvent,
   LazyInvalidationOperation,
+  OptimisticTreeMutation,
+  TreeOperationId,
 } from "../core/portable-fs.js";
 import type { Subscribable } from "../core/subscribable.js";
 import {
-  applyLazyOpsToPath,
+  createPathRebaser,
+  normalizeLazyOperations,
   FileTreeIndex,
   prepareFileTreeInput,
   type PatchApplyResult,
   type PreparedFileTreeInput,
   type RawTreeEntry,
 } from "./index-store.js";
-import {
-  ancestorsOf,
-  compareDirEntries,
-  isInside,
-  isSameOrInside,
-  joinPath,
-  normalizeTreePath,
-  parentOf,
-} from "./paths.js";
+import { ancestorsOf, compareDirEntries, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
 
 export type TreeDraft =
   | { readonly mode: "create"; readonly kind: EntryKind; readonly parent: string }
@@ -459,6 +455,27 @@ export function targetDirectory(path: string | undefined, kind: EntryKind | unde
   return kind === "directory" ? path : parentOf(path);
 }
 
+function mutationPathOperations(mutations: readonly OptimisticTreeMutation[]): LazyInvalidationOperation[] {
+  return normalizeLazyOperations(
+    mutations.flatMap((edit): LazyInvalidationOperation[] => {
+      if (edit.kind === "delete") return [{ kind: "remove", path: edit.path }];
+      if (edit.kind === "move") return edit.moves.map(({ from, to }) => ({ kind: "move", from, to }));
+      return [];
+    }),
+  );
+}
+
+function remapPaths(paths: Set<string>, rebase: (path: string) => string | undefined): Set<string> {
+  let changed = false;
+  const next = new Set<string>();
+  for (const path of paths) {
+    const mapped = rebase(path);
+    if (mapped !== path) changed = true;
+    if (mapped !== undefined) next.add(mapped);
+  }
+  return changed ? next : paths;
+}
+
 export interface FileTreeModelOptions {
   readonly preparedInput?: PreparedFileTreeInput;
   readonly paths?: readonly RawTreeEntry[];
@@ -470,6 +487,7 @@ export interface FileTreeModelOptions {
 
 export interface FileTreeStateSnapshot {
   readonly rows: readonly TreeRow[];
+  readonly hasSource: boolean;
   readonly revision: number;
   readonly expanded: ReadonlySet<string>;
   readonly selected: ReadonlySet<string>;
@@ -489,7 +507,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   readonly index: FileTreeIndex;
   private expanded: Set<string>;
   private source:
-    | { readonly adapter: FileTreeSourceAdapter | undefined; readonly workspaceId: string | undefined }
+    | { readonly adapter: FileTreeSourceAdapter; readonly workspaceId: string | undefined }
     | undefined;
   private indexedError: string | undefined;
   private selected: Set<string>;
@@ -520,11 +538,14 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.git = options?.git;
   }
 
-  connectSource(adapter: FileTreeSourceAdapter | undefined): void {
+  connectSource(adapter: FileTreeSourceAdapter): void {
     if (this.source && this.isSource(adapter)) return;
     const previous = this.source;
-    this.source = { adapter, workspaceId: adapter?.workspaceId };
-    if (!previous) return;
+    this.source = { adapter, workspaceId: adapter.workspaceId };
+    if (!previous) {
+      this.emit();
+      return;
+    }
     this.index.reset();
     this.expanded = new Set();
     this.selected = new Set();
@@ -572,6 +593,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     }
     this.snapshot = {
       rows,
+      hasSource: this.source !== undefined,
       revision: this.index.revision,
       expanded: this.expanded,
       selected: this.selected,
@@ -758,6 +780,10 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.emit();
   }
 
+  isExpanded(path: string): boolean {
+    return this.expanded.has(path);
+  }
+
   getExpandedPaths(): string[] {
     return Array.from(this.expanded);
   }
@@ -766,161 +792,91 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     return Array.from(this.selected);
   }
 
-  private reconcileSelectionAndFocus(): void {
-    const hasPath = (path: string) =>
-      this.index.hasPath(path) || this.index.getConfirmedKind(path) !== undefined;
-    if (this.selected.size > 0) {
-      let changed = false;
-      const next = new Set<string>();
-      for (const path of this.selected) {
-        if (hasPath(path)) next.add(path);
-        else changed = true;
+  private rebasePathState(rebase: (path: string) => string | undefined, expandMovedAncestors = false): void {
+    const expanded = remapPaths(this.expanded, rebase);
+    if (expandMovedAncestors && expanded !== this.expanded) {
+      for (const path of expanded) {
+        for (const parent of ancestorsOf(path)) expanded.add(parent);
       }
-      if (changed) this.selected = next;
     }
-    if (this.selectionAnchor && !hasPath(this.selectionAnchor)) {
-      this.selectionAnchor = undefined;
-    }
-    if (this.focusedPath && !hasPath(this.focusedPath)) {
-      this.focusedPath = undefined;
-    }
-    if (this.draft?.mode === "rename" && !hasPath(this.draft.path)) {
-      this.draft = undefined;
+    this.expanded = expanded;
+    this.selected = remapPaths(this.selected, rebase);
+    if (this.selectionAnchor !== undefined) this.selectionAnchor = rebase(this.selectionAnchor);
+    if (this.focusedPath !== undefined) this.focusedPath = rebase(this.focusedPath);
+    const draft = this.draft;
+    if (!draft) return;
+    const path = draft.mode === "rename" ? draft.path : draft.parent;
+    const mapped = rebase(path);
+    if (mapped === undefined) this.draft = undefined;
+    else if (mapped !== path) {
+      this.draft = draft.mode === "rename" ? { ...draft, path: mapped } : { ...draft, parent: mapped };
     }
   }
 
-  private pruneRemovedPaths(removedPaths: readonly string[]): void {
-    const normalized = new Set(removedPaths.map(normalizeTreePath).filter(Boolean));
-    if (normalized.size === 0) return;
-    const isRemoved = (path: string): boolean =>
-      normalized.has(path) || ancestorsOf(path).some((parent) => normalized.has(parent));
-    if (this.selected.size > 0) {
-      let changed = false;
-      const next = new Set<string>();
-      for (const path of this.selected) {
-        if (isRemoved(path)) changed = true;
-        else next.add(path);
-      }
-      if (changed) this.selected = next;
-    }
-    if (this.selectionAnchor && isRemoved(this.selectionAnchor)) {
-      this.selectionAnchor = undefined;
-    }
-    if (this.focusedPath && isRemoved(this.focusedPath)) {
-      this.focusedPath = undefined;
-    }
-    if (this.draft?.mode === "rename" && isRemoved(this.draft.path)) {
-      this.draft = undefined;
-    }
-  }
-
-  private rebaseMovedPaths(moves: readonly { readonly from: string; readonly to: string }[]): void {
-    const destinations = new Map<string, string>();
-    for (const move of moves) {
-      const from = normalizeTreePath(move.from);
-      const to = normalizeTreePath(move.to);
-      if (from && to) destinations.set(from, to);
-    }
-    if (destinations.size === 0) return;
-    const rebase = (path: string): string => {
-      for (let source = path; source; source = parentOf(source)) {
-        const target = destinations.get(source);
-        if (target) return target + path.slice(source.length);
-      }
-      return path;
-    };
-    if (this.selected.size > 0) {
-      let changed = false;
-      const next = new Set<string>();
-      for (const path of this.selected) {
-        const rebased = rebase(path);
-        if (rebased !== path) changed = true;
-        next.add(rebased);
-      }
-      if (changed) this.selected = next;
-    }
-    if (this.selectionAnchor) this.selectionAnchor = rebase(this.selectionAnchor);
-    if (this.focusedPath) this.focusedPath = rebase(this.focusedPath);
-    if (this.draft?.mode === "rename") {
-      const nextPath = rebase(this.draft.path);
-      if (nextPath !== this.draft.path) this.draft = { mode: "rename", path: nextPath };
-    }
+  private reconcilePathState(): void {
+    this.rebasePathState((path) =>
+      path === "" || this.getEntryKind(path) || this.index.getConfirmedKind(path) ? path : undefined,
+    );
   }
 
   replacePreparedInput(prepared: PreparedFileTreeInput): void {
     this.index.replacePreparedInput(prepared);
-    this.reconcileSelectionAndFocus();
+    this.reconcilePathState();
     this.emit();
   }
 
   replaceSnapshot(snapshot: IndexedTreeSnapshot): boolean {
     if (!this.index.replaceSnapshot(snapshot)) return false;
-    this.reconcileSelectionAndFocus();
+    this.indexedError = undefined;
+    this.reconcilePathState();
     this.emit();
     return true;
   }
 
   applyPatch(patch: IndexedTreePatch): PatchApplyResult {
     const result = this.index.applyPatch(patch);
-    if (result.status === "applied") {
-      if (patch.kind === "move") {
-        this.applyPathOperations(
-          patch.moves.map(({ from, to }) => ({
-            kind: "move",
-            from: normalizeTreePath(from),
-            to: normalizeTreePath(to),
-          })),
-        );
-      }
-      this.reconcileSelectionAndFocus();
-      this.emit();
-    }
+    if (result.status !== "applied" || patch.kind === "reset") return result;
+    const operations = mutationPathOperations(patch.kind === "batch" ? patch.mutations : [patch]);
+    if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
+    this.reconcilePathState();
+    this.emit();
     return result;
   }
 
-  private updateSelectedForOperations(operations: readonly LazyInvalidationOperation[]): void {
-    if (this.selected.size === 0) return;
-    let changed = false;
-    const next = new Set<string>();
-    for (const path of this.selected) {
-      const updated = applyLazyOpsToPath(path, operations);
-      if (updated !== path) changed = true;
-      if (updated) next.add(updated);
-    }
-    if (changed) this.selected = next;
+  applyLazyInvalidation(event: LazyInvalidationEvent, filterPaths: readonly string[] | undefined): void {
+    const operations = event.operations;
+    this.filterIndex = filterPaths ? FileTreeIndex.fromPaths(filterPaths) : null;
+    this.index.applyLazyInvalidation(event, operations);
+    if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
+    this.emit();
   }
 
-  private applyPathOperations(operations: readonly LazyInvalidationOperation[]): void {
-    if (operations.length === 0) return;
-    this.updateSelectedForOperations(operations);
-    if (this.selectionAnchor) {
-      this.selectionAnchor = applyLazyOpsToPath(this.selectionAnchor, operations) ?? undefined;
-    }
-    if (this.focusedPath) {
-      this.focusedPath = applyLazyOpsToPath(this.focusedPath, operations) ?? undefined;
-    }
-    if (this.draft?.mode === "rename") {
-      const nextPath = applyLazyOpsToPath(this.draft.path, operations);
-      if (!nextPath) this.draft = undefined;
-      else if (nextPath !== this.draft.path) this.draft = { mode: "rename", path: nextPath };
-    }
+  beginOptimistic(edits: readonly OptimisticTreeMutation[]): TreeOperationId {
+    const id = this.index.beginOptimistic(edits);
+    this.emit();
+    return id;
   }
 
-  notifyIndexChange(options?: {
-    readonly removedPaths?: readonly string[];
-    readonly movedPaths?: readonly { readonly from: string; readonly to: string }[];
-    readonly operations?: readonly LazyInvalidationOperation[];
-  }): void {
-    if (options?.operations && options.operations.length > 0) {
-      this.applyPathOperations(options.operations);
-    } else {
-      if (options?.movedPaths && options.movedPaths.length > 0) {
-        this.rebaseMovedPaths(options.movedPaths);
-      }
-      if (options?.removedPaths && options.removedPaths.length > 0) {
-        this.pruneRemovedPaths(options.removedPaths);
-      }
-    }
+  finishOptimistic(
+    id: TreeOperationId,
+    edits: readonly OptimisticTreeMutation[],
+    confirmedBySource: boolean,
+  ): boolean {
+    const local = confirmedBySource ? [] : edits;
+    const pending = this.index.finishOptimistic(id, local);
+    if (!pending) return false;
+    const rejectedCreates = pending.mutations
+      .slice(edits.length)
+      .flatMap((edit): LazyInvalidationOperation[] =>
+        edit.kind === "create" && !this.getEntryKind(edit.path) ? [{ kind: "remove", path: edit.path }] : [],
+      );
+    const operations = mutationPathOperations(local).concat(rejectedCreates);
+    if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
+    this.emit();
+    return true;
+  }
+
+  notifyIndexChange(): void {
     this.emit();
   }
 }

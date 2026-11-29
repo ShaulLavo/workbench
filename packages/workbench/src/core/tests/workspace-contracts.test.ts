@@ -200,7 +200,7 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       readText: async () => "export {};\n",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       indexed: {
         snapshot: snapshotStore,

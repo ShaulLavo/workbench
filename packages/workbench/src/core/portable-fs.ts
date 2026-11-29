@@ -56,12 +56,15 @@ export type OptimisticTreeMutation =
     }
   | { readonly kind: "delete"; readonly path: string };
 
-/** Ordered patches advance a snapshot's revision. Gaps and resets request a fresh snapshot. */
+/** Ordered patches advance a snapshot's revision. Publish bulk edits as one batch. */
 export type IndexedTreePatch =
-  | (OptimisticTreeMutation & {
+  | ((
+      | OptimisticTreeMutation
+      | { readonly kind: "batch"; readonly mutations: readonly OptimisticTreeMutation[] }
+    ) & {
       readonly baseRevision: number;
       readonly nextRevision: number;
-      /** Only tag a patch that exactly echoes part of this pending edit. */
+      /** Tag confirmed mutations from the matching optimistic transaction. */
       readonly operationId?: TreeOperationId;
     })
   | { readonly kind: "reset"; readonly nextRevision: number };
@@ -73,34 +76,33 @@ export type LazyInvalidationOperation =
 export interface LazyInvalidationEvent {
   readonly directories: readonly string[];
   readonly reset: boolean;
-  readonly moves: readonly { readonly from: string; readonly to: string; readonly operation: number }[];
-  readonly removed: readonly string[];
-  /** Optional ordered move/remove sequence preserving relative order within a coalesced batch. */
-  readonly operations?: readonly LazyInvalidationOperation[];
+  /** Move and remove operations in the order they committed. */
+  readonly operations: readonly LazyInvalidationOperation[];
 }
 
-/**
- * Portable, DOM-free filesystem source subset accepted by `bindFileSystemAdapter`.
- * Browser `FileSystemAdapter` extends this interface so existing browser adapters pass directly.
- */
-export interface FileTreeSourceAdapter {
+interface TreeSourceBase {
   readonly workspaceId?: string;
-  listFiles(): Promise<readonly string[]>;
-
-  /** Lazy mode: per-directory state, load/retry, and invalidation. */
-  readonly lazy?: {
-    getDirectoryState(dirPath: string): Subscribable<DirectoryLoadState>;
-    /** Publish the completed load state before resolving, including a fresh listing for a stale directory. */
-    loadDirectory(dirPath: string, options?: { readonly force?: boolean }): Promise<void>;
-    subscribeInvalidation(listener: (event: LazyInvalidationEvent) => void): () => void;
-  };
-
-  /** Indexed mode: confirmed snapshot + ordered patch stream. */
-  readonly indexed?: {
-    readonly snapshot: Subscribable<IndexedTreeSnapshot | undefined>;
-    subscribePatches(listener: (patch: IndexedTreePatch) => void): () => void;
-    requestResync(): Promise<void>;
-  };
-
   readonly git?: Subscribable<FileTreeGitState>;
+  listFiles(): Promise<readonly string[]>;
 }
+
+interface LazyTreeSource {
+  getDirectoryState(dirPath: string): Subscribable<DirectoryLoadState>;
+  /** Publish the completed load state before resolving, including a fresh listing for a stale directory. */
+  loadDirectory(dirPath: string, options?: { readonly force?: boolean }): Promise<void>;
+  subscribeInvalidation(listener: (event: LazyInvalidationEvent) => void): () => void;
+}
+
+interface IndexedTreeSource {
+  readonly snapshot: Subscribable<IndexedTreeSnapshot | undefined>;
+  subscribePatches(listener: (patch: IndexedTreePatch) => void): () => void;
+  requestResync(): Promise<void>;
+}
+
+/** Portable filesystem source with one authoritative tree publication mode. */
+export type FileTreeSourceAdapter = TreeSourceBase &
+  (
+    | { readonly lazy: LazyTreeSource; readonly indexed?: never }
+    | { readonly indexed: IndexedTreeSource; readonly lazy?: never }
+    | { readonly lazy?: never; readonly indexed?: never }
+  );

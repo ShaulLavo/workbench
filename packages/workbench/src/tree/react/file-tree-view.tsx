@@ -21,6 +21,8 @@ import {
   type FileSystemAdapter,
   type Subscribable,
   type TreeEditOptions,
+  type TreeDeleteTarget,
+  type TreeEditResult,
   type OptimisticTreeMutation,
   type DirEntry,
 } from "../../core/index";
@@ -33,7 +35,7 @@ import {
   type ContextMenuItem,
   type FilterFieldHandle,
 } from "../../ui/index";
-import { bindFileSystemAdapter, type BoundFileTreeAdapter } from "../adapter-bridge";
+import { bindFileSystemAdapter, retryFileTreeSource, type BoundFileTreeAdapter } from "../adapter-bridge";
 import {
   canMoveInto,
   FileTreeModel,
@@ -61,31 +63,56 @@ const NO_SIBLINGS: ReadonlySet<string> = new Set();
 
 type TreeMove = Extract<OptimisticTreeMutation, { readonly kind: "move" }>["moves"][number];
 
-type DeleteTarget =
-  | { readonly kind: "checked"; readonly path: string; readonly identity: string }
-  | { readonly kind: "confirmed"; readonly path: string; readonly entry: DirEntry };
+type DeleteConfirmation =
+  | { readonly kind: "adapter"; readonly targets: readonly TreeDeleteTarget[] }
+  | {
+      readonly kind: "local";
+      readonly targets: readonly { readonly path: string; readonly entry: DirEntry }[];
+    };
 
-type EditOutcome =
-  | { readonly status: "completed"; readonly count: number }
-  | { readonly status: "stopped"; readonly count: number }
-  | { readonly status: "failed"; readonly count: number; readonly error: unknown };
+function deleteChanged(path: string): Error {
+  return new Error(`${path} changed since it was selected for deletion`);
+}
 
-async function runEdits<T>(
-  edits: readonly T[],
-  writable: () => boolean,
-  apply: (edit: T) => Promise<void>,
-): Promise<EditOutcome> {
-  let count = 0;
+async function runTreeBatch({
+  model,
+  adapter,
+  active,
+  isWritable,
+  edits,
+  apply,
+}: {
+  readonly model: FileTreeModel;
+  readonly adapter: FileSystemAdapter | undefined;
+  readonly active: Set<AbortController>;
+  readonly isWritable: () => boolean;
+  readonly edits: readonly OptimisticTreeMutation[];
+  readonly apply: (options: TreeEditOptions) => Promise<TreeEditResult> | TreeEditResult;
+}): Promise<TreeEditResult | undefined> {
+  const controller = new AbortController();
+  const checkWritable = (): void => {
+    if (!isWritable()) controller.abort();
+  };
+  active.add(controller);
+  const unsubscribeWritable = adapter?.writable.subscribe(checkWritable);
+  const unsubscribeSource = model.subscribe(checkWritable);
+  const operationId = model.beginOptimistic(edits);
+  checkWritable();
+  let result: TreeEditResult;
   try {
-    for (const edit of edits) {
-      if (!writable()) return { status: "stopped", count };
-      await apply(edit);
-      count += 1;
-    }
-    return { status: "completed", count };
+    const applied = apply({ operationId, signal: controller.signal });
+    result = "then" in applied ? await applied : applied;
   } catch (error) {
-    return { status: "failed", count, error };
+    result = { status: "failed", count: 0, error };
+  } finally {
+    unsubscribeWritable?.();
+    unsubscribeSource();
+    active.delete(controller);
   }
+  const committed = result.status === "completed" ? edits : edits.slice(0, result.count);
+  return model.finishOptimistic(operationId, committed, Boolean(adapter?.indexed || adapter?.lazy))
+    ? result
+    : undefined;
 }
 
 export interface FileTreeViewHandle {
@@ -362,7 +389,7 @@ function WorkspaceFileTreeView({
     readonly y: number;
     readonly row: TreeEntryRow | null;
   }>({ open: false, x: 0, y: 0, row: null });
-  const [deleteTarget, setDeleteTarget] = useState<readonly DeleteTarget[] | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmation | null>(null);
   const [deleteError, setDeleteError] = useState<string | undefined>();
   const [deleting, setDeleting] = useState(false);
   const [pendingRename, setPendingRename] = useState<{
@@ -380,11 +407,15 @@ function WorkspaceFileTreeView({
   }>({ seq: 0, index: -1, behavior: "auto", align: "auto" });
   const focusSeqRef = useRef(0);
   const readOnlyRef = useRef(readOnly);
+  const activeBatches = useRef(new Set<AbortController>());
   const lastSelectedRef = useRef<ReadonlySet<string>>(state.selected);
   const [initialExpandedPaths] = useState<readonly string[]>(() => model.getExpandedPaths());
 
   useLayoutEffect(() => {
     readOnlyRef.current = readOnly;
+    if (readOnly) {
+      for (const batch of activeBatches.current) batch.abort();
+    }
   }, [readOnly]);
 
   useEffect(() => {
@@ -395,7 +426,9 @@ function WorkspaceFileTreeView({
   }, [onSelectionChange, state.selected]);
 
   const adapterWritable = useSubscribable(adapter?.writable ?? ALWAYS_WRITABLE);
-  const writable = !readOnly && adapterWritable;
+  const writable = !readOnly && adapterWritable && (adapter !== undefined || !state.hasSource);
+  const canDelete =
+    writable && (onRequestDelete !== undefined || !adapter || adapter.checkedDelete !== undefined);
   const workspaceId = adapter?.workspaceId;
 
   function isCurrentlyWritable(): boolean {
@@ -576,10 +609,7 @@ function WorkspaceFileTreeView({
   }
 
   useLayoutEffect(() => {
-    if (!adapter) {
-      model.connectSource(undefined);
-      return;
-    }
+    if (!adapter) return;
     const bound = bindFileSystemAdapter(model, adapter);
     boundRef.current = bound;
     return () => {
@@ -672,12 +702,8 @@ function WorkspaceFileTreeView({
   function finishEdits(
     operationId: TreeEditOptions["operationId"],
     edits: readonly OptimisticTreeMutation[],
-    paths?: Parameters<FileTreeModel["notifyIndexChange"]>[0],
   ): boolean {
-    const local = adapter?.indexed || adapter?.lazy ? [] : edits;
-    if (!model.index.finishOptimistic(operationId, local)) return false;
-    model.notifyIndexChange(paths);
-    return true;
+    return model.finishOptimistic(operationId, edits, Boolean(adapter?.indexed || adapter?.lazy));
   }
 
   async function commitCreate(parent: string, kind: "file" | "directory", name: string): Promise<void> {
@@ -693,8 +719,7 @@ function WorkspaceFileTreeView({
     }
     const fullPath = joinPath(parent, name);
     const edit = { kind: "create", path: fullPath, entryKind: kind } satisfies OptimisticTreeMutation;
-    const operationId = model.index.beginOptimistic([edit]);
-    model.notifyIndexChange();
+    const operationId = model.beginOptimistic([edit]);
     model.select(fullPath, "replace", "keyboard");
     requestRowFocus(fullPath);
     try {
@@ -707,6 +732,27 @@ function WorkspaceFileTreeView({
     } catch (error) {
       if (finishEdits(operationId, [])) onError?.(`Unable to create ${name}`, error);
     }
+  }
+
+  function runBatch(
+    edits: readonly OptimisticTreeMutation[],
+    apply: (options: TreeEditOptions) => Promise<TreeEditResult> | TreeEditResult,
+  ): Promise<TreeEditResult | undefined> {
+    return runTreeBatch({
+      model,
+      adapter,
+      active: activeBatches.current,
+      isWritable: isCurrentlyWritable,
+      edits,
+      apply,
+    });
+  }
+
+  function moveEntries(
+    moves: readonly TreeMove[],
+    edits: readonly OptimisticTreeMutation[],
+  ): Promise<TreeEditResult | undefined> {
+    return runBatch(edits, (options) => adapter?.move(moves, options) ?? { status: "completed" });
   }
 
   async function commitRename(fromPath: string, nextName: string): Promise<void> {
@@ -732,18 +778,15 @@ function WorkspaceFileTreeView({
       kind: "move",
       moves: [{ from: fromPath, to: toPath, entryKind }],
     } satisfies OptimisticTreeMutation;
-    const operationId = model.index.beginOptimistic([edit]);
-    model.notifyIndexChange();
-    model.select(toPath, "replace", "keyboard");
-    requestRowFocus(toPath);
-    try {
-      await adapter?.move(fromPath, toPath, { operationId });
-      finishEdits(operationId, [edit]);
-    } catch (error) {
-      if (finishEdits(operationId, [], { movedPaths: [{ from: toPath, to: fromPath }] })) {
-        onError?.(`Unable to rename ${baseName(fromPath)}`, error);
-      }
+    model.select(fromPath, "replace", "keyboard");
+    const outcome = await moveEntries(edit.moves, [edit]);
+    if (!outcome) return;
+    if (outcome.status === "completed") {
+      if (model.getSnapshot().focusedPath === toPath) requestRowFocus(toPath);
+      return;
     }
+    if (model.getSnapshot().focusedPath === fromPath) requestRowFocus(fromPath);
+    if (outcome.status === "failed") onError?.(`Unable to rename ${baseName(fromPath)}`, outcome.error);
   }
 
   async function ensureMoveDestinationReady(directory: string): Promise<boolean> {
@@ -810,58 +853,65 @@ function WorkspaceFileTreeView({
       return;
     }
     const edits = moves.map((move): OptimisticTreeMutation => ({ kind: "move", moves: [move] }));
-    const operationId = model.index.beginOptimistic(edits);
     if (directory) model.setExpanded(directory, true);
-    model.notifyIndexChange();
-    const outcome: EditOutcome = adapter
-      ? await runEdits(moves, isCurrentlyWritable, (move) =>
-          adapter.move(move.from, move.to, { operationId }),
-        )
-      : { status: "completed", count: moves.length };
-    const movedPaths = moves.slice(0, outcome.count);
-    if (
-      finishEdits(operationId, edits.slice(0, outcome.count), { movedPaths }) &&
-      outcome.status === "failed"
-    ) {
-      onError?.("Unable to move selected items", outcome.error);
-    }
+    const outcome = await moveEntries(moves, edits);
+    if (outcome?.status === "failed") onError?.("Unable to move selected items", outcome.error);
   }
 
-  async function removeTarget(target: DeleteTarget, options: TreeEditOptions): Promise<void> {
-    if (target.kind === "checked") {
-      const result = await adapter?.checkedDelete?.remove(target.path, target.identity, options);
-      if (result !== "removed") {
-        throw new Error(`${target.path} changed since it was selected for deletion`);
-      }
-      return;
+  function removeTargets(
+    confirmation: DeleteConfirmation,
+    options: TreeEditOptions,
+  ): Promise<TreeEditResult> | TreeEditResult {
+    if (confirmation.kind === "adapter") {
+      const checkedDelete = adapter?.checkedDelete;
+      if (!checkedDelete) throw new Error("Checked deletion is unavailable");
+      return checkedDelete.remove(confirmation.targets, options);
     }
-    if (model.index.getConfirmedEntry(target.path) !== target.entry) {
-      throw new Error(`${target.path} changed since it was selected for deletion`);
-    }
-    await adapter?.remove(target.path, options);
+    const changed = confirmation.targets.findIndex(
+      ({ path, entry }) => model.index.getConfirmedEntry(path) !== entry,
+    );
+    if (changed === -1) return { status: "completed" };
+    const path = confirmation.targets[changed]?.path ?? "";
+    return { status: "failed", count: changed, error: deleteChanged(path) };
   }
 
   async function confirmDelete(): Promise<void> {
-    if (!deleteTarget || deleteTarget.length === 0 || !isCurrentlyWritable() || deleting) return;
+    if (!deleteTarget || !isCurrentlyWritable() || deleting) return;
     setDeleting(true);
     setDeleteError(undefined);
-    const edits = deleteTarget.map(({ path }): OptimisticTreeMutation => ({ kind: "delete", path }));
-    const operationId = model.index.beginOptimistic(edits);
-    model.notifyIndexChange();
-    const outcome = await runEdits(deleteTarget, isCurrentlyWritable, (target) =>
-      removeTarget(target, { operationId }),
-    );
-    const removedPaths = deleteTarget.slice(0, outcome.count).map((target) => target.path);
-    if (!finishEdits(operationId, edits.slice(0, outcome.count), { removedPaths })) return;
+    const edits = deleteTarget.targets.map(({ path }): OptimisticTreeMutation => ({ kind: "delete", path }));
+    const outcome = await runBatch(edits, (options) => removeTargets(deleteTarget, options));
     setDeleting(false);
-    if (outcome.status !== "failed") {
+    if (outcome?.status !== "failed") {
       setDeleteTarget(null);
       return;
     }
-    setDeleteTarget(deleteTarget.slice(outcome.count));
+    if (deleteTarget.kind === "adapter") {
+      setDeleteTarget({ kind: "adapter", targets: deleteTarget.targets.slice(outcome.count) });
+    } else {
+      setDeleteTarget({ kind: "local", targets: deleteTarget.targets.slice(outcome.count) });
+    }
     const error = outcome.error;
     setDeleteError(error instanceof Error ? error.message : "Unable to delete selected items");
     onError?.("Unable to delete selected items", error);
+  }
+
+  async function captureDeleteTargets(paths: readonly string[]): Promise<DeleteConfirmation> {
+    if (adapter) {
+      const identities = await adapter.checkedDelete?.getIdentities(paths);
+      const targets = paths.map((path) => {
+        const identity = identities?.get(path);
+        if (identity === undefined) throw new Error(`${path} is no longer available for deletion`);
+        return { path, identity };
+      });
+      return { kind: "adapter", targets };
+    }
+    const targets = paths.map((path) => {
+      const entry = model.index.getConfirmedEntry(path);
+      if (!entry) throw new Error(`${path} is no longer available for deletion`);
+      return { path, entry };
+    });
+    return { kind: "local", targets };
   }
 
   async function requestDeletePaths(focusedPath: string | undefined, fromMenu = false): Promise<void> {
@@ -873,24 +923,13 @@ function WorkspaceFileTreeView({
     const focused = focusedPath ? [focusedPath] : [];
     const candidates = useSelection ? Array.from(current.selected) : focused;
     const paths = topLevelPaths(candidates.filter((path) => visible.has(path)));
-    if (paths.length === 0 || !writable) return;
+    if (paths.length === 0 || !canDelete || !model.isSource(adapter)) return;
     if (onRequestDelete) {
       onRequestDelete(paths);
       return;
     }
     try {
-      const identities = adapter?.checkedDelete
-        ? await adapter.checkedDelete.getIdentities(paths)
-        : undefined;
-      const targets = paths.map((path): DeleteTarget => {
-        if (identities) {
-          const identity = identities.get(path);
-          if (identity !== undefined) return { kind: "checked", path, identity };
-        }
-        const entry = model.index.getConfirmedEntry(path);
-        if (identities || !entry) throw new Error(`${path} is no longer available for deletion`);
-        return { kind: "confirmed", path, entry };
-      });
+      const targets = await captureDeleteTargets(paths);
       if (!model.isSource(adapter) || workspaceId !== adapter?.workspaceId) return;
       setDeleteError(undefined);
       setDeleteTarget(targets);
@@ -1246,6 +1285,7 @@ function WorkspaceFileTreeView({
             label: "Delete",
             hint: "⌫",
             danger: true,
+            disabled: !canDelete,
             separatorBefore: true,
             testId: "wb-tree-ctx-delete",
             onSelect: () => void requestDeletePaths(menuRow.path, true),
@@ -1366,16 +1406,7 @@ function WorkspaceFileTreeView({
             );
           }
           if (row.type !== "entry") {
-            return (
-              <FileTreeStatusRow
-                row={row}
-                onRetry={(dir) => {
-                  const bound = boundRef.current;
-                  if (adapter?.indexed) void bound?.requestResync();
-                  else void bound?.ensureDirectoryLoaded(dir, { force: true });
-                }}
-              />
-            );
+            return <FileTreeStatusRow row={row} onRetry={(dir) => retryFileTreeSource(model, dir)} />;
           }
           const siblings = row.editing
             ? new Set(model.index.getChildren(parentOf(row.path)).map((entry) => entry.name))
@@ -1457,16 +1488,16 @@ function WorkspaceFileTreeView({
 
       {!onRequestDelete ? (
         <ConfirmDialog
-          open={(writable || deleting) && deleteTarget !== null && deleteTarget.length > 0}
+          open={(writable || deleting) && deleteTarget !== null && deleteTarget.targets.length > 0}
           title={
-            deleteTarget && deleteTarget.length === 1
-              ? `Delete ${baseName(deleteTarget[0]?.path ?? "")}?`
-              : `Delete ${deleteTarget?.length ?? 0} items?`
+            deleteTarget && deleteTarget.targets.length === 1
+              ? `Delete ${baseName(deleteTarget.targets[0]?.path ?? "")}?`
+              : `Delete ${deleteTarget?.targets.length ?? 0} items?`
           }
           description="These paths will be removed from the workspace."
           details={
             <pre className="wb-tree-delete-paths" aria-label="Paths to delete">
-              {deleteTarget?.map(({ path }) => path).join("\n")}
+              {deleteTarget?.targets.map(({ path }) => path).join("\n")}
             </pre>
           }
           error={deleteError}

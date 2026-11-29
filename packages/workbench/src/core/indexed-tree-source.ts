@@ -1,0 +1,82 @@
+import type { TreeEditOptions, TreeEditResult } from "./adapters/fs.js";
+import type { IndexedTreePatch, IndexedTreeSnapshot, OptimisticTreeMutation } from "./portable-fs.js";
+
+/** Publishes ordered transactions from an in-memory indexed workspace. */
+export function createIndexedTreeSource(
+  buildSnapshot: (revision: number) => IndexedTreeSnapshot,
+  options?: { readonly delayed?: boolean },
+) {
+  let revision = 1;
+  let available = !options?.delayed;
+  let snapshot: IndexedTreeSnapshot | undefined;
+  const snapshotListeners = new Set<() => void>();
+  const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
+
+  function publishSnapshot(): void {
+    available = true;
+    snapshot = buildSnapshot(revision);
+    for (const listener of snapshotListeners) listener();
+  }
+
+  function publishEdits(mutations: readonly OptimisticTreeMutation[], edit?: TreeEditOptions): void {
+    if (mutations.length === 0) return;
+    available = true;
+    snapshot = undefined;
+    const patch: IndexedTreePatch = {
+      kind: "batch",
+      baseRevision: revision,
+      nextRevision: ++revision,
+      operationId: edit?.operationId,
+      mutations,
+    };
+    for (const listener of patchListeners) listener(patch);
+  }
+
+  function commit<T>(
+    targets: readonly T[],
+    apply: (target: T) => OptimisticTreeMutation,
+    edit?: TreeEditOptions,
+  ): TreeEditResult {
+    const mutations: OptimisticTreeMutation[] = [];
+    let count = 0;
+    let result: TreeEditResult = { status: "completed" };
+    try {
+      for (const target of targets) {
+        if (edit?.signal?.aborted) break;
+        mutations.push(apply(target));
+        count += 1;
+      }
+      if (count < targets.length) result = { status: "stopped", count };
+    } catch (error) {
+      result = { status: "failed", count, error };
+    }
+    publishEdits(mutations, edit);
+    return result;
+  }
+
+  return {
+    indexed: {
+      snapshot: {
+        getSnapshot() {
+          if (!available) return undefined;
+          snapshot ??= buildSnapshot(revision);
+          return snapshot;
+        },
+        subscribe(listener: () => void) {
+          snapshotListeners.add(listener);
+          return () => void snapshotListeners.delete(listener);
+        },
+      },
+      subscribePatches(listener: (patch: IndexedTreePatch) => void) {
+        patchListeners.add(listener);
+        return () => void patchListeners.delete(listener);
+      },
+      async requestResync() {
+        publishSnapshot();
+      },
+    },
+    publishSnapshot,
+    publishEdits,
+    commit,
+  };
+}

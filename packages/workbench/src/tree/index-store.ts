@@ -13,7 +13,6 @@ import {
   ancestorsOf,
   baseName,
   compareDirEntries,
-  isInside,
   isSameOrInside,
   joinPath,
   normalizeTreePath,
@@ -45,7 +44,6 @@ export interface PendingOptimisticEntry {
 
 export type PatchApplyResult =
   | { readonly status: "applied"; readonly revision: number }
-  | { readonly status: "acknowledged"; readonly revision: number }
   | { readonly status: "obsolete" }
   | { readonly status: "resync-required"; readonly reason: "reset" | "revision-gap" };
 
@@ -313,9 +311,14 @@ function applyMutationsToLayer(layer: MutableLayer, mutations: readonly Optimist
     if (edit) applyMutationToLayer(layer, edit);
     return;
   }
+  batchChildren(layer, (batch) => {
+    for (const mutation of mutations) applyMutationToLayer(batch, mutation);
+  });
+}
+
+function batchChildren(layer: MutableLayer, apply: (batch: MutableLayer) => void): void {
   const edits = new Map<string, Map<string, DirEntry>>();
-  const batch = { ...layer, edits };
-  for (const mutation of mutations) applyMutationToLayer(batch, mutation);
+  apply({ ...layer, edits });
   for (const [parent, entries] of edits) {
     layer.children.set(parent, Array.from(entries.values()).sort(compareDirEntries));
   }
@@ -346,11 +349,10 @@ function mutationKey(mutation: OptimisticTreeMutation): string {
 }
 
 interface PendingBatch extends PendingOptimisticEntry {
-  readonly keys: ReadonlySet<string>;
-  readonly confirmed: Set<string>;
+  confirmedCount: number;
 }
 
-function normalizeLazyOperations(
+export function normalizeLazyOperations(
   operations: readonly LazyInvalidationOperation[],
 ): LazyInvalidationOperation[] {
   const ops: LazyInvalidationOperation[] = [];
@@ -367,37 +369,56 @@ function normalizeLazyOperations(
   return ops;
 }
 
-export function applyLazyOpsToPath(path: string, ops: readonly LazyInvalidationOperation[]): string | null {
-  let current = path;
-  for (const op of ops) {
-    if (op.kind === "remove" && isSameOrInside(current, op.path)) return null;
-    if (op.kind === "remove") continue;
-    if (current === op.from) current = op.to;
-    else if (isInside(current, op.from)) current = `${op.to}${current.slice(op.from.length)}`;
-  }
-  return current;
+interface IndexedPathOperation {
+  readonly index: number;
+  readonly operation: LazyInvalidationOperation;
 }
 
-export function resolveLazyOperations(event: LazyInvalidationEvent): LazyInvalidationOperation[] {
-  if (event.operations) return normalizeLazyOperations(event.operations);
-  const removed = event.removed.map(normalizeTreePath).filter((path) => path && isTreePath(path));
-  const moves = event.moves
-    .map((move) => ({ from: normalizeTreePath(move.from), to: normalizeTreePath(move.to) }))
-    .filter((move) => isValidMove(move.from, move.to));
-  if (moves.length === 0) return removed.map((path): LazyInvalidationOperation => ({ kind: "remove", path }));
-  if (removed.length === 0) {
-    return moves.map((move): LazyInvalidationOperation => ({ kind: "move", from: move.from, to: move.to }));
+function nextOperationAt(
+  operations: readonly IndexedPathOperation[],
+  start: number,
+): IndexedPathOperation | undefined {
+  let low = 0;
+  let high = operations.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if ((operations[mid]?.index ?? Infinity) < start) low = mid + 1;
+    else high = mid;
   }
-  const preRemoves = removed
-    .filter((path) => !moves.some((move) => isSameOrInside(move.from, path) || isSameOrInside(path, move.to)))
-    .map((path): LazyInvalidationOperation => ({ kind: "remove", path }));
-  const moveOps = moves.map((move): LazyInvalidationOperation => ({
-    kind: "move",
-    from: move.from,
-    to: move.to,
-  }));
-  const postRemoves = removed.map((path): LazyInvalidationOperation => ({ kind: "remove", path }));
-  return preRemoves.concat(moveOps, postRemoves);
+  return operations[low];
+}
+
+export function createPathRebaser(
+  operations: readonly LazyInvalidationOperation[],
+): (path: string) => string | undefined {
+  if (operations.length === 0) return (path) => path;
+  const byPath = new Map<string, IndexedPathOperation[]>();
+  for (const [index, operation] of operations.entries()) {
+    const path = operation.kind === "remove" ? operation.path : operation.from;
+    const existing = byPath.get(path);
+    if (existing) existing.push({ index, operation });
+    else byPath.set(path, [{ index, operation }]);
+  }
+  function nextOperation(path: string, start: number): IndexedPathOperation | undefined {
+    let earliest: IndexedPathOperation | undefined;
+    for (let ancestor = path; ancestor; ancestor = parentOf(ancestor)) {
+      const atPath = byPath.get(ancestor);
+      if (!atPath) continue;
+      const next = nextOperationAt(atPath, start);
+      if (next && (!earliest || next.index < earliest.index)) earliest = next;
+    }
+    return earliest;
+  }
+  return (path) => {
+    let current = path;
+    let next = nextOperation(current, 0);
+    while (next) {
+      if (next.operation.kind === "remove") return undefined;
+      current = next.operation.to + current.slice(next.operation.from.length);
+      next = nextOperation(current, next.index + 1);
+    }
+    return current;
+  };
 }
 
 function deleteLazyStatesUnder(lazyStates: Map<string, DirectoryLoadState>, rootPath: string): void {
@@ -518,17 +539,11 @@ export class FileTreeIndex {
   }
 
   private rebuildOptimisticOverlay(): void {
-    if (this.pendingOptimistic.size === 0) {
-      this.optimisticOverlay = null;
-      return;
-    }
-    const layer = cloneLayer(this.confirmedChildren(), this.confirmedKinds(), this.confirmedLoaded());
+    let layer: MutableLayer | null = null;
     for (const entry of this.pendingOptimistic.values()) {
-      const mutations =
-        entry.confirmed.size === 0
-          ? entry.mutations
-          : entry.mutations.filter((mutation) => !entry.confirmed.has(mutationKey(mutation)));
-      applyMutationsToLayer(layer, mutations);
+      if (entry.confirmedCount === entry.mutations.length) continue;
+      layer ??= cloneLayer(this.confirmedChildren(), this.confirmedKinds(), this.confirmedLoaded());
+      applyMutationsToLayer(layer, entry.mutations.slice(entry.confirmedCount));
     }
     this.optimisticOverlay = layer;
   }
@@ -617,13 +632,15 @@ export class FileTreeIndex {
     if (patch.baseRevision !== this.revision) {
       return { status: "resync-required", reason: "revision-gap" };
     }
-    applyMutationToLayer(this.ensureConfirmedMutable(), patch);
+    const mutations = patch.kind === "batch" ? patch.mutations : [patch];
+    applyMutationsToLayer(this.ensureConfirmedMutable(), mutations);
     this.base = { ...this.base, revision: patch.nextRevision };
     const pending = patch.operationId ? this.pendingOptimistic.get(patch.operationId) : undefined;
-    const key = pending ? mutationKey(patch) : undefined;
-    if (key && pending?.keys.has(key)) {
-      pending.confirmed.add(key);
-      if (this.pendingOptimistic.size === 1) return { status: "acknowledged", revision: patch.nextRevision };
+    if (pending) {
+      for (const mutation of mutations) {
+        const next = pending.mutations[pending.confirmedCount];
+        if (next && mutationKey(next) === mutationKey(mutation)) pending.confirmedCount += 1;
+      }
     }
     this.rebuildOptimisticOverlay();
     return { status: "applied", revision: patch.nextRevision };
@@ -636,19 +653,25 @@ export class FileTreeIndex {
     this.pendingOptimistic.set(id, {
       id,
       mutations,
-      keys: new Set(mutations.map(mutationKey)),
-      confirmed: new Set(),
+      confirmedCount: 0,
     });
     this.rebuildOptimisticOverlay();
     return id;
   }
 
   /** Settles this exact batch, committing successful edits locally only without a source stream. */
-  finishOptimistic(id: TreeOperationId, localEdits: readonly OptimisticTreeMutation[] = []): boolean {
-    if (!this.pendingOptimistic.delete(id)) return false;
+  finishOptimistic(
+    id: TreeOperationId,
+    localEdits: readonly OptimisticTreeMutation[] = [],
+  ): PendingOptimisticEntry | undefined {
+    const pending = this.pendingOptimistic.get(id);
+    if (!pending) return undefined;
+    this.pendingOptimistic.delete(id);
     if (localEdits.length > 0) applyMutationsToLayer(this.ensureConfirmedMutable(), localEdits);
-    this.rebuildOptimisticOverlay();
-    return true;
+    if (localEdits.length > 0 || pending.confirmedCount < pending.mutations.length) {
+      this.rebuildOptimisticOverlay();
+    }
+    return pending;
   }
 
   private isStaleLazyDirectoryTarget(normalized: string): boolean {
@@ -722,7 +745,10 @@ export class FileTreeIndex {
   }
 
   /** Handles lazy invalidation events by clearing stale directory caches and removed paths. */
-  applyLazyInvalidation(event: LazyInvalidationEvent): void {
+  applyLazyInvalidation(
+    event: LazyInvalidationEvent,
+    operations: readonly LazyInvalidationOperation[] = normalizeLazyOperations(event.operations),
+  ): void {
     if (event.reset) {
       this.lazyStates.clear();
       this.base = prepareFileTreeInput([]);
@@ -732,14 +758,15 @@ export class FileTreeIndex {
       return;
     }
     const layer = this.ensureConfirmedMutable();
-    for (const op of resolveLazyOperations(event)) {
-      if (op.kind === "remove") {
-        deleteSubtreeInLayer(layer, op.path);
-        deleteLazyStatesUnder(this.lazyStates, op.path);
-        continue;
+    batchChildren(layer, (batch) => {
+      for (const op of operations) {
+        if (op.kind === "move") moveSubtreeInLayerPreservingLoaded(batch, this.lazyStates, op.from, op.to);
+        if (op.kind === "remove") {
+          deleteSubtreeInLayer(batch, op.path);
+          deleteLazyStatesUnder(this.lazyStates, op.path);
+        }
       }
-      moveSubtreeInLayerPreservingLoaded(layer, this.lazyStates, op.from, op.to);
-    }
+    });
     for (const dir of event.directories) {
       const normalized = normalizeTreePath(dir);
       this.lazyStates.delete(normalized);

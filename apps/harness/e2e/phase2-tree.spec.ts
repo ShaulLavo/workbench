@@ -208,6 +208,54 @@ test("context-menu delete uses visible targets and retries only unfinished paths
   await expect(gamma).toBeVisible();
 });
 
+test("checked delete leaves a replacement at the confirmed path intact", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch");
+  await page.goto("/?tree-audit=replacement");
+  const alpha = page.getByRole("treeitem", { name: "alpha.txt" });
+  await alpha.click();
+  await page.keyboard.press("Delete");
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("alpha.txt changed since it was selected for deletion");
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("alpha.txt changed since it was selected for deletion");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(alpha).toBeVisible();
+});
+
+test("deletes a lazy search result without loading its directory", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch");
+  await page.goto("/?tree-audit=lazy-delete");
+  await page.getByRole("textbox", { name: "Filter files" }).fill("needle");
+  const needle = page.getByRole("treeitem", { name: "needle.txt" });
+  await needle.click();
+  await page.keyboard.press("Delete");
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog.getByLabel("Paths to delete")).toHaveText("closed/needle.txt");
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(needle).toHaveCount(0);
+  await expect(page.getByTestId("lazy-delete-directory-state")).toHaveText("idle");
+});
+
+test("confirms 500 deletes through the adapter with bounded projections", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch");
+  await page.goto("/?tree-audit=bulk");
+  const projections = page.getByTestId("bulk-projections");
+  await page.getByRole("treeitem", { name: "item-0.txt" }).focus();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  const dialog = page.getByRole("alertdialog", { name: "Delete 500 items?" });
+  await expect(dialog).toBeVisible();
+  const before = Number(await projections.textContent());
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("bulk-confirmed-entries")).toHaveText("0");
+  const rebuilds = Number(await projections.textContent()) - before;
+  expect(rebuilds).toBeGreaterThan(0);
+  expect(rebuilds).toBeLessThanOrEqual(3);
+});
+
 test("keeps a 50,000-row selection windowed during a bulk drag", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium-desktop");
   await page.goto("/?tree-audit=scale");

@@ -29,9 +29,27 @@ export interface FileUploadResult {
 export interface TreeEditOptions {
   /** Echo on matching indexed patches to avoid projecting the same edit twice. */
   readonly operationId: TreeOperationId;
+  /** Stop before the next item if cancellation is observed after a partial commit. */
+  readonly signal?: AbortSignal;
 }
 
-export interface FileSystemAdapter extends FileTreeSourceAdapter {
+export interface TreeMoveTarget {
+  readonly from: string;
+  readonly to: string;
+}
+
+export interface TreeDeleteTarget {
+  readonly path: string;
+  readonly identity: string;
+}
+
+/** A failed batch commits exactly the prefix before the first failed item. */
+export type TreeEditResult =
+  | { readonly status: "completed" }
+  | { readonly status: "stopped"; readonly count: number }
+  | { readonly status: "failed"; readonly count: number; readonly error: unknown };
+
+export type FileSystemAdapter = FileTreeSourceAdapter & {
   readonly workspaceId: string;
   readonly writable: Subscribable<boolean>;
 
@@ -41,15 +59,17 @@ export interface FileSystemAdapter extends FileTreeSourceAdapter {
   /** Publish indexed changes or lazy invalidation before resolving a successful edit. */
   createFile(path: string, content?: string | Uint8Array, options?: TreeEditOptions): Promise<void>;
   createDirectory(path: string, options?: TreeEditOptions): Promise<void>;
-  /** Reject an existing destination when moving an entry from the tree. */
-  move(from: string, to: string, options?: TreeEditOptions): Promise<void>;
+  /** Check destination collisions, honor cancellation between items, and publish the committed prefix once. */
+  move(moves: readonly TreeMoveTarget[], options?: TreeEditOptions): Promise<TreeEditResult>;
   remove(path: string, options?: TreeEditOptions): Promise<void>;
-  /** Optional entry identity check for safe retries, including same-path replacements. */
+  /** Allows tree deletion using authoritative identities, including for unloaded entries. */
   readonly checkedDelete?: {
+    /** Identities survive new listings and snapshots, and change when a path is replaced. */
     getIdentities(paths: readonly string[]): Promise<ReadonlyMap<string, string>>;
-    remove(path: string, identity: string, options: TreeEditOptions): Promise<"removed" | "changed">;
+    /** Compare identity and delete atomically, honor cancellation between targets, and publish once. */
+    remove(targets: readonly TreeDeleteTarget[], options: TreeEditOptions): Promise<TreeEditResult>;
   };
   duplicate?(from: string, to: string): Promise<void>;
   upload?(dirPath: string, items: readonly FileUploadItem[]): Promise<FileUploadResult>;
   prefetch?(path: string): void;
-}
+};

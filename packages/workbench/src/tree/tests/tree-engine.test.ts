@@ -7,6 +7,7 @@ import type {
   LazyInvalidationEvent,
   Subscribable,
 } from "../../core/index";
+import { createIndexedTreeSource } from "../../core/index";
 import { describe, expect, it, vi } from "vitest";
 import {
   bindFileSystemAdapter,
@@ -76,7 +77,7 @@ function createLazyFilterInvalidationFixture(initialFiles: readonly string[]) {
     size: async () => undefined,
     createFile: async () => {},
     createDirectory: async () => {},
-    move: async () => {},
+    move: async () => ({ status: "completed" }),
     remove: async () => {},
     lazy: {
       getDirectoryState(dirPath) {
@@ -167,17 +168,18 @@ describe("@shaulavo/workbench-tree engine", () => {
     const resync = Promise.withResolvers<void>();
     const requestResync = vi.fn(() => resync.promise);
     const model = new FileTreeModel();
-    const bound = bindFileSystemAdapter(model, {
+    const adapter = {
       listFiles: async () => [],
       indexed: {
         snapshot,
-        subscribePatches(listener) {
+        subscribePatches(listener: (patch: IndexedTreePatch) => void) {
           emit = listener;
           return () => {};
         },
         requestResync,
       },
-    });
+    };
+    const bound = bindFileSystemAdapter(model, adapter);
 
     emit({ kind: "create", baseRevision: 3, nextRevision: 4, path: "gap.ts", entryKind: "file" });
     emit({ kind: "create", baseRevision: 4, nextRevision: 5, path: "next.ts", entryKind: "file" });
@@ -194,6 +196,50 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(requestResync).toHaveBeenCalledTimes(1);
     expect(model.index.revision).toBe(5);
     expect(model.index.hasPath("rev-5.ts")).toBe(true);
+  });
+
+  it("reloads an expanded directory after its obsolete request completes during reset", async () => {
+    const rootListing = {
+      status: "loaded",
+      entries: [{ name: "folder", kind: "directory" }],
+    } satisfies DirectoryLoadState;
+    const root = createSubscribable<DirectoryLoadState>(rootListing);
+    const folder = createSubscribable<DirectoryLoadState>({ status: "idle" });
+    const previous = Promise.withResolvers<void>();
+    let invalidate: (event: LazyInvalidationEvent) => void = () => {};
+    let childLoads = 0;
+    const model = new FileTreeModel({ initialExpanded: ["folder"] });
+    const binding = bindFileSystemAdapter(model, {
+      listFiles: async () => [],
+      lazy: {
+        getDirectoryState: (dir) => (dir ? folder : root),
+        async loadDirectory(dir) {
+          if (!dir) {
+            root.set({ ...rootListing });
+            return;
+          }
+          childLoads += 1;
+          if (childLoads === 1) await previous.promise;
+          const name = childLoads === 1 ? "obsolete.ts" : "current.ts";
+          folder.set({ status: "loaded", entries: [{ name, kind: "file" }] });
+        },
+        subscribeInvalidation(listener) {
+          invalidate = listener;
+          return () => {};
+        },
+      },
+    });
+    try {
+      expect(childLoads).toBe(1);
+      invalidate({ reset: true, directories: [], operations: [] });
+      await binding.ensureDirectoryLoaded("");
+      previous.resolve();
+      await vi.waitFor(() => expect(model.index.hasPath("folder/current.ts")).toBe(true));
+      expect(model.index.hasPath("folder/obsolete.ts")).toBe(false);
+      expect(childLoads).toBe(2);
+    } finally {
+      binding.dispose();
+    }
   });
 
   it("retires every missing entry when an updated lazy listing removes adjacent siblings", () => {
@@ -240,7 +286,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       },
     });
     expect(model.index.hasPath("folder/old.ts")).toBe(true);
-    const event = { directories: ["folder"], moves: [], removed: [], reset: false };
+    const event = { directories: ["folder"], operations: [], reset: false };
     invalidate(event);
     const pending = bound.ensureDirectoryLoaded("folder");
     invalidate(event);
@@ -275,17 +321,18 @@ describe("@shaulavo/workbench-tree engine", () => {
       .mockReturnValueOnce(retry.promise);
     let emit: (patch: IndexedTreePatch) => void = () => {};
     const model = new FileTreeModel();
-    const bound = bindFileSystemAdapter(model, {
+    const adapter = {
       listFiles: async () => [],
       indexed: {
         snapshot,
-        subscribePatches(listener) {
+        subscribePatches(listener: (patch: IndexedTreePatch) => void) {
           emit = listener;
           return () => {};
         },
         requestResync,
       },
-    });
+    };
+    const bound = bindFileSystemAdapter(model, adapter);
     emit({ kind: "reset", nextRevision: 3 });
     await bound.requestResync();
     expect(model.getSnapshot().rows).toContainEqual(
@@ -303,6 +350,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     await pending;
     expect(model.index.revision).toBe(1);
     expect(model.getSnapshot().rows).toContainEqual(expect.objectContaining({ message: "offline" }));
+    const remounted = bindFileSystemAdapter(model, adapter);
+    expect(model.index.revision).toBe(3);
+    expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+    remounted.dispose();
   });
 
   it("keeps two batches on the same path independent through matching and unrelated patches", () => {
@@ -319,21 +370,89 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(index.hasPath("same.ts")).toBe(false);
   });
 
-  it("preserves the projected child list through all echoed patches in a bulk edit", () => {
-    const paths = Array.from({ length: 200 }, (_, i) => `item-${i}.ts`);
-    const index = FileTreeIndex.fromPaths(paths);
-    const operationId = index.beginOptimistic(paths.map((path) => ({ kind: "delete", path })));
-    const projected = index.getChildren("");
-    for (const path of paths) {
-      const baseRevision = index.revision;
-      expect(
-        index.applyPatch({ kind: "delete", path, operationId, baseRevision, nextRevision: baseRevision + 1 })
-          .status,
-      ).toBe("acknowledged");
-      expect(index.getChildren("")).toBe(projected);
+  it("bounds projections when the bound adapter confirms 500 items alongside a pending edit", () => {
+    const entries = new Set(Array.from({ length: 500 }, (_, i) => `item-${i}.ts`));
+    const source = createIndexedTreeSource((revision) => ({
+      revision,
+      entries: Array.from(entries, (path) => ({ path, kind: "file" })),
+      loadedDirectoryPaths: new Set([""]),
+    }));
+    const model = new FileTreeModel();
+    const binding = bindFileSystemAdapter(model, { indexed: source.indexed, listFiles: async () => [] });
+    const other = model.beginOptimistic([{ kind: "create", path: "draft.ts", entryKind: "file" }]);
+    model.selectAll();
+    const projections = new Set<readonly unknown[]>();
+    const unsubscribe = model.subscribe(() => projections.add(model.index.getChildren("")));
+    try {
+      const paths = Array.from(entries);
+      const edits = paths.map((path) => ({ kind: "delete", path }) as const);
+      const operationId = model.beginOptimistic(edits);
+      const result = source.commit(
+        paths,
+        (path) => {
+          entries.delete(path);
+          return { kind: "delete", path };
+        },
+        { operationId },
+      );
+      expect(result).toEqual({ status: "completed" });
+      expect(model.finishOptimistic(operationId, edits, true)).toBe(true);
+      expect(projections.size).toBeLessThanOrEqual(3);
+      expect(model.index.revision).toBe(2);
+      expect(model.getSelectedPaths()).toEqual(["draft.ts"]);
+      expect(model.index.getPendingOptimistic().map(({ id }) => id)).toEqual([other]);
+
+      model.setFocusedPath("draft.ts");
+      model.finishOptimistic(other, [], true);
+      expect(model.getSnapshot().focusedPath).toBeUndefined();
+      expect(model.getSelectedPaths()).toEqual([]);
+      expect(model.index.getChildren("")).toEqual([]);
+    } finally {
+      unsubscribe();
+      binding.dispose();
     }
-    index.finishOptimistic(operationId);
-    expect(index.entryCount).toBe(0);
+  });
+
+  it("rebases expansion, create draft, selection anchor and focus in confirmed operation order", () => {
+    const model = new FileTreeModel({
+      paths: ["old/retired.ts", "source/sub/a.ts", "source/sub/b.ts", "source/sub/c.ts"],
+      initialExpanded: ["old", "source", "source/sub"],
+      compactFolders: false,
+    });
+    model.select("source/sub/a.ts", "replace", "keyboard");
+    model.setDraft({ mode: "create", parent: "source/sub", kind: "file" });
+    const snapshots = new Set<ReturnType<typeof model.getSnapshot>>();
+    const unsubscribe = model.subscribe(() => snapshots.add(model.getSnapshot()));
+    model.applyPatch({
+      kind: "batch",
+      baseRevision: 0,
+      nextRevision: 1,
+      mutations: [
+        { kind: "delete", path: "old" },
+        { kind: "move", moves: [{ from: "source", to: "old", entryKind: "directory" }] },
+      ],
+    });
+    unsubscribe();
+    expect(snapshots.size).toBe(1);
+    expect(model.getExpandedPaths()).toEqual(["old", "old/sub"]);
+    expect(model.getSelectedPaths()).toEqual(["old/sub/a.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("old/sub/a.ts");
+    expect(model.getSnapshot().draft).toEqual({ mode: "create", parent: "old/sub", kind: "file" });
+    model.select("old/sub/c.ts", "range", "keyboard");
+    expect(model.getSelectedPaths()).toEqual(["old/sub/a.ts", "old/sub/b.ts", "old/sub/c.ts"]);
+
+    model.applyLazyInvalidation(
+      {
+        reset: false,
+        directories: [],
+        operations: [{ kind: "remove", path: "old" }],
+      },
+      undefined,
+    );
+    expect(model.getExpandedPaths()).toEqual([]);
+    expect(model.getSelectedPaths()).toEqual([]);
+    expect(model.getSnapshot().focusedPath).toBeUndefined();
+    expect(model.getSnapshot().draft).toBeUndefined();
   });
 
   it("prepares deterministic sorted trees, preserves empty directories, and remounts in O(1)", () => {
@@ -512,7 +631,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
     };
 
@@ -560,7 +679,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
     };
 
@@ -660,7 +779,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
     };
 
@@ -734,7 +853,7 @@ describe("@shaulavo/workbench-tree engine", () => {
 
     // Invalidate collapsed `docs` while adapter still reports `loaded`; expanding it must force reload.
     for (const listener of invListeners) {
-      listener({ directories: ["docs"], reset: false, moves: [], removed: [] });
+      listener({ directories: ["docs"], reset: false, operations: [] });
     }
     await bound.ensureDirectoryLoaded("docs");
     expect(loadCalls).toContainEqual({ dir: "docs", force: true });
@@ -808,7 +927,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
     };
 
@@ -830,7 +949,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     // Lazy reset with synchronous root publication force-loads each expanded directory only once.
     loaded.length = 0;
     for (const listener of invListeners) {
-      listener({ directories: [], reset: true, moves: [], removed: [] });
+      listener({ directories: [], reset: true, operations: [] });
     }
     await bound.ensureDirectoryLoaded("");
     expect(loaded).toEqual(["", "guide", "seeded"]);
@@ -840,7 +959,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     loaded.length = 0;
     includeLateInRoot = true;
     for (const listener of invListeners) {
-      listener({ directories: [""], reset: false, moves: [], removed: [] });
+      listener({ directories: [""], reset: false, operations: [] });
     }
     await bound.ensureDirectoryLoaded("");
     await bound.ensureDirectoryLoaded("late");
@@ -921,7 +1040,7 @@ describe("@shaulavo/workbench-tree engine", () => {
 
     // Invalidation while filtering keeps existing filtered rows mounted until listFiles resolves, then reflects updates.
     fixture.setWorkspaceFiles(["open.ts", "closed/needle.txt", "closed/needle-two.txt"]);
-    fixture.emitInvalidation({ directories: ["closed"], reset: false, moves: [], removed: [] });
+    fixture.emitInvalidation({ directories: ["closed"], reset: false, operations: [] });
     expect(visiblePaths()).toEqual(["closed", "closed/needle.txt"]);
     await Promise.resolve();
     await Promise.resolve();
@@ -932,8 +1051,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: ["closed"],
       reset: false,
-      moves: [],
-      removed: ["closed/needle.txt"],
+      operations: [{ kind: "remove", path: "closed/needle.txt" }],
     });
     expect(visiblePaths()).toEqual(["closed", "closed/needle-two.txt"]);
     expect(model.getEntryKind("closed/needle.txt")).toBeUndefined();
@@ -941,8 +1059,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: ["closed"],
       reset: false,
-      moves: [{ from: "closed/needle-two.txt", to: "closed/renamed.txt", operation: 1 }],
-      removed: [],
+      operations: [{ kind: "move", from: "closed/needle-two.txt", to: "closed/renamed.txt" }],
     });
     expect(visiblePaths()).toEqual([]);
     expect(model.getEntryKind("closed/needle-two.txt")).toBeUndefined();
@@ -953,7 +1070,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     await Promise.resolve();
     expect(visiblePaths()).toEqual(["closed", "closed/needle.txt"]);
 
-    fixture.emitInvalidation({ directories: [], reset: true, moves: [], removed: [] });
+    fixture.emitInvalidation({ directories: [], reset: true, operations: [] });
     expect(visiblePaths()).toEqual([]);
     fixture.resolvePendingList(["open.ts", "closed/needle-two.txt"]);
     await Promise.resolve();
@@ -966,8 +1083,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: ["closed"],
       reset: false,
-      moves: [],
-      removed: ["closed/needle.txt"],
+      operations: [{ kind: "remove", path: "closed/needle.txt" }],
     });
     await Promise.resolve();
     await Promise.resolve();
@@ -976,7 +1092,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     // Repopulating works again once listFiles succeeds, and dispose clears auxiliary filter paths.
     fixture.setFailListFiles(false);
     fixture.setWorkspaceFiles(["open.ts", "closed/needle-two.txt"]);
-    fixture.emitInvalidation({ directories: ["closed"], reset: false, moves: [], removed: [] });
+    fixture.emitInvalidation({ directories: ["closed"], reset: false, operations: [] });
     await Promise.resolve();
     await Promise.resolve();
     expect(visiblePaths()).toEqual(["closed", "closed/needle-two.txt"]);
@@ -1015,8 +1131,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: ["closed"],
       reset: false,
-      moves: [],
-      removed: ["closed/other.txt"],
+      operations: [{ kind: "remove", path: "closed/other.txt" }],
     });
     expect(model.getEntryKind("closed/needle-empty")).toBe("directory");
     fixture.resolvePendingList(["open.ts", "closed/needle.txt", "closed/needle-empty/"]);
@@ -1027,8 +1142,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: ["closed"],
       reset: false,
-      moves: [{ from: "closed/needle.txt", to: "closed/needle-gone.txt", operation: 1 }],
-      removed: ["closed/needle-gone.txt"],
+      operations: [
+        { kind: "move", from: "closed/needle.txt", to: "closed/needle-gone.txt" },
+        { kind: "remove", path: "closed/needle-gone.txt" },
+      ],
     });
     expect(visiblePaths()).toEqual(["closed", "closed/needle-empty"]);
     expect(model.getEntryKind("closed/needle.txt")).toBeUndefined();
@@ -1048,8 +1165,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: [""],
       reset: false,
-      moves: [{ from: "closed", to: "renamed", operation: 2 }],
-      removed: [],
+      operations: [{ kind: "move", from: "closed", to: "renamed" }],
     });
     expect(visiblePaths()).toEqual(["renamed", "renamed/needle.txt"]);
     expect(model.index.getDirectoryLoadState("renamed").status).toBe("idle");
@@ -1069,8 +1185,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     deleteBeforeRenameIndex.applyLazyInvalidation({
       directories: [""],
       reset: false,
-      moves: [{ from: "closed", to: "renamed", operation: 1 }],
-      removed: ["closed/needle.txt"],
+      operations: [
+        { kind: "remove", path: "closed/needle.txt" },
+        { kind: "move", from: "closed", to: "renamed" },
+      ],
     });
     expect(deleteBeforeRenameIndex.hasPath("renamed/keep.txt")).toBe(true);
     expect(deleteBeforeRenameIndex.hasPath("renamed/needle.txt")).toBe(false);
@@ -1089,8 +1207,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: [""],
       reset: false,
-      moves: [{ from: "closed", to: "renamed", operation: 1 }],
-      removed: ["closed/needle.txt"],
+      operations: [
+        { kind: "remove", path: "closed/needle.txt" },
+        { kind: "move", from: "closed", to: "renamed" },
+      ],
     });
     expect(
       model
@@ -1106,12 +1226,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Explicit operations (delete x.txt then move y.txt -> x.txt) rebase selection/focus onto x.txt even with summary lists or empty summaries.
+    // Delete then move into the same path rebases selection and focus to the surviving entry.
     fixture.emitInvalidation({
       directories: [""],
       reset: false,
-      moves: [{ from: "open.ts", to: "closed/keep.txt", operation: 2 }],
-      removed: ["closed/keep.txt"],
       operations: [
         { kind: "remove", path: "closed/keep.txt" },
         { kind: "move", from: "open.ts", to: "closed/keep.txt" },
@@ -1125,8 +1243,6 @@ describe("@shaulavo/workbench-tree engine", () => {
     fixture.emitInvalidation({
       directories: [""],
       reset: false,
-      moves: [],
-      removed: [],
       operations: [
         { kind: "remove", path: "x.txt" },
         { kind: "move", from: "y.txt", to: "x.txt" },
@@ -1140,18 +1256,18 @@ describe("@shaulavo/workbench-tree engine", () => {
     await Promise.resolve();
     bound.dispose();
 
-    // 2. Reused directory path fallback preserves surviving file moved out of the reused directory.
+    // 2. A move out of a reused directory preserves the entry at its destination.
     const reusedDirIndex = FileTreeIndex.fromPaths(["closed/needle.txt", "incoming/needle.txt"], {
       loadedDirectoryPaths: new Set(["", "closed", "incoming"]),
     });
     reusedDirIndex.applyLazyInvalidation({
       directories: [""],
       reset: false,
-      moves: [
-        { from: "closed", to: "renamed", operation: 1 },
-        { from: "incoming", to: "closed", operation: 2 },
+      operations: [
+        { kind: "move", from: "closed", to: "renamed" },
+        { kind: "move", from: "incoming", to: "closed" },
+        { kind: "remove", path: "closed/needle.txt" },
       ],
-      removed: ["closed/needle.txt"],
     });
     expect(reusedDirIndex.hasPath("renamed/needle.txt")).toBe(true);
     expect(reusedDirIndex.hasPath("closed/needle.txt")).toBe(false);
@@ -1166,8 +1282,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     renameBeforeDeleteIndex.applyLazyInvalidation({
       directories: [""],
       reset: false,
-      moves: [{ from: "closed", to: "renamed", operation: 1 }],
-      removed: ["renamed/needle.txt"],
+      operations: [
+        { kind: "move", from: "closed", to: "renamed" },
+        { kind: "remove", path: "renamed/needle.txt" },
+      ],
     });
     expect(renameBeforeDeleteIndex.hasPath("renamed/keep.txt")).toBe(true);
     expect(renameBeforeDeleteIndex.hasPath("renamed/needle.txt")).toBe(false);
@@ -1177,12 +1295,12 @@ describe("@shaulavo/workbench-tree engine", () => {
     renameBeforeDeleteIndex.applyLazyInvalidation({
       directories: [""],
       reset: false,
-      moves: [
-        { from: "a.txt", to: "b.txt", operation: 2 },
-        { from: "b.txt", to: "c.txt", operation: 3 },
-        { from: "d.txt", to: "b.txt", operation: 4 },
+      operations: [
+        { kind: "move", from: "a.txt", to: "b.txt" },
+        { kind: "move", from: "b.txt", to: "c.txt" },
+        { kind: "move", from: "d.txt", to: "b.txt" },
+        { kind: "remove", path: "b.txt" },
       ],
-      removed: ["b.txt"],
     });
     expect(renameBeforeDeleteIndex.hasPath("c.txt")).toBe(true);
     expect(renameBeforeDeleteIndex.hasPath("b.txt")).toBe(false);
@@ -1196,8 +1314,6 @@ describe("@shaulavo/workbench-tree engine", () => {
     explicitOrderIndex.applyLazyInvalidation({
       directories: [""],
       reset: false,
-      moves: [{ from: "y.txt", to: "x.txt", operation: 2 }],
-      removed: ["x.txt"],
       operations: [
         { kind: "remove", path: "x.txt" },
         { kind: "move", from: "y.txt", to: "x.txt" },

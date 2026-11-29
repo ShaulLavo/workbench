@@ -1,6 +1,7 @@
 import {
   DEFAULT_PANE_GEOMETRY,
   createSubscribable,
+  createIndexedTreeSource,
   type DocumentConflict,
   type EditorDocumentAdapter,
   type EditorGroupAdapter,
@@ -9,6 +10,7 @@ import {
   type FileSystemAdapter,
   type GlobalPaneGeometry,
   type IndexedTreeSnapshot,
+  type OptimisticTreeMutation,
   type LayoutAdapter,
   type PreviewAdapter,
   type Subscribable,
@@ -61,64 +63,67 @@ const tabFor = (path: string): EditorTabDescriptor => ({
 export function createVibeBuilderBackend(): VibeBuilderBackend {
   const files = new Map(Object.entries(STARTER_FILES).map(([p, text]) => [p, { text, rev: 1 }]));
   const dirs = new Set<string>(["src", "src/routes"]);
-  let treeRev = 1;
   const addParents = (p: string): void => {
     for (let i = p.indexOf("/"); i !== -1; i = p.indexOf("/", i + 1)) dirs.add(p.slice(0, i));
   };
-  const buildSnap = (revision = treeRev): IndexedTreeSnapshot => {
+  const buildSnap = (revision: number): IndexedTreeSnapshot => {
     const entries: { readonly path: string; readonly kind: "file" | "directory" }[] = [];
     for (const d of dirs) entries.push({ path: d, kind: "directory" });
     for (const p of files.keys()) entries.push({ path: p, kind: "file" });
     return { revision, entries, loadedDirectoryPaths: new Set(["", ...dirs]) };
   };
-  const treeSnap = createSubscribable(buildSnap());
-  const pushTree = () => treeSnap.set(buildSnap(++treeRev));
+  const tree = createIndexedTreeSource(buildSnap);
   const identities = new Map<string, string>();
   let nextIdentity = 0;
-  const retireIdentities = (path: string): void => {
-    for (const key of identities.keys()) {
-      if (key === path || key.startsWith(`${path}/`)) identities.delete(key);
+  function move(from: string, to: string): OptimisticTreeMutation {
+    if (files.has(to) || dirs.has(to)) throw new Error(`${to} already exists`);
+    const prefix = `${from}/`;
+    const movedFiles = Array.from(files.entries()).filter(([p]) => p === from || p.startsWith(prefix));
+    const movedDirs = Array.from(dirs).filter((d) => d === from || d.startsWith(prefix));
+    if (movedFiles.length === 0 && movedDirs.length === 0) throw new Error(`${from} no longer exists`);
+    const entryKind = dirs.has(from) ? "directory" : "file";
+    addParents(to);
+    for (const [path] of movedFiles) identities.delete(path);
+    for (const path of movedDirs) identities.delete(path);
+    for (const [p] of movedFiles) files.delete(p);
+    for (const [p, entry] of movedFiles) files.set(to + p.slice(from.length), entry);
+    for (const d of movedDirs) dirs.delete(d);
+    for (const d of movedDirs) dirs.add(to + d.slice(from.length));
+    return { kind: "move", moves: [{ from, to, entryKind }] };
+  }
+
+  function remove(path: string, identity?: string): OptimisticTreeMutation {
+    if (identity !== undefined && identities.get(path) !== identity) {
+      throw new Error(`${path} changed since it was selected for deletion`);
     }
-  };
+    const prefix = `${path}/`;
+    for (const key of files.keys()) if (key === path || key.startsWith(prefix)) files.delete(key);
+    for (const dir of dirs) if (dir === path || dir.startsWith(prefix)) dirs.delete(dir);
+    for (const key of identities.keys()) if (key === path || key.startsWith(prefix)) identities.delete(key);
+    return { kind: "delete", path };
+  }
 
   const fs: FileSystemAdapter = {
     workspaceId: "vibe-builder",
     writable: createSubscribable(true),
     listFiles: async () => Array.from(files.keys()),
     readText: async (p) => files.get(p)?.text,
-    createFile: async (p, content = "") => {
+    createFile: async (p, content = "", options) => {
       if (files.has(p) || dirs.has(p)) throw new Error(`${p} already exists`);
       const text = typeof content === "string" ? content : new TextDecoder().decode(content);
       addParents(p);
       files.set(p, { text, rev: 1 });
-      pushTree();
+      tree.publishEdits([{ kind: "create", path: p, entryKind: "file" }], options);
     },
-    createDirectory: async (p) => {
+    createDirectory: async (p, options) => {
       if (files.has(p) || dirs.has(p)) throw new Error(`${p} already exists`);
       addParents(p);
       dirs.add(p);
-      pushTree();
+      tree.publishEdits([{ kind: "create", path: p, entryKind: "directory" }], options);
     },
-    move: async (from, to) => {
-      if (files.has(to) || dirs.has(to)) throw new Error(`${to} already exists`);
-      const prefix = `${from}/`;
-      const movedFiles = Array.from(files.entries()).filter(([p]) => p === from || p.startsWith(prefix));
-      const movedDirs = Array.from(dirs).filter((d) => d === from || d.startsWith(prefix));
-      if (movedFiles.length === 0 && movedDirs.length === 0) return;
-      addParents(to);
-      retireIdentities(from);
-      for (const [p] of movedFiles) files.delete(p);
-      for (const [p, entry] of movedFiles) files.set(to + p.slice(from.length), entry);
-      for (const d of movedDirs) dirs.delete(d);
-      for (const d of movedDirs) dirs.add(to + d.slice(from.length));
-      pushTree();
-    },
-    remove: async (p) => {
-      retireIdentities(p);
-      const prefix = `${p}/`;
-      for (const k of Array.from(files.keys())) if (k === p || k.startsWith(prefix)) files.delete(k);
-      for (const d of Array.from(dirs)) if (d === p || d.startsWith(prefix)) dirs.delete(d);
-      pushTree();
+    move: async (moves, options) => tree.commit(moves, ({ from, to }) => move(from, to), options),
+    remove: async (p, options) => {
+      tree.publishEdits([remove(p)], options);
     },
     checkedDelete: {
       async getIdentities(paths) {
@@ -131,17 +136,11 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
           }),
         );
       },
-      async remove(path, identity) {
-        if (identities.get(path) !== identity) return "changed";
-        await fs.remove(path);
-        return "removed";
+      async remove(targets, options) {
+        return tree.commit(targets, ({ path, identity }) => remove(path, identity), options);
       },
     },
-    indexed: {
-      snapshot: treeSnap,
-      subscribePatches: () => () => undefined,
-      requestResync: async () => treeSnap.set(buildSnap()),
-    },
+    indexed: tree.indexed,
   };
 
   const noConflict = createSubscribable<DocumentConflict | undefined>(undefined);
