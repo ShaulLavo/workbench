@@ -926,16 +926,18 @@ describe("@shaulavo/workbench-terminal", () => {
 
     function view(hotkeys: HotkeyAdapter, runtime = loadRuntime, top = 4) {
       return (
-        <WorkbenchPortalProvider>
-          <TerminalView
-            adapter={adapter}
-            sessionId="s1"
-            hotkeys={hotkeys}
-            loadRuntime={runtime}
-            padding={{ top }}
-          />
-        </WorkbenchPortalProvider>
+        <TerminalView
+          adapter={adapter}
+          sessionId="s1"
+          hotkeys={hotkeys}
+          loadRuntime={runtime}
+          padding={{ top }}
+        />
       );
+    }
+
+    async function rerender(element: React.ReactElement) {
+      await act(async () => activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>));
     }
 
     mount(view(original));
@@ -943,16 +945,16 @@ describe("@shaulavo/workbench-terminal", () => {
     expect(original.getTerminalParentScope).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledOnce();
 
-    await act(async () => activeRoot?.render(view(replacement)));
+    await rerender(view(replacement));
     expect(replacement.getTerminalParentScope).toHaveBeenCalledOnce();
     expect(connectionClosed).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledOnce();
 
-    await act(async () => activeRoot?.render(view(replacement, loadReplacement)));
+    await rerender(view(replacement, loadReplacement));
     expect(loadReplacement).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledTimes(2);
 
-    await act(async () => activeRoot?.render(view(replacement, loadReplacement, 8)));
+    await rerender(view(replacement, loadReplacement, 8));
     expect(create.mock.lastCall?.[0]?.padding).toMatchObject({ top: 8 });
     expect(attach).toHaveBeenCalledTimes(3);
   });
