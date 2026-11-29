@@ -168,7 +168,9 @@ function readRootTerminalBg(): string {
 }
 
 export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
-  const [layout] = useState<LayoutAdapter>(() => createInMemoryLayoutAdapter());
+  const [originalLayout] = useState(() => createInMemoryLayoutAdapter());
+  const [layout, setLayout] = useState(originalLayout);
+  const originalGeometry = useSubscribable(originalLayout.geometry);
   const [toastStore] = useState(() => createToastStore());
   const mobilePane = useSubscribable(layout.mobileActivePane);
 
@@ -178,13 +180,18 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const phoneShell = useViewportMode() === "phone";
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [terminalCollapsed, setTerminalCollapsed] = useState(false);
+  const [fixtureParams] = useState(() => new URLSearchParams(window.location.search));
+  const [showExplorer, setShowExplorer] = useState(true);
+  const terminalLifecycle = fixtureParams.get("terminal-lifecycle");
 
   const [activeTab, setActiveTab] = useState<string>(SAMPLE_FILES[0].id);
   const [sidebarView, setSidebarView] = useState<"explorer" | "search">("explorer");
   const [treeMode, setTreeMode] = useState<"25" | "50k" | "lazy">("25");
   const [treeBundle, setTreeBundle] = useState<HarnessTreeBundle>(() => createDemoIndexedTree());
   const [previewMode, setPreviewMode] = useState<"bridged" | "remote">("bridged");
+  const [previewReplaced, setPreviewReplaced] = useState(false);
   const [bridgedPreview] = useState(() => createBridgedHarnessPreviewAdapter());
+  const [replacementPreview] = useState(() => createBridgedHarnessPreviewAdapter("replacement"));
   const [remotePreview] = useState(() => createRemoteHarnessPreviewAdapter());
   const [editorBundle] = useState(() =>
     createHarnessEditorBundle({
@@ -216,10 +223,9 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const [composerSubmitted, setComposerSubmitted] = useState("none");
   const [composerCommand, setComposerCommand] = useState("none");
   const [terminalTransparent, setTerminalTransparent] = useState(false);
+  const [terminalPainted, setTerminalPainted] = useState(false);
   const [terminalBundle] = useState(() =>
-    createHarnessTerminalBundle((path) => {
-      setActiveTab(path);
-    }),
+    createHarnessTerminalBundle(setActiveTab, terminalLifecycle === "deferred"),
   );
   const terminalStats = useSubscribable(terminalBundle.stats);
   const [ghosttyProbe, setGhosttyProbe] = useState<string>("pending");
@@ -684,7 +690,10 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
               <div>observedScheme: {rootTheme.scheme}</div>
               <div>terminalBg: {termBg}</div>
               <div data-testid="terminal-appearance-probe">ghostty: {ghosttyProbe}</div>
-              <div data-testid="terminal-stats-probe">
+              <div
+                data-testid="terminal-stats-probe"
+                data-painted-after-attach={terminalStats.paintedAfterAttach}
+              >
                 lastInput: {terminalStats.lastInput || "none"} · detaches: {terminalStats.detachCount} ·
                 closes: {terminalStats.closeCount}
               </div>
@@ -739,19 +748,32 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
     </div>
   );
 
+  const mountedPreview = previewReplaced ? replacementPreview : bridgedPreview;
   const previewPane = (
     <PreviewPane
-      key={previewMode}
-      adapter={previewMode === "bridged" ? bridgedPreview : remotePreview}
+      adapter={previewMode === "bridged" ? mountedPreview : remotePreview}
+      initialPath={fixtureParams.get("preview-path") ?? undefined}
       toolbarActions={
-        <button
-          type="button"
-          className="harness-btn"
-          data-testid="toggle-preview-mode"
-          onClick={() => setPreviewMode((m) => (m === "bridged" ? "remote" : "bridged"))}
-        >
-          {previewMode === "bridged" ? "Bridged" : "Remote"}
-        </button>
+        <>
+          {previewMode === "bridged" && fixtureParams.has("preview-lifecycle") ? (
+            <button
+              type="button"
+              className="harness-btn"
+              data-testid="replace-preview-adapter"
+              onClick={() => setPreviewReplaced((replaced) => !replaced)}
+            >
+              Replace adapter
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="harness-btn"
+            data-testid="toggle-preview-mode"
+            onClick={() => setPreviewMode((m) => (m === "bridged" ? "remote" : "bridged"))}
+          >
+            {previewMode === "bridged" ? "Bridged" : "Remote"}
+          </button>
+        </>
       }
     />
   );
@@ -769,11 +791,32 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const terminalPane = (
     <TerminalPanel
       adapter={terminalBundle.adapter}
+      keepAlive={terminalLifecycle === "retain"}
+      headerTrailing={
+        terminalLifecycle === "deferred" ? (
+          <button
+            type="button"
+            className="harness-btn"
+            data-replay-delivered={terminalStats.replayDelivered}
+            data-terminal-painted={terminalPainted}
+            onClick={terminalBundle.releaseAttachment}
+          >
+            Release attachment
+          </button>
+        ) : undefined
+      }
       active={!phoneShell || mobilePane === "terminal"}
       collapsed={terminalCollapsed}
       onToggleCollapsed={() => setTerminalCollapsed((c) => !c)}
       theme={terminalTransparent ? terminalBundle.transparentOverride : undefined}
       showAccessoryBar
+      onFramePainted={
+        terminalLifecycle === "deferred"
+          ? () => {
+              if (terminalBundle.stats.getSnapshot().replayDelivered) setTerminalPainted(true);
+            }
+          : undefined
+      }
       onTerminalReady={(_id, term) => {
         activeGhosttyRef.current = term;
         syncGhosttyProbe(term);
@@ -794,11 +837,39 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
       className="harness-root"
       data-testid="harness-ready"
       data-host-kind={hostKind}
+      data-original-explorer-width={
+        fixtureParams.has("splitter-lifecycle") ? originalGeometry.explorerWidthPx : undefined
+      }
+      data-terminal-attachments={
+        terminalLifecycle === "retain" ? JSON.stringify(terminalStats.attachments) : undefined
+      }
+      data-terminal-resizes={
+        terminalLifecycle === "retain" ? JSON.stringify(terminalStats.resizes) : undefined
+      }
+      data-terminal-detaches={terminalLifecycle === "retain" ? terminalStats.detachCount : undefined}
       titleBar={
         <TitleBar
           leading={<strong>Workbench ({hostKind})</strong>}
           trailing={
             <div className="harness-toolbar-group">
+              {fixtureParams.has("splitter-lifecycle") ? (
+                <button
+                  type="button"
+                  className="harness-btn"
+                  onClick={() => setShowExplorer((shown) => !shown)}
+                >
+                  Toggle explorer fixture
+                </button>
+              ) : null}
+              {fixtureParams.has("splitter-lifecycle") ? (
+                <button
+                  type="button"
+                  className="harness-btn"
+                  onClick={() => setLayout(createInMemoryLayoutAdapter())}
+                >
+                  Replace layout fixture
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="harness-btn"
@@ -916,7 +987,7 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
       ) : (
         <DesktopSplitGrid
           layout={layout}
-          explorer={explorerPane}
+          explorer={showExplorer ? explorerPane : undefined}
           editor={editorPane}
           preview={previewPane}
           terminal={terminalPane}

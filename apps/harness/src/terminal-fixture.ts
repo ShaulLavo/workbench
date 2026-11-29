@@ -31,9 +31,20 @@ export interface HarnessTerminalBundle {
     readonly lastInput: string;
     readonly detachCount: number;
     readonly closeCount: number;
+    readonly attachments: readonly HarnessTerminalSize[];
+    readonly resizes: readonly HarnessTerminalSize[];
+    readonly replayDelivered: boolean;
+    readonly paintedAfterAttach: boolean;
   }>;
+  releaseAttachment(): void;
   enableDecckm(sessionId: string): void;
   readonly transparentOverride: Subscribable<TerminalThemeInput>;
+}
+
+interface HarnessTerminalSize {
+  readonly id: string;
+  readonly cols: number;
+  readonly rows: number;
 }
 
 const TRANSPARENT_PALETTE: TerminalThemeInput = {
@@ -70,7 +81,10 @@ function encodeControlPreview(raw: string): string {
 }
 
 /** Interactive in-memory `TerminalAdapter` exercising ordered replay, DECCKM, split, and detach vs close. */
-export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => void): HarnessTerminalBundle {
+export function createHarnessTerminalBundle(
+  onOpenFileLink?: (path: string) => void,
+  holdFirstAttachment = false,
+): HarnessTerminalBundle {
   let nextSeq = 3;
   const sessions = createSubscribable<readonly TerminalSessionInfo[]>([
     { id: "bash-1", title: "bash", status: "running", cwd: "/workspace" },
@@ -79,7 +93,16 @@ export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => v
   const activeId = createSubscribable<string | undefined>("bash-1");
   const splitId = createSubscribable<string | undefined>(undefined);
   const splitPair = createSubscribable<readonly [string, string] | undefined>(undefined);
-  const stats = createSubscribable({ lastInput: "", detachCount: 0, closeCount: 0 });
+  const stats = createSubscribable<ReturnType<HarnessTerminalBundle["stats"]["getSnapshot"]>>({
+    lastInput: "",
+    detachCount: 0,
+    closeCount: 0,
+    attachments: [],
+    resizes: [],
+    replayDelivered: false,
+    paintedAfterAttach: false,
+  });
+  const attachmentReleased = Promise.withResolvers<void>();
   const transparentOverride = createSubscribable<TerminalThemeInput>(TRANSPARENT_PALETTE);
   const savedScrolls = new Map<string, TerminalSavedScroll>();
   const activeStreams = new Map<string, (event: TerminalStreamEvent) => void>();
@@ -138,7 +161,9 @@ export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => v
         splitPair.set([primary, other.id]);
       }
     },
-    async attach(id, { signal, onEvent }) {
+    async attach(id, { signal, onEvent, initialSize }) {
+      const previous = stats.getSnapshot();
+      stats.set({ ...previous, attachments: previous.attachments.concat([{ id, ...initialSize }]) });
       activeStreams.set(id, onEvent);
       let detached = false;
       const emit = (event: TerminalStreamEvent): void => {
@@ -153,7 +178,19 @@ export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => v
           data: `\x1b[32m${id}\x1b[0m $ bun run verify\r\nReady: src/features/editor/App.tsx:12:4\r\n$ `,
         });
         emit({ type: "replay-complete" });
+        stats.set({ ...stats.getSnapshot(), replayDelivered: true });
       });
+
+      if (holdFirstAttachment && id === "bash-1") {
+        await new Promise<void>((resolve) => {
+          function finish() {
+            signal.removeEventListener("abort", finish);
+            resolve();
+          }
+          signal.addEventListener("abort", finish, { once: true });
+          void attachmentReleased.promise.then(finish);
+        });
+      }
 
       return {
         write(data) {
@@ -162,7 +199,14 @@ export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => v
           stats.set({ ...prev, lastInput: encodeControlPreview(data) });
           emit({ type: "output", data });
         },
-        resize() {},
+        resize(cols, rows) {
+          const prev = stats.getSnapshot();
+          stats.set({ ...prev, resizes: prev.resizes.concat([{ id, cols, rows }]) });
+        },
+        markRendered() {
+          const prev = stats.getSnapshot();
+          if (!prev.paintedAfterAttach) stats.set({ ...prev, paintedAfterAttach: true });
+        },
         detach() {
           if (detached) return;
           detached = true;
@@ -187,6 +231,7 @@ export function createHarnessTerminalBundle(onOpenFileLink?: (path: string) => v
   return {
     adapter,
     stats,
+    releaseAttachment: () => attachmentReleased.resolve(),
     enableDecckm(sessionId: string) {
       const stream = activeStreams.get(sessionId);
       // Enable DECCKM application cursor keys mode so Up Arrow sends ESC O A instead of ESC [ A.

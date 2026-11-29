@@ -11,10 +11,18 @@ export interface PreviewLocation {
   readonly path: string;
 }
 
+export interface PreviewFrameSnapshot {
+  readonly location: PreviewLocation;
+  /** Advances on each iframe load, including loads that cannot establish a bridge. */
+  readonly documentGeneration: number;
+  /** `bridgeless` means the bridge is unavailable and only toolbar visits can be tracked. */
+  readonly status: "pending" | "bridged" | "bridgeless";
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+}
+
 export type PreviewFrameEvent =
-  | { readonly type: "bridge-ready"; readonly supported: boolean }
-  | { readonly type: "started"; readonly location: PreviewLocation }
-  | { readonly type: "navigate"; readonly location: PreviewLocation; readonly replace?: boolean }
+  | { readonly type: "snapshot"; readonly snapshot: PreviewFrameSnapshot }
   | { readonly type: "title"; readonly title: string }
   | { readonly type: "console"; readonly level: "log" | "warn" | "error"; readonly text: string }
   | { readonly type: "error"; readonly message: string };
@@ -27,8 +35,6 @@ export interface PreviewFrameController {
   reload(): void;
   back(): void;
   forward(): void;
-  canGoBack?(): boolean;
-  canGoForward?(): boolean;
   dispose(): void;
 }
 
@@ -41,7 +47,8 @@ export interface PreviewAdapter {
   locate(href: string): PreviewLocation | undefined;
   /**
    * Binds an iframe to a server port. Implementations validate `event.source === frame.contentWindow`
-   * and expected origin before forwarding events, and encapsulate any postMessage handshake.
+   * and expected origin before forwarding events, encapsulate any postMessage handshake, and
+   * publish a snapshot after loads and whenever the current location or navigation capabilities change.
    */
   attachFrame(
     frame: HTMLIFrameElement,

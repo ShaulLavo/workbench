@@ -17,6 +17,12 @@ describe("createReplayGate", () => {
       onReadyChange: (ready) => readyStates.push(ready),
     });
 
+    gate.complete();
+    gate.paint();
+    expect(gate.phase()).toBe("awaiting-ready");
+    expect(refreshed).toEqual([]);
+    expect(readyStates).toEqual([]);
+
     gate.begin();
     expect(gate.phase()).toBe("replaying");
     gate.complete();

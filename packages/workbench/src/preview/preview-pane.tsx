@@ -1,8 +1,18 @@
-import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 import type {
   PreviewAdapter,
   PreviewFrameController,
   PreviewFrameEvent,
+  PreviewFrameSnapshot,
   PreviewServerInfo,
 } from "../core/index";
 import { useSubscribable } from "../core/react/index";
@@ -20,28 +30,44 @@ export const DEFAULT_PREVIEW_SANDBOX =
 
 const ERROR_HISTORY_LIMIT = 50;
 
-interface PreviewHistoryState {
-  readonly key: string;
-  readonly entries: readonly string[];
-  readonly index: number;
+interface PreviewSession {
+  readonly adapter: PreviewAdapter;
+  readonly port: number | undefined;
+  readonly id: number;
+  readonly initialPath: string;
+  readonly hadPort: boolean;
 }
 
-function createInitialHistory(key: string, initialPath: string): PreviewHistoryState {
-  return { key, entries: [initialPath], index: 0 };
+interface FrameState {
+  readonly session: PreviewSession;
+  readonly snapshot?: PreviewFrameSnapshot;
+  readonly title: string;
+  readonly error: string | null;
+  readonly errors: readonly string[];
 }
 
-function recordHistoryVisit(prev: PreviewHistoryState, key: string, path: string): PreviewHistoryState {
-  if (prev.key !== key) return createInitialHistory(key, path);
-  if (prev.entries[prev.index] === path) return prev;
-  const nextEntries = prev.entries.slice(0, prev.index + 1).concat([path]);
-  return { key, entries: nextEntries, index: nextEntries.length - 1 };
-}
-
-function replaceHistoryVisit(prev: PreviewHistoryState, key: string, path: string): PreviewHistoryState {
-  if (prev.key !== key) return createInitialHistory(key, path);
-  if (prev.entries[prev.index] === path) return prev;
-  const nextEntries = prev.entries.slice(0, prev.index).concat([path], prev.entries.slice(prev.index + 1));
-  return { key, entries: nextEntries, index: prev.index };
+function updateFrameState(
+  session: PreviewSession,
+  previous: FrameState | null,
+  event: Exclude<PreviewFrameEvent, { type: "console" }>,
+): FrameState {
+  const current = previous?.session === session ? previous : { session, title: "", error: null, errors: [] };
+  if (event.type === "title") return { ...current, title: event.title };
+  if (event.type === "error") {
+    return {
+      ...current,
+      error: event.message,
+      errors: current.errors.concat([event.message]).slice(-ERROR_HISTORY_LIMIT),
+    };
+  }
+  const snapshot = event.snapshot;
+  const generation = current.snapshot?.documentGeneration;
+  if (generation !== undefined && snapshot.documentGeneration < generation) return current;
+  if (generation !== snapshot.documentGeneration) {
+    return { session, snapshot, title: "", error: null, errors: [] };
+  }
+  const error = current.snapshot?.location.path === snapshot.location.path ? current.error : null;
+  return { ...current, snapshot, error };
 }
 
 export interface PreviewOpenInTabOptions {
@@ -71,8 +97,6 @@ export interface PreviewPaneProps {
   readonly toolbarScrollRef?: Ref<HTMLDivElement>;
   /** When `"toggle"`, accumulates frame errors into a collapsible toolbar counter + list. */
   readonly errorDisplay?: "banner" | "toggle";
-  /** When `"pane"`, Back/Forward steer via `controller.navigate(target)` from pane history. */
-  readonly historyMode?: "controller" | "pane";
   /** Always render a `<select>` port picker whenever at least one server is running. */
   readonly alwaysShowPortSelect?: boolean;
   readonly hideViewportsWhenEmpty?: boolean;
@@ -115,6 +139,17 @@ function safeExternalHref(raw: string | undefined): string | undefined {
   return undefined;
 }
 
+function disposeFrameController(
+  controller: PreviewFrameController | undefined,
+  stopReload: (() => void) | undefined,
+): void {
+  try {
+    stopReload?.();
+  } finally {
+    controller?.dispose();
+  }
+}
+
 /**
  * Backend-agnostic live preview pane over `PreviewAdapter` + `PreviewFrameController`.
  * Supports per-document `hello` handshakes and remote previews without a bridge,
@@ -136,7 +171,6 @@ export function PreviewPane({
   toolbarActions,
   toolbarScrollRef,
   errorDisplay = "banner",
-  historyMode = "controller",
   alwaysShowPortSelect = false,
   hideViewportsWhenEmpty = false,
   formatPortLabel,
@@ -159,34 +193,52 @@ export function PreviewPane({
     ready: adapter.kind === "none" || servers.length > 0,
     error: null,
   }));
-  const [selectedPort, setSelectedPort] = useState<number | undefined>(() => servers[0]?.port);
+  const [selection, setSelection] = useState<{
+    readonly adapter: PreviewAdapter;
+    readonly port: number;
+    readonly initialPath?: string;
+  }>();
+  const requested = selection?.adapter === adapter ? selection : undefined;
+  const activeServer = servers.find((srv) => srv.port === requested?.port) ?? servers[0];
+  const activePort = activeServer?.port;
   const normalizedInitial = normalizePreviewPath(initialPath);
-  const [committedPath, setCommittedPath] = useState(normalizedInitial);
-  const [pathDraft, setPathDraft] = useState(normalizedInitial);
-  const [bridgeState, setBridgeState] = useState<{
-    readonly key: string;
-    readonly status: "pending" | "bridged" | "bridgeless";
-    readonly title: string;
-    readonly error: string | null;
-    readonly errors: readonly string[];
-  }>({ key: "", status: "pending", title: "", error: null, errors: [] });
-  const [historyState, setHistoryState] = useState<PreviewHistoryState>(() =>
-    createInitialHistory("", normalizedInitial),
+  const [session, setSession] = useState<PreviewSession>(() => ({
+    adapter,
+    port: activePort,
+    id: 0,
+    initialPath: normalizedInitial,
+    hadPort: activePort !== undefined,
+  }));
+  const [frameState, setFrameState] = useState<FrameState | null>(null);
+  const [attachFailure, setAttachFailure] = useState<{ session: PreviewSession; message: string } | null>(
+    null,
   );
-  const [controllerNav, setControllerNav] = useState<{
-    readonly key: string;
-    readonly canGoBack: boolean;
-    readonly canGoForward: boolean;
-  }>({ key: "", canGoBack: true, canGoForward: true });
-  const [showErrors, setShowErrors] = useState(false);
+  const [draft, setDraft] = useState<{ session: PreviewSession; text: string } | null>(null);
+  const [openErrors, setOpenErrors] = useState<{
+    session: PreviewSession;
+    documentGeneration: number | undefined;
+  } | null>(null);
   const [internalViewport, setInternalViewport] = useState<PreviewViewportPreset>("responsive");
+
+  if (session.adapter !== adapter || session.port !== activePort) {
+    const firstPort = session.adapter !== adapter || !session.hadPort;
+    const selectedPath = requested?.port === activePort ? requested?.initialPath : undefined;
+    setSession({
+      adapter,
+      port: activePort,
+      id: session.id + 1,
+      initialPath: selectedPath ?? (firstPort ? normalizedInitial : "/"),
+      hadPort: activePort !== undefined || (session.adapter === adapter && session.hadPort),
+    });
+    if (selection && (!requested || requested.port !== activePort)) {
+      setSelection(undefined);
+    } else if (requested?.initialPath !== undefined) {
+      setSelection({ adapter, port: requested.port });
+    }
+  }
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const controllerRef = useRef<PreviewFrameController | null>(null);
-  const editingPathRef = useRef(false);
-  const committedPathRef = useRef(normalizedInitial);
-  const lastAttachedPortRef = useRef<number | undefined>(undefined);
-  const hasAttachedOnceRef = useRef(false);
 
   const emitConsole = useEffectEvent(
     (entry: { readonly level: "log" | "warn" | "error"; readonly text: string }) => {
@@ -200,42 +252,21 @@ export function PreviewPane({
     onActivePortChange?.(port);
   });
 
-  const activeServer = servers.find((srv) => srv.port === selectedPort) ?? servers[0];
-  const activePort = activeServer?.port;
-  const [trackedPort, setTrackedPort] = useState<number | undefined>(activePort);
-  const [hasHadPort, setHasHadPort] = useState(activePort !== undefined);
-  if (trackedPort !== activePort) {
-    const hadPreviousPort = trackedPort !== undefined || hasHadPort;
-    setTrackedPort(activePort);
-    if (activePort !== undefined) {
-      if (!hasHadPort) setHasHadPort(true);
-      if (selectedPort !== activePort) setSelectedPort(activePort);
-    }
-    if (hadPreviousPort) {
-      setCommittedPath("/");
-      setPathDraft("/");
-    }
-  }
   const viewportPreset = controlledViewport ?? internalViewport;
   const adapterReady =
     bootState.adapter === adapter ? bootState.ready : adapter.kind === "none" || servers.length > 0;
   const bootError = bootState.adapter === adapter ? bootState.error : null;
-  const sessionKey = `${adapter.kind}:${activePort ?? "none"}`;
-  const effectiveBridgeStatus = bridgeState.key === sessionKey ? bridgeState.status : "pending";
-  const frameTitle = bridgeState.key === sessionKey ? bridgeState.title : "";
-  const frameError = bridgeState.key === sessionKey ? bridgeState.error : null;
-  const frameErrors = bridgeState.key === sessionKey ? bridgeState.errors : [];
-  const activeHistory =
-    historyState.key === sessionKey ? historyState : createInitialHistory(sessionKey, committedPath);
-  const controllerCanGoBack = controllerNav.key === sessionKey ? controllerNav.canGoBack : true;
-  const controllerCanGoForward = controllerNav.key === sessionKey ? controllerNav.canGoForward : true;
-  const canGoBack =
-    activePort !== undefined && (historyMode === "pane" ? activeHistory.index > 0 : controllerCanGoBack);
-  const canGoForward =
-    activePort !== undefined &&
-    (historyMode === "pane"
-      ? activeHistory.index < activeHistory.entries.length - 1
-      : controllerCanGoForward);
+  const attachmentError = attachFailure?.session === session ? attachFailure.message : null;
+  const currentFrame = frameState?.session === session ? frameState : null;
+  const snapshot = currentFrame?.snapshot;
+  const committedPath = snapshot?.location.path ?? session.initialPath;
+  const pathDraft = draft?.session === session ? draft.text : committedPath;
+  const frameTitle = currentFrame?.title ?? "";
+  const frameError = currentFrame?.error;
+  const frameErrors = currentFrame?.errors ?? [];
+  const showErrors =
+    openErrors?.session === session && openErrors.documentGeneration === snapshot?.documentGeneration;
+  const bridgeStatus = bootError || attachmentError ? "error" : (snapshot?.status ?? "pending");
 
   useEffect(() => {
     emitActivePort(activePort);
@@ -258,179 +289,75 @@ export function PreviewPane({
     };
   }, [adapter]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const frame = frameRef.current;
-    if (!frame || !adapterReady || bootError || activePort === undefined) {
-      controllerRef.current?.dispose();
+    const { adapter, port, initialPath } = session;
+    if (!frame || !adapterReady || bootError || port === undefined) return;
+
+    let retired = false;
+    let controller: PreviewFrameController | undefined;
+    let stopReload: (() => void) | undefined;
+    let currentFrame: FrameState | null = null;
+
+    function dispose(): void {
+      retired = true;
       controllerRef.current = null;
-      if (activePort === undefined) {
-        lastAttachedPortRef.current = undefined;
-        committedPathRef.current = hasAttachedOnceRef.current ? "/" : normalizedInitial;
-      }
-      return;
+      disposeFrameController(controller, stopReload);
     }
 
-    const syncControllerNav = (ctrl: PreviewFrameController | null): void => {
-      if (!ctrl) return;
-      setControllerNav({
-        key: sessionKey,
-        canGoBack: ctrl.canGoBack ? ctrl.canGoBack() : true,
-        canGoForward: ctrl.canGoForward ? ctrl.canGoForward() : true,
-      });
-    };
-
-    const handleEvent = (event: PreviewFrameEvent): void => {
-      if (event.type === "bridge-ready") {
-        setBridgeState((prev) => ({
-          key: sessionKey,
-          status: event.supported ? "bridged" : "bridgeless",
-          title: prev.key === sessionKey ? prev.title : "",
-          error: prev.key === sessionKey ? prev.error : null,
-          errors: prev.key === sessionKey ? prev.errors : [],
-        }));
-        syncControllerNav(controllerRef.current);
-        return;
-      }
-      if (event.type === "started" || event.type === "navigate") {
-        const nextPath = normalizePreviewPath(event.location.path);
-        committedPathRef.current = nextPath;
-        setCommittedPath(nextPath);
-        if (!editingPathRef.current) setPathDraft(nextPath);
-        if (historyMode === "pane") {
-          const replace = event.type === "navigate" && event.replace === true;
-          setHistoryState((prev) =>
-            replace
-              ? replaceHistoryVisit(prev, sessionKey, nextPath)
-              : recordHistoryVisit(prev, sessionKey, nextPath),
-          );
-        } else {
-          syncControllerNav(controllerRef.current);
-        }
-        setBridgeState((prev) => {
-          const retainedErrors = prev.key === sessionKey ? prev.errors : [];
-          return {
-            key: sessionKey,
-            status: prev.key === sessionKey ? prev.status : "pending",
-            title: prev.key === sessionKey ? prev.title : "",
-            error: null,
-            errors: event.type === "started" ? [] : retainedErrors,
-          };
-        });
-        return;
-      }
-      if (event.type === "title") {
-        setBridgeState((prev) => ({
-          key: sessionKey,
-          status: prev.key === sessionKey ? prev.status : "pending",
-          title: event.title,
-          error: prev.key === sessionKey ? prev.error : null,
-          errors: prev.key === sessionKey ? prev.errors : [],
-        }));
-        return;
-      }
+    function handleEvent(event: PreviewFrameEvent): void {
+      if (retired) return;
       if (event.type === "console") {
         emitConsole({ level: event.level, text: event.text });
         return;
       }
-      if (event.type === "error") {
-        setBridgeState((prev) => {
-          const baseErrors = prev.key === sessionKey ? prev.errors : [];
-          return {
-            key: sessionKey,
-            status: prev.key === sessionKey ? prev.status : "pending",
-            title: prev.key === sessionKey ? prev.title : "",
-            error: event.message,
-            errors: baseErrors.concat([event.message]).slice(-ERROR_HISTORY_LIMIT),
-          };
-        });
-        emitFrameError(event.message);
-      }
-    };
-
-    const switchedPort =
-      lastAttachedPortRef.current !== undefined
-        ? lastAttachedPortRef.current !== activePort
-        : hasAttachedOnceRef.current;
-    lastAttachedPortRef.current = activePort;
-    hasAttachedOnceRef.current = true;
-    const initialFramePath = switchedPort ? "/" : committedPathRef.current;
-    if (switchedPort) {
-      committedPathRef.current = "/";
-      editingPathRef.current = false;
+      if (event.type === "snapshot" && event.snapshot.location.port !== port) return;
+      currentFrame = updateFrameState(session, currentFrame, event);
+      setFrameState(currentFrame);
+      if (event.type === "error") emitFrameError(event.message);
     }
-    if (historyMode === "pane") {
-      setHistoryState(createInitialHistory(sessionKey, initialFramePath));
+
+    try {
+      controller = adapter.attachFrame(frame, port, handleEvent, { initialPath });
+      controllerRef.current = controller;
+      stopReload = adapter.onReloadNeeded?.(() => {
+        if (!retired) controller?.reload();
+      });
+      frame.src = adapter.frameUrl(port, initialPath);
+    } catch (cause) {
+      dispose();
+      const message = cause instanceof Error ? cause.message : "Unable to attach preview";
+      let ignoreFailure = false;
+      queueMicrotask(() => {
+        if (ignoreFailure) return;
+        setAttachFailure({ session, message });
+        emitFrameError(message);
+      });
+      return () => {
+        ignoreFailure = true;
+      };
     }
-    setShowErrors(false);
-    const controller = adapter.attachFrame(frame, activePort, handleEvent, {
-      initialPath: initialFramePath,
-    });
-    controllerRef.current = controller;
-    syncControllerNav(controller);
-    const initialSrc = adapter.frameUrl(activePort, initialFramePath);
-    // Always assign frame.src on controller attach so StrictMode remounts trigger a fresh load + handshake.
-    frame.src = initialSrc;
 
-    const stopReload = adapter.onReloadNeeded?.(() => {
-      controller.reload();
-    });
-
-    return () => {
-      stopReload?.();
-      controller.dispose();
-      if (controllerRef.current === controller) {
-        controllerRef.current = null;
-      }
-    };
-  }, [adapter, adapterReady, bootError, activePort, sessionKey, historyMode, normalizedInitial]);
+    return dispose;
+  }, [session, adapterReady, bootError]);
 
   function setViewport(next: PreviewViewportPreset): void {
     if (onViewportPresetChange) onViewportPresetChange(next);
     else setInternalViewport(next);
   }
 
-  function stepHistory(delta: -1 | 1): void {
-    if (historyMode === "pane") {
-      const nextIndex = activeHistory.index + delta;
-      const target = activeHistory.entries[nextIndex];
-      if (target === undefined) return;
-      setHistoryState({ key: sessionKey, entries: activeHistory.entries, index: nextIndex });
-      committedPathRef.current = target;
-      setCommittedPath(target);
-      if (!editingPathRef.current) setPathDraft(target);
-      controllerRef.current?.navigate(target);
-      return;
-    }
-    const ctrl = controllerRef.current;
-    if (!ctrl) return;
-    if (delta < 0) ctrl.back();
-    else ctrl.forward();
-    setControllerNav({
-      key: sessionKey,
-      canGoBack: ctrl.canGoBack ? ctrl.canGoBack() : true,
-      canGoForward: ctrl.canGoForward ? ctrl.canGoForward() : true,
-    });
-  }
-
   function handleNavigateSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const normalized = normalizePreviewPath(pathDraft, (href) => adapter.locate(href));
-    committedPathRef.current = normalized;
-    setCommittedPath(normalized);
-    setPathDraft(normalized);
-    if (historyMode === "pane") {
-      setHistoryState((prev) => recordHistoryVisit(prev, sessionKey, normalized));
+    if (activePort === undefined) return;
+    const address = pathDraft.trim();
+    const located = /^https?:\/\//i.test(address) ? adapter.locate(address) : undefined;
+    if (located && located.port !== activePort) {
+      if (!servers.some((server) => server.port === located.port)) return;
+      setSelection({ adapter, port: located.port, initialPath: normalizePreviewPath(located.path) });
+    } else {
+      controllerRef.current?.navigate(normalizePreviewPath(located?.path ?? address));
     }
-    editingPathRef.current = false;
-    const ctrl = controllerRef.current;
-    ctrl?.navigate(normalized);
-    if (historyMode !== "pane" && ctrl) {
-      setControllerNav({
-        key: sessionKey,
-        canGoBack: ctrl.canGoBack ? ctrl.canGoBack() : true,
-        canGoForward: ctrl.canGoForward ? ctrl.canGoForward() : true,
-      });
-    }
+    setDraft(null);
   }
 
   const openInTabEnabled = openInTab !== false;
@@ -462,7 +389,7 @@ export function PreviewPane({
         onChange={(event) => {
           const nextPort = Number(event.target.value);
           if (!Number.isFinite(nextPort)) return;
-          setSelectedPort(nextPort);
+          setSelection({ adapter, port: nextPort, initialPath: "/" });
         }}
       >
         {servers.map((srv) => (
@@ -514,13 +441,13 @@ export function PreviewPane({
   }
 
   let stageContent: ReactNode;
-  if (bootError) {
+  if (bootError || attachmentError) {
     stageContent = renderEmpty ? (
-      renderEmpty({ booting: false, bootError })
+      renderEmpty({ booting: false, bootError: bootError ?? attachmentError })
     ) : (
       <div className="wb-preview-state" role="alert" data-testid="wb-preview-boot-error">
         <strong>Preview failed to start</strong>
-        <p>{bootError}</p>
+        <p>{bootError ?? attachmentError}</p>
       </div>
     );
   } else if (!adapterReady) {
@@ -544,13 +471,16 @@ export function PreviewPane({
     stageContent = (
       <div className="wb-preview-frame-wrap" data-viewport-preset={viewportPreset}>
         <iframe
+          key={session.id}
           ref={frameRef}
           title={frameTitle || `Preview :${activePort}`}
           className="wb-preview-iframe"
           data-testid="wb-preview-iframe"
           sandbox={sandbox ?? undefined}
           allow={allow}
-          onLoad={() => controllerRef.current?.onFrameLoad()}
+          onLoad={(event) => {
+            if (event.currentTarget === frameRef.current) controllerRef.current?.onFrameLoad();
+          }}
         />
         {dragging ? (
           <div className="wb-preview-drag-shield" data-testid="wb-preview-drag-shield" aria-hidden="true" />
@@ -563,7 +493,7 @@ export function PreviewPane({
     <section
       data-wb-preview=""
       data-preview-kind={adapter.kind}
-      data-bridge-state={effectiveBridgeStatus}
+      data-bridge-state={bridgeStatus}
       data-viewport-preset={viewportPreset}
       aria-label={frameTitle ? `Preview: ${frameTitle}` : "Preview"}
       className={cx("wb-preview-pane", className)}
@@ -577,8 +507,8 @@ export function PreviewPane({
               aria-label="Back"
               title="Back"
               data-testid="wb-preview-back"
-              disabled={!canGoBack}
-              onClick={() => stepHistory(-1)}
+              disabled={!snapshot?.canGoBack}
+              onClick={() => controllerRef.current?.back()}
             >
               ←
             </button>
@@ -588,8 +518,8 @@ export function PreviewPane({
               aria-label="Forward"
               title="Forward"
               data-testid="wb-preview-forward"
-              disabled={!canGoForward}
-              onClick={() => stepHistory(1)}
+              disabled={!snapshot?.canGoForward}
+              onClick={() => controllerRef.current?.forward()}
             >
               →
             </button>
@@ -599,7 +529,7 @@ export function PreviewPane({
               aria-label="Reload preview"
               title="Reload preview"
               data-testid="wb-preview-reload"
-              disabled={activePort === undefined}
+              disabled={activePort === undefined || !adapterReady || Boolean(attachmentError)}
               onClick={() => controllerRef.current?.reload()}
             >
               ↻
@@ -617,14 +547,9 @@ export function PreviewPane({
               spellCheck={false}
               autoComplete="off"
               value={activePort === undefined ? "" : pathDraft}
-              disabled={activePort === undefined}
-              onFocus={() => {
-                editingPathRef.current = true;
-              }}
-              onBlur={() => {
-                editingPathRef.current = false;
-              }}
-              onChange={(event) => setPathDraft(event.target.value)}
+              disabled={activePort === undefined || !adapterReady || Boolean(attachmentError)}
+              onBlur={() => setDraft(null)}
+              onChange={(event) => setDraft({ session, text: event.target.value })}
             />
           </form>
 
@@ -657,7 +582,11 @@ export function PreviewPane({
               data-testid="wb-preview-errors"
               aria-expanded={showErrors}
               aria-label={`Preview errors (${frameErrors.length})`}
-              onClick={() => setShowErrors((shown) => !shown)}
+              onClick={() =>
+                setOpenErrors(
+                  showErrors ? null : { session, documentGeneration: snapshot?.documentGeneration },
+                )
+              }
             >
               <span>{frameErrors.length}</span>
             </button>

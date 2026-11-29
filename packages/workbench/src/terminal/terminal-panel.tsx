@@ -32,8 +32,8 @@ export interface TerminalPanelProps {
   readonly collapsed?: boolean;
   readonly onToggleCollapsed?: () => void;
   /**
-   * When true, keeps every open session's `TerminalView` mounted with `data-position`
-   * (`"single" | "left" | "right" | "hidden"`) so in-browser WASM shells stay alive across tab switches.
+   * Retains a session's TerminalView after its first display so the renderer survives tab switches.
+   * Sessions that have not been displayed have no renderer.
    */
   readonly keepAlive?: boolean;
   /** When true, enables the Split button even with one session so `adapter.toggleSplit()` can spawn a second. */
@@ -258,6 +258,36 @@ function resolveSplitSessions(
   return { primary: activeSession, secondary: splitSession };
 }
 
+function useRetainedSessions(
+  adapter: TerminalAdapter,
+  sessions: readonly TerminalSessionInfo[],
+  visible: readonly (TerminalSessionInfo | undefined)[],
+  keepAlive: boolean,
+): ReadonlySet<string> | undefined {
+  const [retained, setRetained] = useState<{
+    adapter: TerminalAdapter;
+    sessions: readonly TerminalSessionInfo[];
+    ids: ReadonlySet<string>;
+  }>();
+  if (!keepAlive) {
+    if (retained) setRetained(undefined);
+    return undefined;
+  }
+  const previous = retained?.adapter === adapter ? retained.ids : undefined;
+  const needsUpdate =
+    retained?.sessions !== sessions ||
+    !previous ||
+    visible.some((session) => session && !previous.has(session.id));
+  if (!needsUpdate) return previous;
+
+  const ids = new Set(sessions.filter((session) => previous?.has(session.id)).map((session) => session.id));
+  for (const session of visible) {
+    if (session) ids.add(session.id);
+  }
+  setRetained({ adapter, sessions, ids });
+  return ids;
+}
+
 /**
  * Multi-session terminal panel with session tabs, paired split tab group, IME-safe inline tab
  * rename, live status dot, split pair support, and distinct view detach vs explicit session closure.
@@ -356,6 +386,12 @@ export function TerminalPanel({
     splitId,
     splitPair,
     preservedSplitPair,
+  );
+  const retainedSessions = useRetainedSessions(
+    adapter,
+    sessions,
+    active && !collapsed ? [primarySession, secondarySession] : [],
+    keepAlive,
   );
 
   let focusedSession = primarySession;
@@ -678,17 +714,23 @@ export function TerminalPanel({
   let stageContent: ReactNode;
   if (primarySession) {
     const accessoryTargetId = focusedSession?.id ?? primarySession.id;
-    const orderedKeepAlive = [primarySession].concat(
-      secondarySession ? [secondarySession] : [],
-      sessions.filter((session) => session.id !== primarySession.id && session.id !== secondarySession?.id),
-    );
+    const orderedKeepAlive =
+      retainedSessions &&
+      [primarySession]
+        .concat(
+          secondarySession ? [secondarySession] : [],
+          sessions.filter(
+            (session) => session.id !== primarySession.id && session.id !== secondarySession?.id,
+          ),
+        )
+        .filter((session) => retainedSessions.has(session.id));
     stageContent = (
       <div
         className={cx("wb-terminal-stage", secondarySession && "wb-terminal-stage-split")}
         data-split={secondarySession ? "true" : "false"}
         onClick={handleStageClick}
       >
-        {keepAlive ? (
+        {orderedKeepAlive ? (
           orderedKeepAlive.map((session) =>
             renderSessionView(
               session,
