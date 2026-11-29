@@ -15,6 +15,7 @@ import type {
   DocumentId,
   EditorDocumentAdapter,
   LoadedDocument,
+  Subscribable,
   WriteOutcome,
 } from "../../core/index";
 
@@ -273,29 +274,42 @@ function subscribeBuffer(
   });
 }
 
+interface DraftConflictWatch {
+  readonly source: Subscribable<DocumentConflict | undefined>;
+  readonly initial: DocumentConflict | undefined;
+}
+
+function readConflictSource(adapter: EditorDocumentAdapter, documentId: DocumentId): DraftConflictWatch {
+  const source = adapter.getConflict(documentId);
+  return { source, initial: source.getSnapshot() };
+}
+
 function subscribeConflict(
   store: AdapterDraftStore,
-  adapter: EditorDocumentAdapter,
   documentId: DocumentId,
   entry: DocumentDraftEntry,
+  watch: DraftConflictWatch,
 ): () => void {
-  const source = adapter.getConflict(documentId);
-  let observed = source.getSnapshot();
-  return source.subscribe(() => {
-    const next = source.getSnapshot();
+  let observed = watch.initial;
+  const sync = () => {
+    const next = watch.source.getSnapshot();
     if (next === observed) return;
     observed = next;
     if (!next || next.diskRevision === entry.revision) return;
     if (entry.conflict && entry.conflict.diskRevision === next.diskRevision) return;
     entry.conflict = next;
     notifyDoc(store, documentId);
-  });
+  };
+  const stop = watch.source.subscribe(sync);
+  sync();
+  return stop;
 }
 
 export function seedDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
   doc: LoadedDocument,
+  conflictWatch?: DraftConflictWatch,
 ): DocumentDraftEntry {
   const store = getAdapterStore(adapter);
   const existing = store.entries.get(documentId);
@@ -339,7 +353,12 @@ export function seedDocumentDraft(
   });
   store.entries.set(documentId, entry);
   const unsubscribeBuffer = subscribeBuffer(store, documentId, entry, nativeIsDirty);
-  const unsubscribeConflict = subscribeConflict(store, adapter, documentId, entry);
+  const unsubscribeConflict = subscribeConflict(
+    store,
+    documentId,
+    entry,
+    conflictWatch ?? readConflictSource(adapter, documentId),
+  );
   notifyDoc(store, documentId);
   return entry;
 }
@@ -355,10 +374,11 @@ export function loadDocumentDraft(
   if (pending) return pending;
 
   const loading = Promise.resolve()
-    .then(() => adapter.loadDocument(documentId))
-    .then((doc) => {
+    .then(async () => {
+      const conflicts = readConflictSource(adapter, documentId);
+      const doc = await adapter.loadDocument(documentId);
       if (store.loads.get(documentId) !== loading || !doc) return undefined;
-      return seedDocumentDraft(adapter, documentId, doc);
+      return seedDocumentDraft(adapter, documentId, doc, conflicts);
     })
     .finally(() => {
       if (store.loads.get(documentId) === loading) store.loads.delete(documentId);

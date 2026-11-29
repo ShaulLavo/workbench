@@ -343,8 +343,8 @@ export function createHarnessEditorBundle(appText = INITIAL_DOCS["src/App.tsx"]!
   const documents: EditorDocumentAdapter = {
     getConflict: (documentId) => conflictCell(documentId),
     async loadDocument(documentId): Promise<LoadedDocument | undefined> {
-      await loadBarrier;
       const entry = docs.get(documentId);
+      await loadBarrier;
       if (!entry) return undefined;
       return {
         text: entry.text,

@@ -1074,6 +1074,25 @@ describe("@shaulavo/workbench-editor", () => {
     expect(getDocumentDraft(first.adapter, "same.ts")).toBeUndefined();
   });
 
+  it("keeps an external conflict that arrived while the disk read was pending", async () => {
+    const fixture = createEditorDisk("initial text");
+    const pending = Promise.withResolvers<LoadedDocument>();
+    const initial = fixture.disk();
+    fixture.adapter.loadDocument.mockReturnValueOnce(pending.promise);
+
+    const host = mount(<CodeEditor adapter={fixture.adapter} documentId="file.ts" highlighting={false} />);
+    await act(async () => {});
+    expect(fixture.adapter.loadDocument).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      fixture.put("updated on disk");
+      fixture.notify("file.ts");
+      pending.resolve(initial);
+    });
+    expect(host.textContent).toContain("External change detected");
+    expect(getDocumentDraft(fixture.adapter, "file.ts")?.conflict?.diskRevision).toBe("2");
+  });
+
   it("announces a refused save even if the adapter publishes no conflict event", async () => {
     const adapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable(undefined),

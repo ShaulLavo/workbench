@@ -95,6 +95,24 @@ test("isolates pending workspace switches and reloads a closed clean file", asyn
   await expect(editor).toContainText("FIRST_WORKSPACE_DRAFT");
 });
 
+test("shows a conflict published during a workspace load", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop workspace controls");
+  await page.goto("/?editor-persistence");
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
+  await expect(editor).toHaveAttribute("data-status", "ready");
+
+  await page.getByTestId("editor-switch-workspace").click();
+  await expect(editor).toHaveAttribute("data-status", "loading");
+  await page.getByTestId("editor-trigger-conflict").click();
+  await page.getByTestId("editor-resume-workspace").click();
+
+  await expect(editor).toContainText("secondWorkspace");
+  await expect(editor.getByTestId("wb-editor-conflict-bar")).toBeVisible();
+  await editor.getByTestId("wb-editor-conflict-theirs").click();
+  await expect(editor).toContainText("export const fromDisk = true;");
+  await expect(editor.getByTestId("wb-editor-conflict-bar")).toHaveCount(0);
+});
+
 test("keeps the protocol URI and diagnostics attached through a conflict reload", async ({
   page,
 }, testInfo) => {
