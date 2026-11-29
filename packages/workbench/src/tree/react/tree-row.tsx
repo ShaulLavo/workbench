@@ -57,7 +57,7 @@ export interface FileTreeRowProps {
   readonly onTouchPointerDown?: (row: TreeEntryRow, event: PointerEvent<HTMLElement>) => void;
   readonly onTouchPointerMove?: (event: PointerEvent<HTMLElement>) => void;
   readonly onTouchPointerUp?: (event: PointerEvent<HTMLElement>) => void;
-  readonly onTouchPointerCancel?: () => void;
+  readonly onTouchPointerCancel?: (event: PointerEvent<HTMLElement>) => void;
 }
 
 /** Renders one virtualized file or folder row with indent guides, compact segments, git status, and inline rename. */

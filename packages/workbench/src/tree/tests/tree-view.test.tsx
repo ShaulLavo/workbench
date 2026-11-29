@@ -4,12 +4,14 @@ import type {
   DirectoryLoadState,
   FileSystemAdapter,
   FileTreeGitState,
+  IndexedTreeSnapshot,
   LazyInvalidationEvent,
   Subscribable,
+  TreeEditResult,
 } from "../../core/index";
 import { WorkbenchPortalProvider } from "../../ui/index";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FileTreeModel, prepareFileTreeInput } from "../index";
+import { bindFileSystemAdapter, FileTreeModel, prepareFileTreeInput } from "../index";
 import { FileTreeView, type FileTreeViewHandle } from "../react";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,7 +94,7 @@ function createDeferredClosedDirAdapter() {
     readText: async () => "",
     createFile: async () => {},
     createDirectory: async () => {},
-    move: async () => {},
+    move: async () => ({ status: "completed" }),
     remove: async () => {},
     lazy: {
       getDirectoryState(dirPath) {
@@ -179,7 +181,7 @@ function createInvalidatingFilterAdapter() {
     readText: async () => "",
     createFile: async () => {},
     createDirectory: async () => {},
-    move: async () => {},
+    move: async () => ({ status: "completed" }),
     remove: async () => {},
     lazy: {
       getDirectoryState,
@@ -226,6 +228,113 @@ afterEach(() => {
 });
 
 describe("@shaulavo/workbench-tree React view", () => {
+  it("observes and retries an externally bound source without taking ownership", async () => {
+    const model = new FileTreeModel();
+    const loaded = {
+      revision: 1,
+      entries: [{ path: "external.ts", kind: "file" as const }],
+      loadedDirectoryPaths: new Set([""]),
+    };
+    const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>(loaded);
+    const requestResync = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(async () => snapshot.set({ ...loaded, revision: 2 }));
+    const adapter = {
+      listFiles: async () => [],
+      indexed: { snapshot, subscribePatches: () => () => {}, requestResync },
+    };
+    const binding = bindFileSystemAdapter(model, adapter);
+    try {
+      const host = mount(<FileTreeView model={model} />);
+      expect(host.querySelector('[data-testid="wb-tree-row-external.ts"]')).not.toBeNull();
+      await act(async () => binding.requestResync());
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[data-testid="wb-tree-retry-root"]')?.click(),
+      );
+      expect(requestResync).toHaveBeenCalledTimes(2);
+      expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
+      rerender(<div />);
+      snapshot.set({ ...loaded, revision: 3 });
+      expect(model.index.revision).toBe(3);
+    } finally {
+      binding.dispose();
+    }
+  });
+
+  it("clears a reused model when a different workspace is waiting for its indexed snapshot", () => {
+    const model = new FileTreeModel();
+    function workspace(workspaceId: string, initial?: IndexedTreeSnapshot) {
+      const snapshot = createSubscribable(initial);
+      const adapter: FileSystemAdapter = {
+        ...createDeferredClosedDirAdapter().adapter,
+        workspaceId,
+        lazy: undefined,
+        indexed: { snapshot, subscribePatches: () => () => {}, requestResync: async () => {} },
+      };
+      return { adapter, snapshot };
+    }
+    const first = workspace("first", {
+      revision: 7,
+      entries: [{ path: "old.ts", kind: "file" }],
+      loadedDirectoryPaths: new Set([""]),
+    });
+    const second = workspace("second");
+    const host = mount(<FileTreeView model={model} adapter={first.adapter} />);
+    const oldRow = host.querySelector<HTMLElement>('[data-testid="wb-tree-row-old.ts"]');
+    expect(oldRow).not.toBeNull();
+    act(() => model.setSelectedPaths(["old.ts"], { focusedPath: "old.ts" }));
+
+    rerender(<FileTreeView model={model} adapter={second.adapter} />);
+    expect(host.querySelector('[data-testid="wb-tree-row-old.ts"]')).toBeNull();
+    expect(model.getSelectedPaths()).toEqual([]);
+    act(() =>
+      second.snapshot.set({
+        revision: 1,
+        entries: [{ path: "new.ts", kind: "file" }],
+        loadedDirectoryPaths: new Set([""]),
+      }),
+    );
+    expect(host.querySelector('[data-testid="wb-tree-row-new.ts"]')).not.toBeNull();
+  });
+
+  it("settles only its own mutation when a shared model's view remounts", async () => {
+    const first = Promise.withResolvers<TreeEditResult>();
+    const second = Promise.withResolvers<TreeEditResult>();
+    const move = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const adapter: FileSystemAdapter = {
+      ...createDeferredClosedDirAdapter().adapter,
+      lazy: undefined,
+      move,
+    };
+    const model = new FileTreeModel({ paths: ["first.ts", "second.ts"] });
+    const view = (key: string) => <FileTreeView key={key} model={model} adapter={adapter} />;
+    const host = mount(view("first"));
+    function rename(path: string, to: string): void {
+      act(() => model.setDraft({ mode: "rename", path }));
+      const field = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]');
+      expect(field).not.toBeNull();
+      act(() => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setValue?.call(field, to);
+        field?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      act(() => field?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    }
+
+    rename("first.ts", "new-first.ts");
+    rerender(view("second"));
+    rename("second.ts", "new-second.ts");
+    expect(model.index.getPendingOptimistic()).toHaveLength(2);
+    await act(async () => first.reject(new Error("first failed")));
+    expect(model.index.hasPath("first.ts")).toBe(true);
+    expect(model.index.hasPath("new-second.ts")).toBe(true);
+    expect(model.index.getPendingOptimistic()).toHaveLength(1);
+    await act(async () => second.resolve({ status: "completed" }));
+    expect(model.index.getConfirmedKind("new-second.ts")).toBe("file");
+    expect(model.index.getPendingOptimistic()).toHaveLength(0);
+  });
+
   it("renders virtualized rows, navigates with keyboard moving real DOM focus, and opens files", () => {
     const git: FileTreeGitState = {
       statusByPath: new Map([["src/App.tsx", "modified"]]),
@@ -275,7 +384,7 @@ describe("@shaulavo/workbench-tree React view", () => {
 
   it("seeds inline filter on typing and respects reactive adapter.writable for F2 rename", () => {
     const writableSub = createSubscribable(false);
-    const move = vi.fn(async () => {});
+    const move = vi.fn(async (): Promise<TreeEditResult> => ({ status: "completed" }));
     const adapter: FileSystemAdapter = {
       workspaceId: "test-view-indexed",
       writable: writableSub,
@@ -362,7 +471,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
     };
 
@@ -384,7 +493,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     vi.useFakeTimers();
     try {
       const writableSub = createSubscribable(true);
-      const move = vi.fn(async () => {});
+      const move = vi.fn(async (): Promise<TreeEditResult> => ({ status: "completed" }));
       const adapter: FileSystemAdapter = {
         workspaceId: "test-view-guards",
         writable: writableSub,
@@ -499,7 +608,10 @@ describe("@shaulavo/workbench-tree React view", () => {
         await Promise.resolve();
       });
       expect(move).toHaveBeenCalledTimes(1);
-      expect(move).toHaveBeenCalledWith("note.md", "dest/note.md");
+      expect(move).toHaveBeenCalledWith([{ from: "note.md", to: "dest/note.md", entryKind: "file" }], {
+        operationId: expect.any(String),
+        signal: expect.any(AbortSignal),
+      });
       elementFromPointSpy.mockRestore();
 
       // Touch drag hovered over dest but released outside tree MUST NOT commit a move.
@@ -575,10 +687,21 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
-      async remove(target) {
-        removed.push(target);
-        writableSub.set(false);
+      move: async () => ({ status: "completed" }),
+      remove: async () => {},
+      checkedDelete: {
+        async getIdentities(paths) {
+          return new Map(paths.map((path) => [path, path]));
+        },
+        async remove(targets, { signal }) {
+          for (const { path } of targets) {
+            if (signal?.aborted) return { status: "stopped", count: removed.length };
+            removed.push(path);
+            writableSub.set(false);
+            await Promise.resolve();
+          }
+          return { status: "completed" };
+        },
       },
     };
 
@@ -590,7 +713,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       model.select("one.ts", "replace", "keyboard");
       model.select("two.ts", "range", "keyboard");
     });
-    act(() => {
+    await act(async () => {
       scroller?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
     });
     const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
@@ -626,10 +749,21 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
-      async remove(target) {
-        removed.push(target);
-        flipReadOnly?.();
+      move: async () => ({ status: "completed" }),
+      remove: async () => {},
+      checkedDelete: {
+        async getIdentities(paths) {
+          return new Map(paths.map((path) => [path, path]));
+        },
+        async remove(targets, { signal }) {
+          for (const { path } of targets) {
+            if (signal?.aborted) return { status: "stopped", count: removed.length };
+            removed.push(path);
+            flipReadOnly?.();
+            await Promise.resolve();
+          }
+          return { status: "completed" };
+        },
       },
     };
 
@@ -650,7 +784,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       model.select("alpha.ts", "replace", "keyboard");
       model.select("beta.ts", "range", "keyboard");
     });
-    act(() => {
+    await act(async () => {
       scroller?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
     });
     const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
@@ -1172,7 +1306,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       goneRow?.click();
     });
     expect(delModel.getSelectedPaths()).toEqual(["gone.ts"]);
-    act(() => {
+    await act(async () => {
       goneRow?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
     });
     const confirmBtn = delHost.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
@@ -1210,15 +1344,19 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
-      async remove(path) {
-        if (path === "first.ts") {
+      move: async () => ({ status: "completed" }),
+      remove: async () => {},
+      checkedDelete: {
+        async getIdentities(paths) {
+          return new Map(paths.map((path) => [path, path]));
+        },
+        async remove() {
+          rootState.set({ status: "loaded", entries: [{ name: "second.ts", kind: "file" }] });
           for (const listener of invListeners) {
-            listener({ reset: true, directories: [], moves: [], removed: [] });
+            listener({ reset: true, directories: [], operations: [{ kind: "remove", path: "first.ts" }] });
           }
-          return;
-        }
-        throw new Error("second delete failed");
+          return { status: "failed", count: 1, error: new Error("second delete failed") };
+        },
       },
     };
     const partialModel = new FileTreeModel();
@@ -1232,7 +1370,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       });
     });
     const secondRow = partialHost.querySelector<HTMLElement>('[data-testid="wb-tree-row-second.ts"]');
-    act(() => {
+    await act(async () => {
       secondRow?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
     });
     const partialConfirm = partialHost.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
@@ -1309,8 +1447,9 @@ describe("@shaulavo/workbench-tree React view", () => {
       size: async () => undefined,
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async (from, to) => {
-        moveCalls.push({ from, to });
+      move: async (moves) => {
+        moveCalls.push(...moves);
+        return { status: "completed" };
       },
       remove: async () => {},
     };
@@ -1389,8 +1528,9 @@ describe("@shaulavo/workbench-tree React view", () => {
       size: async () => undefined,
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async (from, to) => {
-        lazyMoveCalls.push({ from, to });
+      move: async (moves) => {
+        lazyMoveCalls.push(...moves);
+        return { status: "completed" };
       },
       remove: async () => {},
       lazy: {
@@ -1480,7 +1620,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       size: async () => undefined,
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       lazy: {
         getDirectoryState(dirPath) {
@@ -1579,7 +1719,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       size: async () => undefined,
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       lazy: {
         getDirectoryState(dirPath) {
@@ -1672,7 +1812,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       lazy: {
         getDirectoryState(dirPath) {
@@ -1760,8 +1900,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       (event: {
         readonly directories: readonly string[];
         readonly reset: boolean;
-        readonly moves: readonly { readonly from: string; readonly to: string; readonly operation: number }[];
-        readonly removed: readonly string[];
+        readonly operations: LazyInvalidationEvent["operations"];
       }) => void
     >();
     let staleDeleted = false;
@@ -1773,7 +1912,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       lazy: {
         getDirectoryState(dirPath) {
@@ -1834,7 +1973,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       model.setExpanded("closed", false);
       staleDeleted = true;
       for (const listener of invalidationListeners) {
-        listener({ directories: ["closed"], reset: false, moves: [], removed: [] });
+        listener({ directories: ["closed"], reset: false, operations: [] });
       }
     });
     await act(async () => {
@@ -1893,7 +2032,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       lazy: {
         getDirectoryState(dirPath) {
@@ -1956,8 +2095,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       (event: {
         readonly directories: readonly string[];
         readonly reset: boolean;
-        readonly moves: readonly { readonly from: string; readonly to: string; readonly operation: number }[];
-        readonly removed: readonly string[];
+        readonly operations: LazyInvalidationEvent["operations"];
       }) => void
     >();
     let phase: "before" | "after" = "before";
@@ -1970,7 +2108,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       readText: async () => "",
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => {},
+      move: async () => ({ status: "completed" }),
       remove: async () => {},
       lazy: {
         getDirectoryState(dirPath) {
@@ -2017,7 +2155,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     phase = "after";
     await act(async () => {
       for (const listener of invalidationListeners) {
-        listener({ directories: [], reset: true, moves: [], removed: [] });
+        listener({ directories: [], reset: true, operations: [] });
       }
       await Promise.resolve();
       await Promise.resolve();
@@ -2090,7 +2228,7 @@ describe("@shaulavo/workbench-tree React view", () => {
 
     // Background root invalidation while listFiles() and root reload are pending must keep focus on the row.
     await act(async () => {
-      emitInvalidation({ directories: [""], reset: false, moves: [], removed: [] });
+      emitInvalidation({ directories: [""], reset: false, operations: [] });
       await Promise.resolve();
     });
     expect(host.querySelector('[data-testid="wb-tree-row-closed/needle.txt"]')).toBe(rowEl);
@@ -2128,7 +2266,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(document.activeElement).toBe(emptyDirEl);
 
     await act(async () => {
-      emitInvalidation({ directories: [""], reset: false, moves: [], removed: [] });
+      emitInvalidation({ directories: [""], reset: false, operations: [] });
       await Promise.resolve();
     });
     expect(host.querySelector('[data-testid="wb-tree-row-needle-empty"]')).toBe(emptyDirEl);

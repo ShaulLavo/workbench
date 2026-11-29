@@ -33,49 +33,12 @@ export interface IndexedTreeSnapshot {
   readonly revision: number;
   readonly entries: readonly { readonly path: string; readonly kind: EntryKind }[];
   readonly loadedDirectoryPaths: ReadonlySet<string>;
+  /** A contiguous suffix of committed changes when this snapshot replaces unseen patches. */
+  readonly changes?: readonly IndexedTreeDelta[];
 }
 
-/**
- * Ordered incremental patch against an indexed snapshot.
- * If `patch.baseRevision !== current.revision` or `kind === "reset"`, the tree discards pending
- * patches and requests a resync to the latest confirmed snapshot.
- */
-export type IndexedTreePatch =
-  | {
-      readonly kind: "create";
-      readonly baseRevision: number;
-      readonly nextRevision: number;
-      readonly path: string;
-      readonly entryKind: EntryKind;
-    }
-  | {
-      readonly kind: "move";
-      readonly baseRevision: number;
-      readonly nextRevision: number;
-      readonly moves: readonly {
-        readonly from: string;
-        readonly to: string;
-        readonly entryKind: EntryKind;
-      }[];
-    }
-  | {
-      readonly kind: "duplicate";
-      readonly baseRevision: number;
-      readonly nextRevision: number;
-      readonly from: string;
-      readonly to: string;
-      readonly entryKind: EntryKind;
-    }
-  | {
-      readonly kind: "delete";
-      readonly baseRevision: number;
-      readonly nextRevision: number;
-      readonly path: string;
-    }
-  | {
-      readonly kind: "reset";
-      readonly nextRevision: number;
-    };
+/** Identifies one tree edit batch across a view remount and adapter publication. */
+export type TreeOperationId = string;
 
 export type OptimisticTreeMutation =
   | { readonly kind: "create"; readonly path: string; readonly entryKind: EntryKind }
@@ -87,8 +50,25 @@ export type OptimisticTreeMutation =
         readonly entryKind: EntryKind;
       }[];
     }
-  | { readonly kind: "duplicate"; readonly from: string; readonly to: string; readonly entryKind: EntryKind }
+  | {
+      readonly kind: "duplicate";
+      readonly from: string;
+      readonly to: string;
+      readonly entryKind: EntryKind;
+    }
   | { readonly kind: "delete"; readonly path: string };
+
+/** An ordered commit advances the indexed source and identifies matching optimistic edits. */
+export type IndexedTreeDelta = (
+  | OptimisticTreeMutation
+  | { readonly kind: "batch"; readonly mutations: readonly OptimisticTreeMutation[] }
+) & {
+  readonly baseRevision: number;
+  readonly nextRevision: number;
+  readonly operationId?: TreeOperationId;
+};
+
+export type IndexedTreePatch = IndexedTreeDelta | { readonly kind: "reset"; readonly nextRevision: number };
 
 export type LazyInvalidationOperation =
   | { readonly kind: "move"; readonly from: string; readonly to: string }
@@ -97,76 +77,35 @@ export type LazyInvalidationOperation =
 export interface LazyInvalidationEvent {
   readonly directories: readonly string[];
   readonly reset: boolean;
-  readonly moves: readonly { readonly from: string; readonly to: string; readonly operation: number }[];
-  readonly removed: readonly string[];
-  /** Optional ordered move/remove sequence preserving relative order within a coalesced batch. */
-  readonly operations?: readonly LazyInvalidationOperation[];
+  /** Move and remove operations in the order they committed. */
+  readonly operations: readonly LazyInvalidationOperation[];
+  /** Echo the edit's ID for committed operations from that edit. External changes omit it. */
+  readonly operationId?: TreeOperationId;
 }
 
-/**
- * Portable, DOM-free filesystem source subset accepted by `bindFileSystemAdapter`.
- * Browser `FileSystemAdapter` extends this interface so existing browser adapters pass directly.
- */
-export interface FileTreeSourceAdapter {
-  listFiles(): Promise<readonly string[]>;
-
-  /** Lazy mode: per-directory state, load/retry, and invalidation. */
-  readonly lazy?: {
-    getDirectoryState(dirPath: string): Subscribable<DirectoryLoadState>;
-    loadDirectory(dirPath: string, options?: { readonly force?: boolean }): Promise<void>;
-    subscribeInvalidation(listener: (event: LazyInvalidationEvent) => void): () => void;
-  };
-
-  /** Indexed mode: confirmed snapshot + ordered patch stream. */
-  readonly indexed?: {
-    readonly snapshot: Subscribable<IndexedTreeSnapshot | undefined>;
-    subscribePatches(listener: (patch: IndexedTreePatch) => void): () => void;
-    requestResync(): Promise<void>;
-  };
-
+interface TreeSourceBase {
+  readonly workspaceId?: string;
   readonly git?: Subscribable<FileTreeGitState>;
+  listFiles(): Promise<readonly string[]>;
 }
 
-function parentDirectoryOf(treePath: string): string {
-  const normalized = treePath.endsWith("/") ? treePath.slice(0, -1) : treePath;
-  const slash = normalized.lastIndexOf("/");
-  return slash === -1 ? "" : normalized.slice(0, slash);
+interface LazyTreeSource {
+  getDirectoryState(dirPath: string): Subscribable<DirectoryLoadState>;
+  /** Publish the completed load state before resolving, including a fresh listing for a stale directory. */
+  loadDirectory(dirPath: string, options?: { readonly force?: boolean }): Promise<void>;
+  subscribeInvalidation(listener: (event: LazyInvalidationEvent) => void): () => void;
 }
 
-function hasSnapshotPath(snapshot: IndexedTreeSnapshot, targetPath: string): boolean {
-  const canonical = targetPath.endsWith("/") ? targetPath.slice(0, -1) : targetPath;
-  return snapshot.entries.some((entry) => {
-    const entryPath = entry.path.endsWith("/") ? entry.path.slice(0, -1) : entry.path;
-    return entryPath === canonical;
-  });
+interface IndexedTreeSource {
+  readonly snapshot: Subscribable<IndexedTreeSnapshot | undefined>;
+  subscribePatches(listener: (patch: IndexedTreePatch) => void): () => void;
+  requestResync(): Promise<void>;
 }
 
-function destinationSettled(snapshot: IndexedTreeSnapshot, targetPath: string): boolean {
-  if (hasSnapshotPath(snapshot, targetPath)) return true;
-  const parent = parentDirectoryOf(targetPath);
-  // Root directory is always loaded, so a pending root-level create/move never settles before appearing.
-  if (parent === "") return false;
-  return !snapshot.loadedDirectoryPaths.has(parent);
-}
-
-/**
- * Checks whether an optimistic mutation is settled against a confirmed indexed snapshot.
- * Destinations inside unloaded directories count as settled so intents do not stall.
- */
-export function isOptimisticTreeMutationConfirmed(
-  snapshot: IndexedTreeSnapshot,
-  mutation: OptimisticTreeMutation,
-): boolean {
-  switch (mutation.kind) {
-    case "create":
-      return destinationSettled(snapshot, mutation.path);
-    case "move":
-      return mutation.moves.every(
-        (move) => !hasSnapshotPath(snapshot, move.from) && destinationSettled(snapshot, move.to),
-      );
-    case "duplicate":
-      return destinationSettled(snapshot, mutation.to);
-    case "delete":
-      return !hasSnapshotPath(snapshot, mutation.path);
-  }
-}
+/** Portable filesystem source with one authoritative tree publication mode. */
+export type FileTreeSourceAdapter = TreeSourceBase &
+  (
+    | { readonly lazy: LazyTreeSource; readonly indexed?: never }
+    | { readonly indexed: IndexedTreeSource; readonly lazy?: never }
+    | { readonly lazy?: never; readonly indexed?: never }
+  );

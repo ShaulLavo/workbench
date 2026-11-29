@@ -435,7 +435,6 @@ if (!existsSync(req.resolve("@shaulavo/workbench/THIRD_PARTY_NOTICES.txt"))) {
 import {
   FileTreeModel,
   bindFileSystemAdapter,
-  isOptimisticTreeMutationConfirmed,
   prepareFileTreeInput,
   type DirEntry,
   type DirectoryLoadState,
@@ -467,7 +466,6 @@ export type PortableCheck = [
 export const portableValues = [
   FileTreeModel,
   bindFileSystemAdapter,
-  isOptimisticTreeMutationConfirmed,
   prepareFileTreeInput,
   FILE_ICON_EXTENSIONS,
   FILE_ICON_FILE_NAMES,

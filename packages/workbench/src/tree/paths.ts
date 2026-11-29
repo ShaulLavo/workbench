@@ -10,6 +10,14 @@ export function normalizeTreePath(raw: string): string {
   return start === 0 && end === raw.length ? raw : raw.slice(start, end);
 }
 
+export function isTreePathSegment(segment: string): boolean {
+  return Boolean(segment && segment !== "." && segment !== ".." && !/[\\/\0]/.test(segment));
+}
+
+export function isTreePath(path: string): boolean {
+  return !path.startsWith("/") && !path.endsWith("/") && !/[\\\0]|\/\/|(?:^|\/)\.{1,2}(?=\/|$)/.test(path);
+}
+
 /** Immediate parent directory path (`""` for root-level entries). */
 export function parentOf(treePath: string): string {
   const slash = treePath.lastIndexOf("/");
