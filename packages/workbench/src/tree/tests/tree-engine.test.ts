@@ -127,6 +127,62 @@ function createLazyFilterInvalidationFixture(initialFiles: readonly string[]) {
 }
 
 describe("@shaulavo/workbench-tree engine", () => {
+  it("projects one directory row when a file path also has descendants", () => {
+    const raw = ["src", "src/index.ts", "src/"];
+    const entries: IndexedTreeSnapshot["entries"] = [
+      { path: "src", kind: "file" },
+      { path: "src/index.ts", kind: "file" },
+      { path: "src", kind: "directory" },
+    ];
+    for (const index of [
+      FileTreeIndex.fromPaths(raw),
+      FileTreeIndex.fromPaths(raw.toReversed()),
+      FileTreeIndex.fromSnapshot({ revision: 1, entries, loadedDirectoryPaths: new Set(["", "src"]) }),
+    ]) {
+      expect(index.getChildren("")).toEqual([{ name: "src", kind: "directory" }]);
+      expect(index.entryCount).toBe(2);
+    }
+  });
+
+  it("coalesces indexed gaps and ignores an older resync snapshot", async () => {
+    const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>({
+      revision: 1,
+      entries: [],
+      loadedDirectoryPaths: new Set([""]),
+    });
+    let emit: (patch: IndexedTreePatch) => void = () => {};
+    const resync = Promise.withResolvers<void>();
+    const requestResync = vi.fn(() => resync.promise);
+    const model = new FileTreeModel();
+    const bound = bindFileSystemAdapter(model, {
+      listFiles: async () => [],
+      indexed: {
+        snapshot,
+        subscribePatches(listener) {
+          emit = listener;
+          return () => {};
+        },
+        requestResync,
+      },
+    });
+
+    emit({ kind: "create", baseRevision: 3, nextRevision: 4, path: "gap.ts", entryKind: "file" });
+    emit({ kind: "create", baseRevision: 4, nextRevision: 5, path: "next.ts", entryKind: "file" });
+    for (const revision of [5, 4]) {
+      snapshot.set({
+        revision,
+        entries: [{ path: `rev-${revision}.ts`, kind: "file" }],
+        loadedDirectoryPaths: new Set([""]),
+      });
+    }
+    resync.resolve();
+    await resync.promise;
+    bound.dispose();
+    expect(requestResync).toHaveBeenCalledTimes(1);
+    expect(model.index.revision).toBe(5);
+    expect(model.index.hasPath("rev-5.ts")).toBe(true);
+  });
+
   it("prepares deterministic sorted trees, preserves empty directories, and remounts in O(1)", () => {
     const prepared = prepareFileTreeInput([
       "src/z.ts",

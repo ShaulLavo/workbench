@@ -4,6 +4,7 @@ import type {
   DirectoryLoadState,
   FileSystemAdapter,
   FileTreeGitState,
+  IndexedTreeSnapshot,
   LazyInvalidationEvent,
   Subscribable,
 } from "../../core/index";
@@ -226,6 +227,42 @@ afterEach(() => {
 });
 
 describe("@shaulavo/workbench-tree React view", () => {
+  it("clears a reused model when a different workspace is waiting for its indexed snapshot", () => {
+    const model = new FileTreeModel();
+    function workspace(workspaceId: string, initial?: IndexedTreeSnapshot) {
+      const snapshot = createSubscribable(initial);
+      const adapter: FileSystemAdapter = {
+        ...createDeferredClosedDirAdapter().adapter,
+        workspaceId,
+        lazy: undefined,
+        indexed: { snapshot, subscribePatches: () => () => {}, requestResync: async () => {} },
+      };
+      return { adapter, snapshot };
+    }
+    const first = workspace("first", {
+      revision: 7,
+      entries: [{ path: "old.ts", kind: "file" }],
+      loadedDirectoryPaths: new Set([""]),
+    });
+    const second = workspace("second");
+    const host = mount(<FileTreeView model={model} adapter={first.adapter} />);
+    const oldRow = host.querySelector<HTMLElement>('[data-testid="wb-tree-row-old.ts"]');
+    expect(oldRow).not.toBeNull();
+    act(() => model.setSelectedPaths(["old.ts"], { focusedPath: "old.ts" }));
+
+    rerender(<FileTreeView model={model} adapter={second.adapter} />);
+    expect(host.querySelector('[data-testid="wb-tree-row-old.ts"]')).toBeNull();
+    expect(model.getSelectedPaths()).toEqual([]);
+    act(() =>
+      second.snapshot.set({
+        revision: 1,
+        entries: [{ path: "new.ts", kind: "file" }],
+        loadedDirectoryPaths: new Set([""]),
+      }),
+    );
+    expect(host.querySelector('[data-testid="wb-tree-row-new.ts"]')).not.toBeNull();
+  });
+
   it("renders virtualized rows, navigates with keyboard moving real DOM focus, and opens files", () => {
     const git: FileTreeGitState = {
       statusByPath: new Map([["src/App.tsx", "modified"]]),
