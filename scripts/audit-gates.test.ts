@@ -101,6 +101,35 @@ test("licenses are checked through an installed peer and its transitive dependen
   });
 });
 
+test("checks installed optional peers of transitive packages", () => {
+  withFixture((dir) => {
+    fixtureFile(
+      dir,
+      "package.json",
+      JSON.stringify({ name: "consumer", version: "1.0.0", dependencies: { renderer: "1.0.0" } }),
+    );
+    fixtureFile(
+      dir,
+      "node_modules/renderer/package.json",
+      JSON.stringify({
+        name: "renderer",
+        version: "1.0.0",
+        license: "MIT",
+        peerDependencies: { parser: "1.0.0" },
+        peerDependenciesMeta: { parser: { optional: true } },
+      }),
+    );
+    fixtureFile(dir, "node_modules/renderer/LICENSE", "Renderer license");
+    expect(verifyDependencyLicenses(dir)).toBe(1);
+    fixtureFile(
+      dir,
+      "node_modules/parser/package.json",
+      JSON.stringify({ name: "parser", version: "1.0.0", license: "CC-BY-4.0" }),
+    );
+    expect(() => verifyDependencyLicenses(dir)).toThrow(/parser@1.0.0 has an unapproved license/);
+  });
+});
+
 test("notices must contain the upstream text even when the package heading survives", () => {
   withFixture((dir) => {
     const packageRoot = path.resolve(import.meta.dirname, "../packages/workbench");

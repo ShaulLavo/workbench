@@ -515,18 +515,23 @@ hydrateRoot(document.getElementById("root")!, <SsrApp />);
 
 async function verifyEngine(browser: Browser, engineName: string, baseUrl: string): Promise<void> {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  const page = await context.newPage();
   const errors: string[] = [];
-  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
-  page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-  });
+
+  async function openFixture(entry: string) {
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(`${entry} pageerror: ${error.message}`));
+    page.on("console", (message) => {
+      if (message.type() === "error") errors.push(`${entry} console.error: ${message.text()}`);
+    });
+    await page.goto(`${baseUrl}/${entry}/`);
+    return page;
+  }
 
   try {
     // 1. `.` root entry
-    await page.goto(`${baseUrl}/entry-root/`);
-    await page.waitForSelector(".wb-inline-rename-input");
-    const rootOk = await page.evaluate(() => {
+    const rootPage = await openFixture("entry-root");
+    await rootPage.waitForSelector(".wb-inline-rename-input");
+    const rootOk = await rootPage.evaluate(() => {
       const scope = document.querySelector<HTMLElement>("[data-wb-theme-scope]")!;
       const bgVar = getComputedStyle(scope).getPropertyValue("--wb-bg").trim();
       const input = document.querySelector<HTMLElement>(".wb-inline-rename-input")!;
@@ -535,10 +540,10 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     if (!rootOk) throw new Error(`[${engineName}] entry-root missing auto-imported tokens/ui CSS`);
 
     // 2. `./icons`
-    await page.goto(`${baseUrl}/entry-icons/`);
-    await page.waitForSelector("svg[data-wb-icon-sprite]", { state: "attached" });
-    await page.waitForSelector(".wb-stroke-icon");
-    const iconsOk = await page.evaluate(() => {
+    const iconsPage = await openFixture("entry-icons");
+    await iconsPage.waitForSelector("svg[data-wb-icon-sprite]", { state: "attached" });
+    await iconsPage.waitForSelector(".wb-stroke-icon");
+    const iconsOk = await iconsPage.evaluate(() => {
       const stroke = document.querySelector<SVGSVGElement>(".wb-stroke-icon")!;
       const icon = document.querySelector<SVGSVGElement>(".wb-icon")!;
       const rect = icon.getBoundingClientRect();
@@ -547,9 +552,9 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     if (!iconsOk) throw new Error(`[${engineName}] entry-icons missing auto-imported icons CSS or sprite`);
 
     // 3. `./tree` standalone without WorkbenchShell
-    await page.goto(`${baseUrl}/entry-tree/`);
-    await page.waitForSelector('[data-testid="wb-tree-row-CLAUDE.md"]');
-    const treeIconOk = await page.evaluate(() => {
+    const treePage = await openFixture("entry-tree");
+    await treePage.waitForSelector('[data-testid="wb-tree-row-CLAUDE.md"]');
+    const treeIconOk = await treePage.evaluate(() => {
       const sprite = document.body.querySelector("svg[data-wb-icon-sprite]");
       const symbol = document.getElementById("wb-file-icon-claude");
       const icon = document.querySelector<SVGSVGElement>('[data-testid="wb-tree-row-CLAUDE.md"] svg.wb-icon');
@@ -561,30 +566,30 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     }
 
     // 4. `./preview`
-    await page.goto(`${baseUrl}/entry-preview/`);
-    await page.waitForSelector(".wb-preview-pane");
-    const previewDisplay = await page.$eval(".wb-preview-pane", (el) => getComputedStyle(el).display);
+    const previewPage = await openFixture("entry-preview");
+    await previewPage.waitForSelector(".wb-preview-pane");
+    const previewDisplay = await previewPage.$eval(".wb-preview-pane", (el) => getComputedStyle(el).display);
     if (previewDisplay !== "flex") {
       throw new Error(`[${engineName}] entry-preview missing preview.css (display=${previewDisplay})`);
     }
 
     // 5. `./terminal`
-    await page.goto(`${baseUrl}/entry-terminal/`);
-    await page.waitForSelector('[data-wb-terminal][data-ready="true"] canvas');
-    const termDisplay = await page.$eval(".wb-terminal-panel", (el) => getComputedStyle(el).display);
+    const terminalPage = await openFixture("entry-terminal");
+    await terminalPage.waitForSelector('[data-wb-terminal][data-ready="true"] canvas');
+    const termDisplay = await terminalPage.$eval(".wb-terminal-panel", (el) => getComputedStyle(el).display);
     if (termDisplay !== "flex") {
       throw new Error(`[${engineName}] entry-terminal missing terminal.css (display=${termDisplay})`);
     }
 
     // 6. `./editor` (Workbench + Singapore auto-imported renderer & Find CSS)
-    await page.goto(`${baseUrl}/entry-editor/`);
-    const bareEditor = page.locator('[data-wb-editor][data-document-id="a.ts"][data-status="ready"]');
+    const editorPage = await openFixture("entry-editor");
+    const bareEditor = editorPage.locator('[data-wb-editor][data-document-id="a.ts"][data-status="ready"]');
     const surface = bareEditor.getByTestId("wb-editor-surface");
     await surface.getByText("export const ok", { exact: false }).waitFor();
     await surface.click();
-    await page.keyboard.type("/* packed input */");
+    await editorPage.keyboard.type("/* packed input */");
     await bareEditor.getByText("packed input", { exact: false }).waitFor();
-    const editorCssOk = await page.evaluate(() => {
+    const editorCssOk = await editorPage.evaluate(() => {
       const viewDisplay = getComputedStyle(document.querySelector(".wb-editor-view")!).display;
       const cssText = Array.from(document.styleSheets)
         .flatMap((sheet) => {
@@ -604,16 +609,23 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     }
 
     // 7. `./editor/groups` (including tab drag between groups)
-    await page.goto(`${baseUrl}/entry-editor-groups/`);
-    await page.waitForSelector(".wb-editor-groups-root");
-    await page.waitForSelector('[data-testid="wb-editor-group-g1"] [data-wb-editor][data-status="ready"]');
-    await page.waitForSelector('[data-testid="wb-editor-group-g2"] [data-wb-editor][data-status="ready"]');
-    const groupsDisplay = await page.$eval(".wb-editor-groups-root", (el) => getComputedStyle(el).display);
+    const editorGroupsPage = await openFixture("entry-editor-groups");
+    await editorGroupsPage.waitForSelector(".wb-editor-groups-root");
+    await editorGroupsPage.waitForSelector(
+      '[data-testid="wb-editor-group-g1"] [data-wb-editor][data-status="ready"]',
+    );
+    await editorGroupsPage.waitForSelector(
+      '[data-testid="wb-editor-group-g2"] [data-wb-editor][data-status="ready"]',
+    );
+    const groupsDisplay = await editorGroupsPage.$eval(
+      ".wb-editor-groups-root",
+      (el) => getComputedStyle(el).display,
+    );
     if (groupsDisplay !== "flex") {
       throw new Error(`[${engineName}] entry-editor-groups missing editor.css (display=${groupsDisplay})`);
     }
-    const sourceTab = page.locator('[data-testid="wb-editor-tab-t1"]');
-    const targetGroup = page.locator('[data-testid="wb-editor-group-g2"]');
+    const sourceTab = editorGroupsPage.locator('[data-testid="wb-editor-tab-t1"]');
+    const targetGroup = editorGroupsPage.locator('[data-testid="wb-editor-group-g2"]');
     await sourceTab.waitFor({ state: "visible" });
     await targetGroup.waitFor({ state: "visible" });
     const srcBox = await sourceTab.boundingBox();
@@ -621,24 +633,26 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     if (!srcBox || !dstBox) throw new Error(`[${engineName}] entry-editor-groups missing tab/group boxes`);
     const dstX = dstBox.x + dstBox.width / 2;
     const dstY = dstBox.y + dstBox.height / 2;
-    await page.mouse.move(srcBox.x + srcBox.width / 2, srcBox.y + srcBox.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(srcBox.x + srcBox.width / 2 + 12, srcBox.y + srcBox.height / 2, { steps: 3 });
-    await page.waitForSelector('[data-testid="wb-group-drop-overlay-g2"]');
-    await page.mouse.move(dstX, dstY, { steps: 10 });
-    await page.mouse.move(dstX + 1, dstY);
-    await page.waitForSelector('[data-testid="wb-editor-group-g2"][data-drop-over="true"]');
-    await page.mouse.up();
-    await page.waitForFunction(
+    await editorGroupsPage.mouse.move(srcBox.x + srcBox.width / 2, srcBox.y + srcBox.height / 2);
+    await editorGroupsPage.mouse.down();
+    await editorGroupsPage.mouse.move(srcBox.x + srcBox.width / 2 + 12, srcBox.y + srcBox.height / 2, {
+      steps: 3,
+    });
+    await editorGroupsPage.waitForSelector('[data-testid="wb-group-drop-overlay-g2"]');
+    await editorGroupsPage.mouse.move(dstX, dstY, { steps: 10 });
+    await editorGroupsPage.mouse.move(dstX + 1, dstY);
+    await editorGroupsPage.waitForSelector('[data-testid="wb-editor-group-g2"][data-drop-over="true"]');
+    await editorGroupsPage.mouse.up();
+    await editorGroupsPage.waitForFunction(
       () =>
         document.querySelector('[data-testid="wb-editor-group-g2"] [data-testid="wb-editor-tab-t1"]') !==
         null,
     );
 
     // 8. `./editor/lsp` (DiagnosticPeek + close StrokeIcon receives icons.css)
-    await page.goto(`${baseUrl}/entry-editor-lsp/`);
-    await page.waitForSelector(".wb-diagnostic-peek");
-    const lspOk = await page.evaluate(() => {
+    const editorLspPage = await openFixture("entry-editor-lsp");
+    await editorLspPage.waitForSelector(".wb-diagnostic-peek");
+    const lspOk = await editorLspPage.evaluate(() => {
       const peek = document.querySelector<HTMLElement>(".wb-diagnostic-peek")!;
       const closeIcon = peek.querySelector<SVGSVGElement>(".wb-stroke-icon")!;
       return getComputedStyle(peek).position === "absolute" && getComputedStyle(closeIcon).fill === "none";
@@ -646,25 +660,25 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     if (!lspOk) throw new Error(`[${engineName}] entry-editor-lsp missing editor.css or icons.css`);
 
     // 9. `./editor/composer`
-    await page.goto(`${baseUrl}/entry-editor-composer/`);
-    await page.waitForSelector(".wb-composer");
-    const composerPos = await page.$eval(".wb-composer", (el) => getComputedStyle(el).position);
+    const editorComposerPage = await openFixture("entry-editor-composer");
+    await editorComposerPage.waitForSelector(".wb-composer");
+    const composerPos = await editorComposerPage.$eval(".wb-composer", (el) => getComputedStyle(el).position);
     if (composerPos !== "relative") {
       throw new Error(`[${engineName}] entry-editor-composer missing editor.css (position=${composerPos})`);
     }
 
     // 10. `./editor/diff`
-    await page.goto(`${baseUrl}/entry-editor-diff/`);
-    await page.waitForSelector(".wb-diff-view");
-    const diffDisplay = await page.$eval(".wb-diff-view", (el) => getComputedStyle(el).display);
+    const editorDiffPage = await openFixture("entry-editor-diff");
+    await editorDiffPage.waitForSelector(".wb-diff-view");
+    const diffDisplay = await editorDiffPage.$eval(".wb-diff-view", (el) => getComputedStyle(el).display);
     if (diffDisplay !== "flex") {
       throw new Error(`[${engineName}] entry-editor-diff missing editor.css (display=${diffDisplay})`);
     }
 
     // 11. Tailwind v4 precedence, host color overrides, and syntax token mapping
-    await page.goto(`${baseUrl}/entry-tailwind/`);
-    await page.waitForSelector('[data-testid="tailwind-shell"][data-tree-loaded="true"]');
-    const twResult = await page.evaluate(() => {
+    const tailwindPage = await openFixture("entry-tailwind");
+    await tailwindPage.waitForSelector('[data-testid="tailwind-shell"][data-tree-loaded="true"]');
+    const twResult = await tailwindPage.evaluate(() => {
       const resolveColor = (cssColor: string): string => {
         const probe = document.createElement("div");
         probe.style.backgroundColor = cssColor;
@@ -737,11 +751,11 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
       throw new Error(`[${engineName}] Syntax token mapping check failed`);
     }
     // Switch to dark mode and verify the same token mappings.
-    await page.evaluate(() => {
+    await tailwindPage.evaluate(() => {
       (window as unknown as { __probe: { setScheme: (s: "dark") => void } }).__probe.setScheme("dark");
     });
-    await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
-    const darkCheck = await page.evaluate(() => {
+    await tailwindPage.waitForFunction(() => document.documentElement.classList.contains("dark"));
+    const darkCheck = await tailwindPage.evaluate(() => {
       const resolveColor = (cssColor: string): string => {
         const probeEl = document.createElement("div");
         probeEl.style.backgroundColor = cssColor;

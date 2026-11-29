@@ -8,7 +8,7 @@ import {
   type FileIconGlyphName,
 } from "../packages/workbench/src/icons/core";
 
-import { readPackage, verifyDependencyLicenses, verifyNoticeContents } from "./package-licenses";
+import { readPackage, verifyNoticeContents } from "./package-licenses";
 
 const ROOT = process.cwd();
 const SCAN_DIRS = ["packages", "scripts", "apps", "examples"];
@@ -107,7 +107,6 @@ for (const dir of [
 }
 checkIconManifestAndPayload();
 verifyNoticeContents(workbench, []);
-const dependencies = verifyDependencyLicenses(workbench);
 
 if (violations.length > 0) {
   console.error("license-check failed:");
@@ -116,5 +115,5 @@ if (violations.length > 0) {
 }
 
 console.log(
-  `license-check: ok (source notices, ${dependencies} resolved dependencies, ${Object.keys(FILE_ICON_MANIFEST).length} validated icon glyphs)`,
+  `license-check: ok (source notices and ${Object.keys(FILE_ICON_MANIFEST).length} validated icon glyphs)`,
 );

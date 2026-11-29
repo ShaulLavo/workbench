@@ -48,12 +48,11 @@ function findDependency(from: string, name: string): string | undefined {
   }
 }
 
-function dependencyEdges(manifest: PackageManifest, includeOptionalPeers: boolean): Map<string, boolean> {
+function dependencyEdges(manifest: PackageManifest): Map<string, boolean> {
   const edges = new Map(Object.keys(manifest.dependencies ?? {}).map((name) => [name, false]));
   for (const name of Object.keys(manifest.optionalDependencies ?? {})) edges.set(name, true);
   for (const name of Object.keys(manifest.peerDependencies ?? {})) {
     const optional = manifest.peerDependenciesMeta?.[name]?.optional === true;
-    if (optional && !includeOptionalPeers) continue;
     if (!edges.has(name)) edges.set(name, optional);
   }
   return edges;
@@ -64,7 +63,7 @@ export function dependencyGraph(root: string): readonly InstalledPackage[] {
   const entry = readPackage(root);
   const packages = [entry];
   for (const parent of packages) {
-    for (const [name, optional] of dependencyEdges(parent.manifest, parent === entry)) {
+    for (const [name, optional] of dependencyEdges(parent.manifest)) {
       const resolved = findDependency(parent.root, name);
       if (!resolved && optional) continue;
       if (!resolved) throw new Error(`${parent.manifest.name} has an unresolved dependency: ${name}`);

@@ -739,10 +739,11 @@ export function MinReactCheck(props: {
       2,
     ),
   );
-  run("bun", ["install", "--linker=isolated"], fullPeerDir);
+  run("bun", ["install", "--linker=isolated", "--production"], fullPeerDir);
   const fullNodeModules = path.join(fullPeerDir, "node_modules");
   const installedFull = path.join(fullNodeModules, "@shaulavo/workbench");
   const dependencyCount = verifyDependencyLicenses(installedFull);
+  run("bun", ["install", "--linker=isolated"], fullPeerDir);
 
   for (const [name, version] of Object.entries(peerFloor)) {
     const installed = readPackage(path.join(fullNodeModules, name));
