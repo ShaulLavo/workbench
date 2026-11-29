@@ -58,6 +58,10 @@ type BridgeState =
   | { readonly kind: "waiting"; readonly token: string; readonly timeout: number }
   | { readonly kind: "connected"; readonly token: string };
 
+type PendingNavigation =
+  | { readonly kind: "address"; readonly id: number; readonly path: string }
+  | { readonly kind: "history"; readonly id: number };
+
 let handshakeSequence = 0;
 
 function createHandshakeToken(port: number): string {
@@ -94,8 +98,7 @@ function createFrameController(
   let path = normalizePreviewPath(initialPath);
   let toolbarHistory = [path];
   let navigationSequence = 0;
-  let pendingNavigationId: number | undefined;
-  let requestedPath: string | undefined;
+  let pendingNavigation: PendingNavigation | undefined;
   let cursor = 0;
 
   function clearBridge(): void {
@@ -132,10 +135,14 @@ function createFrameController(
     frame.contentWindow?.postMessage({ channel: bridge?.channel, token, ...payload }, targetOrigin);
   }
 
-  function publishBridgeLocation(data: BridgeIncomingMessage): void {
-    if (typeof data.path === "string") path = normalizePreviewPath(data.path);
-    toolbarHistory = [path];
+  function resetToolbarPath(next: string): void {
+    path = next;
+    toolbarHistory = [next];
     cursor = 0;
+  }
+
+  function publishBridgeLocation(data: BridgeIncomingMessage): void {
+    resetToolbarPath(typeof data.path === "string" ? normalizePreviewPath(data.path) : path);
     publish("bridged", { canGoBack: data.canGoBack === true, canGoForward: data.canGoForward === true });
     if (typeof data.title === "string") onEvent({ type: "title", title: data.title });
   }
@@ -160,9 +167,8 @@ function createFrameController(
     }
     if (bridgeState.kind !== "connected") return;
     if (data.type === "navigate" && typeof data.path === "string") {
-      if (data.navigationId !== pendingNavigationId) return;
-      pendingNavigationId = undefined;
-      requestedPath = undefined;
+      if (data.navigationId !== pendingNavigation?.id) return;
+      pendingNavigation = undefined;
       publishBridgeLocation(data);
       return;
     }
@@ -179,20 +185,12 @@ function createFrameController(
     }
   }
 
-  function requestNavigation(
-    token: string,
-    type: "navigate" | "back" | "forward",
-    fallbackPath?: string,
-  ): void {
-    pendingNavigationId = ++navigationSequence;
-    if (fallbackPath !== undefined) requestedPath = fallbackPath;
-    post(token, { type, path: fallbackPath, navigationId: pendingNavigationId });
-  }
-
   function step(delta: -1 | 1): void {
-    if (disposed) return;
+    if (disposed || pendingNavigation?.kind === "address") return;
     if (bridgeState.kind === "connected") {
-      requestNavigation(bridgeState.token, delta < 0 ? "back" : "forward");
+      const id = ++navigationSequence;
+      pendingNavigation = { kind: "history", id };
+      post(bridgeState.token, { type: delta < 0 ? "back" : "forward", navigationId: id });
       return;
     }
     const next = cursor + delta;
@@ -208,14 +206,8 @@ function createFrameController(
       if (disposed) return;
       generation += 1;
       clearBridge();
-      const fallbackPath = requestedPath;
-      pendingNavigationId = undefined;
-      requestedPath = undefined;
-      if (fallbackPath !== undefined) {
-        path = fallbackPath;
-        toolbarHistory = [path];
-        cursor = 0;
-      }
+      if (pendingNavigation?.kind === "address") resetToolbarPath(pendingNavigation.path);
+      pendingNavigation = undefined;
       if (!bridge) {
         publishBridgeless();
         return;
@@ -233,7 +225,10 @@ function createFrameController(
       if (disposed) return;
       const next = normalizePreviewPath(rawPath);
       if (bridgeState.kind === "connected") {
-        requestNavigation(bridgeState.token, "navigate", next);
+        const id = ++navigationSequence;
+        pendingNavigation = { kind: "address", id, path: next };
+        publish("pending");
+        post(bridgeState.token, { type: "navigate", path: next, navigationId: id });
         return;
       }
       if (toolbarHistory[cursor] !== next) {
@@ -244,6 +239,12 @@ function createFrameController(
     },
     reload() {
       if (disposed) return;
+      if (pendingNavigation?.kind === "address") {
+        resetToolbarPath(pendingNavigation.path);
+        pendingNavigation = undefined;
+        loadToolbarVisit();
+        return;
+      }
       if (bridgeState.kind === "connected") {
         post(bridgeState.token, { type: "reload" });
         return;

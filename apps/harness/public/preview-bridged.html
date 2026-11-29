@@ -45,7 +45,6 @@
       let activeToken = "";
       let parentOrigin = "";
       let heldNavigation;
-      let leaving = false;
 
       const heading = document.getElementById("heading");
       const portEl = document.getElementById("port");
@@ -104,11 +103,10 @@
           return;
         }
         if (!parentOrigin || event.origin !== parentOrigin) return;
-        if (data.token !== activeToken || leaving) return;
+        if (data.token !== activeToken) return;
         const replyOrigin = parentOrigin !== "null" ? parentOrigin : "*";
         if (data.type === "navigate" && typeof data.path === "string") {
           if (data.path === "/toolbar-plain") {
-            leaving = true;
             if (heldNavigation) event.source.postMessage(heldNavigation, replyOrigin);
             requestAnimationFrame(() => {
               location.assign("/preview-remote.html?" + new URLSearchParams({ port, path: data.path }));

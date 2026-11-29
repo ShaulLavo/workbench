@@ -221,7 +221,9 @@ describe("@shaulavo/workbench-preview", () => {
       }),
     );
     expect(events).not.toContainEqual(frameSnapshot(5173, "/earlier"));
+    const postedBeforeBack = posted.length;
     controller.back();
+    expect(posted).toHaveLength(postedBeforeBack);
 
     vi.useFakeTimers();
     try {

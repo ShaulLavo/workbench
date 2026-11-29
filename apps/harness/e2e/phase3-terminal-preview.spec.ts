@@ -237,6 +237,7 @@ test("reloads the latest toolbar route when its new document has no bridge", asy
   await address.fill("/earlier");
   await address.press("Enter");
   await expect(iframe.contentFrame().locator("#heading")).toHaveText("Preview route: /earlier");
+  await expect(back).toBeDisabled();
   await address.fill("/toolbar-plain");
   await back.evaluate((button) => {
     document
