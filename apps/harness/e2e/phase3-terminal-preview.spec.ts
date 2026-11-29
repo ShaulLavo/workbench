@@ -255,6 +255,24 @@ test("reloads the latest toolbar route when its new document has no bridge", asy
   await expect(heading).toHaveText("Remote route: /toolbar-plain");
 });
 
+test("reload retries the unacknowledged toolbar address", async ({ page }, testInfo) => {
+  await page.goto("/");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  const pane = page.locator("[data-wb-preview]");
+  const iframe = page.getByTestId("wb-preview-iframe");
+  const address = page.getByTestId("wb-preview-url-input");
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await address.fill("/earlier");
+  await address.press("Enter");
+  await expect(iframe.contentFrame().locator("#heading")).toHaveText("Preview route: /earlier");
+  await expect(pane).toHaveAttribute("data-bridge-state", "pending");
+
+  await page.getByTestId("wb-preview-reload").click();
+  await expect(iframe).toHaveAttribute("src", /path=%2Fearlier/);
+  await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
+  await expect(address).toHaveValue("/earlier");
+});
+
 test("keeps history usable after two quick Back commands", async ({ page }, testInfo) => {
   await page.goto("/");
   if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();

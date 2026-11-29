@@ -265,6 +265,51 @@ describe("@shaulavo/workbench-preview", () => {
     controller2.dispose();
   });
 
+  it("posts reentrant addresses in order and reloads the last pending destination", () => {
+    const sent: Record<string, unknown>[] = [];
+    const origin = "http://localhost:5173";
+    const frame = document.createElement("iframe");
+    const peer = {
+      postMessage: (message: Record<string, unknown>) => sent.push(message),
+    } as unknown as Window;
+    Object.defineProperty(frame, "contentWindow", { value: peer });
+    let submitSecondAddress = false;
+    const controller = createPreviewBridgeController({
+      frame,
+      port: 5173,
+      frameUrl: (_port, path) => origin + path,
+      expectedOrigin: origin,
+      onEvent(event) {
+        if (!submitSecondAddress || event.type !== "snapshot" || event.snapshot.status !== "pending") return;
+        submitSecondAddress = false;
+        controller.navigate("/second");
+      },
+    });
+
+    try {
+      controller.onFrameLoad();
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: peer,
+          origin,
+          data: { channel: DEFAULT_PREVIEW_BRIDGE_CHANNEL, type: "hello-ack", token: sent.at(-1)?.token },
+        }),
+      );
+      submitSecondAddress = true;
+      controller.navigate("/first");
+      expect(sent.filter((message) => message.type === "navigate").map((message) => message.path)).toEqual([
+        "/first",
+        "/second",
+      ]);
+
+      controller.reload();
+      expect(frame.src).toBe(origin + "/second");
+      expect(sent.some((message) => message.type === "reload")).toBe(false);
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("sandboxes preview iframes by default and preserves non-root initialPath across Back and Reload", async () => {
     const servers = createSubscribable<readonly PreviewServerInfo[]>([{ port: 5173, label: "web" }]);
     const adapter: PreviewAdapter = {

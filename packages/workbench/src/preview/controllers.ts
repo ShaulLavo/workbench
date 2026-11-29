@@ -126,8 +126,8 @@ function createFrameController(
   function loadToolbarVisit(): void {
     clearBridge();
     path = toolbarHistory[cursor] ?? path;
-    publish("pending", toolbarCapabilities());
     frame.src = frameUrl(port, path);
+    publish("pending", toolbarCapabilities());
   }
 
   function post(token: string, payload: Record<string, unknown>): void {
@@ -218,8 +218,8 @@ function createFrameController(
         publishBridgeless();
       }, BRIDGE_HANDSHAKE_TIMEOUT_MS);
       bridgeState = { kind: "waiting", token, timeout };
-      publish("pending", toolbarCapabilities());
       post(token, { type: "hello", port });
+      publish("pending", toolbarCapabilities());
     },
     navigate(rawPath) {
       if (disposed) return;
@@ -227,8 +227,8 @@ function createFrameController(
       if (bridgeState.kind === "connected") {
         const id = ++navigationSequence;
         pendingNavigation = { kind: "address", id, path: next };
-        publish("pending");
         post(bridgeState.token, { type: "navigate", path: next, navigationId: id });
+        publish("pending");
         return;
       }
       if (toolbarHistory[cursor] !== next) {
