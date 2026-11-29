@@ -3,9 +3,12 @@ import {
   createSubscribable,
   type DirectoryLoadState,
   type FileSystemAdapter,
+  type IndexedTreePatch,
+  type IndexedTreeSnapshot,
+  type TreeEditResult,
   type LazyInvalidationEvent,
 } from "@shaulavo/workbench/core";
-import { FileTreeModel, FileTreeView } from "@shaulavo/workbench/tree";
+import { FileTreeModel, FileTreeView, prepareFileTreeInput } from "@shaulavo/workbench/tree";
 import { createIndexedFixture } from "./tree-fixture";
 
 const WORKSPACE_PATHS = ["dest/", "shared.txt"];
@@ -182,6 +185,121 @@ function ScaleTree() {
   return <FileTreeView label="Large workspace" model={model} showFilter={false} />;
 }
 
+function createPathStateTreeFixture() {
+  const paths = ["old.ts", "folder/child.ts", "closed/sub/child.ts", "victim/child.ts"];
+  const entries = Array.from(prepareFileTreeInput(paths).kindByPath, ([path, kind]) => ({ path, kind }));
+  const initial: IndexedTreeSnapshot = {
+    revision: 1,
+    entries,
+    loadedDirectoryPaths: new Set(["", "folder", "closed", "closed/sub", "victim"]),
+  };
+  const snapshot = createSubscribable(initial);
+  const patches = new Set<(patch: IndexedTreePatch) => void>();
+  const publishPatch = (patch: IndexedTreePatch): void => {
+    for (const listener of patches) listener(patch);
+  };
+  const provisional = Promise.withResolvers<TreeEditResult>();
+  const { adapter: base } = createIndexedFixture("tree-audit-path-state", paths);
+  const adapter: FileSystemAdapter = {
+    ...base,
+    lazy: undefined,
+    indexed: {
+      snapshot,
+      subscribePatches(listener) {
+        patches.add(listener);
+        return () => {
+          patches.delete(listener);
+        };
+      },
+      async requestResync() {
+        throw new Error("Indexed snapshot unavailable");
+      },
+    },
+    async move(moves) {
+      const move = moves[0];
+      if (!move) return { status: "completed" };
+      if (move.from === "folder") return provisional.promise;
+      const current = snapshot.getSnapshot();
+      snapshot.set({
+        ...current,
+        revision: current.revision + 1,
+        entries: current.entries.map((entry) =>
+          entry.path === move.from ? { ...entry, path: move.to } : entry,
+        ),
+      });
+      return { status: "completed" };
+    },
+  };
+  return { initial, snapshot, publishPatch, provisional, adapter };
+}
+
+function PathStateTree() {
+  const [fixture] = useState(createPathStateTreeFixture);
+  const [model] = useState(
+    () =>
+      new FileTreeModel({
+        compactFolders: false,
+        initialExpanded: ["closed/sub", "victim"],
+      }),
+  );
+  const [mounted, setMounted] = useState(true);
+  return (
+    <>
+      <div>
+        <button type="button" onClick={() => fixture.publishPatch({ kind: "reset", nextRevision: 3 })}>
+          Force indexed gap
+        </button>
+        <button type="button" onClick={() => setMounted((value) => !value)}>
+          Toggle observed tree
+        </button>
+        <button type="button" onClick={() => fixture.snapshot.set({ ...fixture.initial, revision: 2 })}>
+          Publish stale snapshot
+        </button>
+        <button type="button" onClick={() => fixture.snapshot.set({ ...fixture.initial, revision: 3 })}>
+          Publish recovered snapshot
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const revision = fixture.snapshot.getSnapshot().revision;
+            fixture.publishPatch({
+              kind: "delete",
+              baseRevision: revision,
+              nextRevision: revision + 1,
+              path: "victim",
+            });
+          }}
+        >
+          Delete unrelated folder
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            model.setExpanded("temporary", true);
+            model.select("temporary/child.ts", "replace", "keyboard");
+            model.setDraft({ mode: "create", kind: "file", parent: "temporary" });
+          }}
+        >
+          Start provisional draft
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            fixture.provisional.resolve({
+              status: "failed",
+              count: 0,
+              error: new Error("Move rejected"),
+            })
+          }
+        >
+          Reject provisional rename
+        </button>
+      </div>
+      {mounted ? <FileTreeView label="Path state workspace" model={model} adapter={fixture.adapter} /> : null}
+    </>
+  );
+}
+
 export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === "workspaces") return <WorkspaceTrees />;
   if (scenario === "delete" || scenario === "replacement") {
@@ -189,5 +307,6 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   }
   if (scenario === "lazy-delete") return <LazyDeleteTree />;
   if (scenario === "bulk") return <BulkDeleteTree />;
+  if (scenario === "path-state") return <PathStateTree />;
   return <ScaleTree />;
 }

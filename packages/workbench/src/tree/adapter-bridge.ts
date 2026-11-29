@@ -116,7 +116,6 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   let cachedFilterPaths: readonly string[] | undefined;
   let disposed = false;
   let resync: Promise<void> | undefined;
-  let resyncRevision: number | undefined;
 
   function setFilterPaths(paths: readonly string[] | undefined): void {
     cachedFilterPaths = paths;
@@ -133,16 +132,15 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   }
 
   function applyIndexedSnapshot(snapshot: IndexedTreeSnapshot | undefined): void {
-    if (disposed || !snapshot || snapshot.revision < (resyncRevision ?? 0)) return;
-    if (!model.replaceSnapshot(snapshot)) return;
-    resyncRevision = undefined;
+    if (disposed || !snapshot) return;
+    model.replaceSnapshot(snapshot);
   }
 
   function requestResync(): Promise<void> {
     const indexed = adapter.indexed;
     if (!indexed || disposed) return Promise.resolve();
     if (resync) return resync;
-    resyncRevision ??= model.index.revision;
+    model.requireIndexedResync(model.index.revision);
     const request = Promise.withResolvers<void>();
     resync = request.promise;
     void performResync(indexed).finally(() => {
@@ -155,10 +153,10 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   async function performResync(indexed: NonNullable<FileTreeSourceAdapter["indexed"]>): Promise<void> {
     try {
       await indexed.requestResync();
-      if (disposed || resyncRevision === undefined) return;
+      if (disposed || !model.hasPendingIndexedResync()) return;
       model.setIndexedError("The file list is out of date. Retry to refresh it.");
     } catch (error) {
-      if (!disposed && resyncRevision !== undefined) {
+      if (!disposed && model.hasPendingIndexedResync()) {
         model.setIndexedError(error instanceof Error ? error.message : String(error));
       }
     }
@@ -166,7 +164,7 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
 
   function applyIndexedPatch(patch: IndexedTreePatch): void {
     if (disposed || model.applyPatch(patch).status !== "resync-required") return;
-    resyncRevision = Math.max(resyncRevision ?? 0, model.index.revision, patch.nextRevision);
+    model.requireIndexedResync(patch.nextRevision);
     void requestResync();
   }
 

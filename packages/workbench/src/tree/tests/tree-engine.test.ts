@@ -345,15 +345,67 @@ describe("@shaulavo/workbench-tree engine", () => {
     const pending = bound.requestResync();
     expect(requestResync).toHaveBeenCalledTimes(2);
     bound.dispose();
-    snapshot.set({ revision: 3, entries: [], loadedDirectoryPaths: new Set([""]) });
     retry.reject(new Error("after disposal"));
     await pending;
     expect(model.index.revision).toBe(1);
     expect(model.getSnapshot().rows).toContainEqual(expect.objectContaining({ message: "offline" }));
     const remounted = bindFileSystemAdapter(model, adapter);
+    snapshot.set({ revision: 2, entries: [], loadedDirectoryPaths: new Set([""]) });
+    expect(model.index.revision).toBe(1);
+    expect(model.getSnapshot().rows).toContainEqual(expect.objectContaining({ message: "offline" }));
+    snapshot.set({ revision: 3, entries: [], loadedDirectoryPaths: new Set([""]) });
     expect(model.index.revision).toBe(3);
     expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
     remounted.dispose();
+  });
+
+  it("preserves focus and selection when a snapshot confirms a rename", () => {
+    const model = new FileTreeModel({ paths: ["old.ts"] });
+    model.select("old.ts", "replace", "keyboard");
+    const move = {
+      kind: "move",
+      moves: [{ from: "old.ts", to: "new.ts", entryKind: "file" }],
+    } as const;
+    const operation = model.beginOptimistic([move]);
+    model.replaceSnapshot({
+      revision: 1,
+      entries: [{ path: "new.ts", kind: "file" }],
+      loadedDirectoryPaths: new Set([""]),
+    });
+    model.finishOptimistic(operation, [move], true);
+    expect(model.getSelectedPaths()).toEqual(["new.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("new.ts");
+  });
+
+  it("restores provisional move state on the surviving source", () => {
+    const model = new FileTreeModel({ paths: ["folder/child.ts"] });
+    const move = {
+      kind: "move",
+      moves: [{ from: "folder", to: "temporary", entryKind: "directory" }],
+    } as const;
+    const operation = model.beginOptimistic([move]);
+    model.setExpanded("temporary", true);
+    model.select("temporary/child.ts", "replace", "keyboard");
+    model.setDraft({ mode: "create", kind: "file", parent: "temporary" });
+    model.finishOptimistic(operation, [], true);
+
+    expect(model.getSelectedPaths()).toEqual(["folder/child.ts"]);
+    expect(model.getSnapshot().focusedPath).toBe("folder/child.ts");
+    expect(model.getSnapshot().expanded).toEqual(new Set(["folder"]));
+    expect(model.getSnapshot().draft).toEqual({ mode: "create", kind: "file", parent: "folder" });
+  });
+
+  it("keeps unrelated collapsed folders closed after a delete", () => {
+    const model = new FileTreeModel({
+      paths: ["closed/sub/child.ts", "remove/child.ts"],
+      initialExpanded: ["closed", "closed/sub", "remove"],
+    });
+    model.setExpanded("closed", false);
+    model.applyPatch({ kind: "delete", path: "remove", baseRevision: 0, nextRevision: 1 });
+    expect(model.getExpandedPaths()).toEqual(["closed/sub"]);
+    expect(model.getSnapshot().rows.some((row) => row.type === "entry" && row.path === "closed/sub")).toBe(
+      false,
+    );
   });
 
   it("keeps two batches on the same path independent through matching and unrelated patches", () => {

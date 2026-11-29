@@ -465,15 +465,48 @@ function mutationPathOperations(mutations: readonly OptimisticTreeMutation[]): L
   );
 }
 
-function remapPaths(paths: Set<string>, rebase: (path: string) => string | undefined): Set<string> {
+function remapPaths(
+  paths: Set<string>,
+  rebase: (path: string) => string | undefined,
+  expandMovedAncestors = false,
+): Set<string> {
   let changed = false;
   const next = new Set<string>();
   for (const path of paths) {
     const mapped = rebase(path);
     if (mapped !== path) changed = true;
-    if (mapped !== undefined) next.add(mapped);
+    if (mapped === undefined) continue;
+    next.add(mapped);
+    if (expandMovedAncestors && mapped !== path)
+      ancestorsOf(mapped).forEach((ancestor) => next.add(ancestor));
   }
   return changed ? next : paths;
+}
+
+function moveSources(edits: readonly OptimisticTreeMutation[]): Set<string> {
+  return new Set(edits.flatMap((edit) => (edit.kind === "move" ? edit.moves.map((move) => move.from) : [])));
+}
+
+function containsPath(roots: ReadonlySet<string>, path: string): boolean {
+  for (let ancestor = path; ancestor; ancestor = parentOf(ancestor)) {
+    if (roots.has(ancestor)) return true;
+  }
+  return false;
+}
+
+function rollbackPathOperations(edits: readonly OptimisticTreeMutation[]): LazyInvalidationOperation[] {
+  const moves = mutationPathOperations(edits)
+    .filter((op) => op.kind === "move")
+    .reverse();
+  const operations = moves.map(({ from, to }): LazyInvalidationOperation => ({
+    kind: "move",
+    from: to,
+    to: from,
+  }));
+  for (const edit of edits) {
+    if (edit.kind === "create") operations.push({ kind: "remove", path: edit.path });
+  }
+  return operations;
 }
 
 export interface FileTreeModelOptions {
@@ -509,7 +542,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   private source:
     | { readonly adapter: FileTreeSourceAdapter; readonly workspaceId: string | undefined }
     | undefined;
-  private indexedError: string | undefined;
+  private indexedRecovery: { readonly revision: number; readonly error?: string } | undefined;
   private selected: Set<string>;
   private selectionAnchor: string | undefined;
   private focusedPath: string | undefined;
@@ -556,7 +589,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.filterIndex = null;
     this.draft = undefined;
     this.git = undefined;
-    this.indexedError = undefined;
+    this.indexedRecovery = undefined;
     this.emit();
   }
 
@@ -564,9 +597,23 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     return this.source?.adapter === adapter && this.source?.workspaceId === adapter?.workspaceId;
   }
 
+  requireIndexedResync(revision: number): void {
+    this.indexedRecovery = {
+      revision: Math.max(revision, this.indexedRecovery?.revision ?? this.index.revision),
+      error: this.indexedRecovery?.error,
+    };
+  }
+
+  hasPendingIndexedResync(): boolean {
+    return this.indexedRecovery !== undefined;
+  }
+
   setIndexedError(message: string | undefined): void {
-    if (message === this.indexedError) return;
-    this.indexedError = message;
+    if (message === this.indexedRecovery?.error) return;
+    this.indexedRecovery = {
+      revision: this.indexedRecovery?.revision ?? this.index.revision,
+      error: message,
+    };
     this.emit();
   }
 
@@ -580,14 +627,14 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
       selected: this.selected,
       focusedPath: this.focusedPath,
     });
-    if (this.indexedError) {
+    if (this.indexedRecovery?.error) {
       rows.unshift({
         type: "error",
         key: "\0indexed-resync",
         directory: "",
         depth: 0,
         ancestorPaths: [],
-        message: this.indexedError,
+        message: this.indexedRecovery.error,
         retryable: true,
       });
     }
@@ -793,13 +840,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   private rebasePathState(rebase: (path: string) => string | undefined, expandMovedAncestors = false): void {
-    const expanded = remapPaths(this.expanded, rebase);
-    if (expandMovedAncestors && expanded !== this.expanded) {
-      for (const path of expanded) {
-        for (const parent of ancestorsOf(path)) expanded.add(parent);
-      }
-    }
-    this.expanded = expanded;
+    this.expanded = remapPaths(this.expanded, rebase, expandMovedAncestors);
     this.selected = remapPaths(this.selected, rebase);
     if (this.selectionAnchor !== undefined) this.selectionAnchor = rebase(this.selectionAnchor);
     if (this.focusedPath !== undefined) this.focusedPath = rebase(this.focusedPath);
@@ -813,9 +854,16 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     }
   }
 
+  private hasPathStateTarget(path: string): boolean {
+    return path === "" || Boolean(this.getEntryKind(path) ?? this.index.getConfirmedKind(path));
+  }
+
   private reconcilePathState(): void {
+    const pendingSources = moveSources(
+      this.index.getPendingOptimistic().flatMap((entry) => entry.mutations.slice(entry.confirmedCount)),
+    );
     this.rebasePathState((path) =>
-      path === "" || this.getEntryKind(path) || this.index.getConfirmedKind(path) ? path : undefined,
+      this.hasPathStateTarget(path) || containsPath(pendingSources, path) ? path : undefined,
     );
   }
 
@@ -826,8 +874,9 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   replaceSnapshot(snapshot: IndexedTreeSnapshot): boolean {
+    if (snapshot.revision < (this.indexedRecovery?.revision ?? 0)) return false;
     if (!this.index.replaceSnapshot(snapshot)) return false;
-    this.indexedError = undefined;
+    this.indexedRecovery = undefined;
     this.reconcilePathState();
     this.emit();
     return true;
@@ -865,13 +914,24 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     const local = confirmedBySource ? [] : edits;
     const pending = this.index.finishOptimistic(id, local);
     if (!pending) return false;
-    const rejectedCreates = pending.mutations
-      .slice(edits.length)
-      .flatMap((edit): LazyInvalidationOperation[] =>
-        edit.kind === "create" && !this.getEntryKind(edit.path) ? [{ kind: "remove", path: edit.path }] : [],
-      );
-    const operations = mutationPathOperations(local).concat(rejectedCreates);
-    if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
+    const unsettled = edits.slice(pending.confirmedCount);
+    const committed = confirmedBySource ? unsettled.filter((edit) => edit.kind === "move") : local;
+    const committedOperations = mutationPathOperations(committed);
+    const rejectedEdits = pending.mutations.slice(Math.max(edits.length, pending.confirmedCount));
+    const rollbacks = rollbackPathOperations(rejectedEdits);
+    if (committedOperations.length > 0 || rollbacks.length > 0) {
+      const confirmed = createPathRebaser(committedOperations);
+      const restore = createPathRebaser(rollbacks);
+      const rejectedSources = moveSources(rejectedEdits);
+      this.rebasePathState((path) => {
+        const mapped = confirmed(path);
+        if (mapped === undefined || this.hasPathStateTarget(mapped)) return mapped;
+        const restored = restore(mapped);
+        if (restored === undefined) return undefined;
+        if (restored !== mapped) return this.hasPathStateTarget(restored) ? restored : undefined;
+        return containsPath(rejectedSources, mapped) ? undefined : mapped;
+      }, true);
+    }
     this.emit();
     return true;
   }

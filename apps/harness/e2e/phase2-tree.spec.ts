@@ -291,3 +291,57 @@ test("keeps a 50,000-row selection windowed during a bulk drag", async ({ page }
   await expect(source).toHaveCount(0);
   expect(await tree.getByRole("treeitem").count()).toBeLessThan(120);
 });
+
+test("keeps indexed Retry across a remount until the required snapshot arrives", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/?tree-audit=path-state");
+  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
+  await expect(page.getByTestId("wb-tree-row-old.ts")).toBeVisible();
+  await page.getByRole("button", { name: "Force indexed gap" }).click();
+
+  const retry = page.getByTestId("wb-tree-retry-root");
+  await expect(retry).toBeVisible();
+  const toggle = page.getByRole("button", { name: "Toggle observed tree" });
+  await toggle.click();
+  await expect(retry).toHaveCount(0);
+  await toggle.click();
+  await expect(retry).toBeVisible();
+
+  await page.getByRole("button", { name: "Publish stale snapshot" }).click();
+  await expect(retry).toBeVisible();
+  await page.getByRole("button", { name: "Publish recovered snapshot" }).click();
+  await expect(retry).toHaveCount(0);
+});
+
+test("preserves tree path state through snapshot confirmation, rollback, and an unrelated delete", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  await page.goto("/?tree-audit=path-state");
+  const rename = async (from: string, to: string) => {
+    await page.getByTestId(`wb-tree-row-${from}`).focus();
+    await page.keyboard.press("F2");
+    const input = page.getByTestId("wb-tree-inline-input");
+    await input.fill(to);
+    await input.press("Enter");
+  };
+
+  await rename("old.ts", "new.ts");
+  const renamed = page.getByTestId("wb-tree-row-new.ts");
+  await expect(renamed).toHaveAttribute("aria-selected", "true");
+  await expect(renamed).toBeFocused();
+
+  await rename("folder", "temporary");
+  await expect(page.getByTestId("wb-tree-row-temporary")).toBeVisible();
+  await page.getByRole("button", { name: "Start provisional draft" }).click();
+  await expect(page.getByTestId("wb-tree-row-temporary/child.ts")).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Reject provisional rename" }).click();
+  await expect(page.getByTestId("wb-tree-row-folder/child.ts")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("wb-tree-inline-input")).toBeVisible();
+
+  await expect(page.getByTestId("wb-tree-row-closed/sub")).toHaveCount(0);
+  await page.getByRole("button", { name: "Delete unrelated folder" }).click();
+  await expect(page.getByTestId("wb-tree-row-victim")).toHaveCount(0);
+  await expect(page.getByTestId("wb-tree-row-closed/sub")).toHaveCount(0);
+});
