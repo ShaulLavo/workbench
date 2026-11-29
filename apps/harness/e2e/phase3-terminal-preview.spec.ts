@@ -50,10 +50,11 @@ for (const host of [
     // Toggle color scheme live and verify Ghostty canvas theme updates reactively without remount.
     await page.getByTestId("toggle-mode").click();
     const toggledScheme = initialScheme === "light" ? "dark" : "light";
+    if (isTouch) await page.getByTestId("mobile-pane-terminal").tap();
+    await expect(termView).toHaveAttribute("data-color-scheme", toggledScheme);
+    if (isTouch) await page.getByTestId("mobile-pane-editor").tap();
     await expect(page.getByTestId("terminal-appearance-probe")).toContainText(`scheme=${toggledScheme}`);
-    if (!isTouch) {
-      await expect(termView).toHaveAttribute("data-color-scheme", toggledScheme);
-    }
+    await expect(page.getByTestId("terminal-stats-probe")).toContainText("detaches: 0");
 
     // Toggle the transparent palette override (`backgroundOpacity: 0`, `bg=28,28,26`).
     await page.getByTestId("toggle-terminal-override").click();

@@ -6,7 +6,6 @@
   :where(:root) {
     /* Mobile soft keyboard inset written on <html> by attachKeyboardInset; must not be shadowed on embedded scopes. */
     --wb-keyboard-inset: 0px;
-    /* Set system light-dark only on :root so [data-wb-theme-scope] inherits explicit <html data-theme="dark|light">. */
     color-scheme: light dark;
   }
 
@@ -122,15 +121,11 @@
     --wb-term-ansi-15: light-dark(#111111, #f8fafc);
   }
 
-  :root[data-theme="light"],
-  [data-wb-theme-scope][data-theme="light"] {
+  [data-wb-color-scheme="light"] {
     color-scheme: light;
   }
 
-  :root[data-theme="dark"],
-  :root.dark,
-  [data-wb-theme-scope][data-theme="dark"],
-  [data-wb-theme-scope].dark {
+  [data-wb-color-scheme="dark"] {
     color-scheme: dark;
   }
 

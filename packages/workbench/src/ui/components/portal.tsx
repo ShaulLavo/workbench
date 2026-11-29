@@ -11,7 +11,7 @@ export interface WorkbenchPortalProviderProps {
 /**
  * Mounts a scoped `[data-wb-portal-root]` container inside the active theme and density root so
  * every Base UI popup (`Dialog`, `AlertDialog`, `Menu`, `ContextMenu`, `Tooltip`) inherits
- * `--wb-*` tokens, `data-theme`, `data-wb-density`, and `data-wb-shell`.
+ * `--wb-*` tokens, `data-wb-color-scheme`, `data-wb-density`, and `data-wb-shell`.
  */
 export function WorkbenchPortalProvider({ container, children }: WorkbenchPortalProviderProps) {
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
