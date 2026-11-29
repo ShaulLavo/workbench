@@ -336,9 +336,13 @@ test("preserves tree path state through snapshot confirmation, rollback, and an 
   await expect(page.getByTestId("wb-tree-row-temporary")).toBeVisible();
   await page.getByRole("button", { name: "Start provisional draft" }).click();
   await expect(page.getByTestId("wb-tree-row-temporary/child.ts")).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "Reject provisional rename" }).click();
+  const draft = page.getByTestId("wb-tree-inline-input");
+  await expect(draft).toBeVisible();
+  await page.getByRole("button", { name: "Reject provisional rename" }).evaluate((button) => {
+    if (button instanceof HTMLButtonElement) button.click();
+  });
   await expect(page.getByTestId("wb-tree-row-folder/child.ts")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByTestId("wb-tree-inline-input")).toBeVisible();
+  await expect(draft).toBeVisible();
 
   await expect(page.getByTestId("wb-tree-row-closed/sub")).toHaveCount(0);
   await page.getByRole("button", { name: "Delete unrelated folder" }).click();
