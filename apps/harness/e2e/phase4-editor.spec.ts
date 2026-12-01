@@ -408,10 +408,21 @@ for (const host of [
     const messageInput = composer.getByLabel("Message");
     await expect(messageInput).toBeAttached();
 
-    // Focus composer, type @app -> mention popup opens -> Enter inserts atomic @src/App.tsx chip.
+    // Focus composer, type @app -> mention popup opens; focusing an option and pressing Escape dismisses it.
     await composer.getByTestId("wb-composer-surface").click();
     await page.keyboard.type("Inspect @app");
-    await expect(page.getByTestId("wb-composer-mention-menu")).toBeVisible();
+    const mentionMenu = page.getByTestId("wb-composer-mention-menu");
+    await expect(mentionMenu).toBeVisible();
+    const firstMentionOption = mentionMenu.locator('[role="option"]').first();
+    await firstMentionOption.focus();
+    await expect(firstMentionOption).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(mentionMenu).toHaveCount(0);
+
+    // Re-open mention popup and press Enter to insert atomic @src/App.tsx chip.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("p");
+    await expect(mentionMenu).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(composer.locator('[data-wb-mention-chip="src/App.tsx"]')).toBeVisible();
 
@@ -552,13 +563,29 @@ for (const host of [
       );
       await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
 
-      // Heading containing a mention inside a Markdown link preserves the visible mention in its accessible heading name.
+      // Heading containing a mention inside a Markdown link preserves the visible mention in its accessible heading name
+      // without double-writing attributes during layout updates.
       await surface.click();
       await page.keyboard.press("Enter");
       await page.keyboard.type("# [docs](@src/App.tsx)");
       await expect(appChip).toBeVisible();
       await expect(headingRow).toHaveText("[docs](@App.tsx)");
       await expect(headingRow).toHaveAttribute("aria-label", "[docs](@App.tsx)");
+
+      const headingAttrMutations = await headingRow.evaluate(async (el) => {
+        const records: string[] = [];
+        const observer = new MutationObserver((list) => {
+          for (const mutation of list) {
+            records.push(`${mutation.attributeName}:${el.getAttribute(mutation.attributeName ?? "") ?? ""}`);
+          }
+        });
+        observer.observe(el, { attributes: true, attributeFilter: ["aria-label", "id"] });
+        window.dispatchEvent(new Event("resize"));
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        observer.disconnect();
+        return records;
+      });
+      expect(headingAttrMutations).toEqual([]);
 
       // Multiline Setext headings preserve both lines and mention chip labels whether the mention is on line 1 or line 2.
       await page.keyboard.press("Enter");
@@ -576,12 +603,6 @@ for (const host of [
       );
       await expect(appChip).toBeVisible();
       await expect(headingRow).toHaveAttribute("aria-label", "First line second @App.tsx");
-
-      // Multiline bracket mention syntax does not suppress Markdown heading projection.
-      await page.keyboard.press("Enter");
-      await page.keyboard.insertText("Start @[\n# Heading\n]");
-      await expect(headingRow).toBeVisible();
-      await expect(headingRow).toHaveText("Heading");
     }
 
     expect(errors).toEqual([]);
@@ -612,6 +633,14 @@ test("submits and recalls history in MarkdownComposer when mounted inside a same
 
   await page.keyboard.press("ArrowUp");
   await expect(composer.getByTestId("wb-composer-surface")).toContainText("previous iframe prompt");
+
+  // With mentionItems omitted (heuristic matching) in visual mode, multiline bracket syntax @[\n# Heading\n]
+  // must not suppress Markdown heading projection inside it.
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("Start @[\n# Heading\n]");
+  const iframeHeading = composer.locator('[role="heading"][aria-level="1"]');
+  await expect(iframeHeading).toBeVisible({ timeout: 10000 });
+  await expect(iframeHeading).toHaveText("Heading");
   expect(errors).toEqual([]);
 });
 

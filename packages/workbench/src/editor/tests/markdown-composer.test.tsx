@@ -690,6 +690,26 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(submitted).toEqual([{ text: "Read [docs](https://example.com)", mentions: [] }]);
   });
 
+  it("dismisses an open mention popup when Escape is pressed on a focused popup option", () => {
+    const host = mount(
+      <MarkdownComposer defaultValue="Check @app" mentionItems={[{ id: "app", path: "src/App.tsx" }]} />,
+    );
+    const editorRec = fakeEditors[0]!;
+    act(() => {
+      editorRec.emitChange();
+    });
+    const option = host.querySelector<HTMLButtonElement>('[data-testid="wb-composer-mention-option-app"]');
+    expect(option).not.toBeNull();
+    option!.focus();
+
+    const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => {
+      option!.dispatchEvent(escapeEvent);
+    });
+    expect(escapeEvent.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).toBeNull();
+  });
+
   it("validates keyboard targets against the surface owner document realm for same-origin iframe mounts", () => {
     class ForeignElement {
       readonly nodeType = 1;
@@ -860,6 +880,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     const row0El = document.createElement("div");
     const row1El = document.createElement("div");
+    const setAttrSpy = vi.spyOn(row0El, "setAttribute");
     const controller = new AbortController();
     const contribution = headingProvider!.createContribution({
       getRowPresentation(rowIndex: number) {
@@ -878,19 +899,25 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(headings?.get(0)?.name).toBe("[docs](@App.tsx)");
     expect(headings?.get(1)?.name).toBe("Plain heading");
 
-    contribution.update(
-      {
-        textSnapshot,
-        visibleRows: [
-          { index: 0, bufferRow: 0, primaryText: true, firstWrapSegment: true },
-          { index: 1, bufferRow: 1, primaryText: true, firstWrapSegment: true },
-        ],
-      },
-      "content",
-    );
+    const viewSnapshot = {
+      textSnapshot,
+      visibleRows: [
+        { index: 0, bufferRow: 0, primaryText: true, firstWrapSegment: true },
+        { index: 1, bufferRow: 1, primaryText: true, firstWrapSegment: true },
+      ],
+    };
+    contribution.update(viewSnapshot, "content");
     expect(row0El.getAttribute("role")).toBe("heading");
     expect(row0El.getAttribute("aria-label")).toBe("[docs](@App.tsx)");
     expect(row1El.getAttribute("aria-label")).toBe("Plain heading");
+    // Single-pass write: aria-label is written once directly with the reconciled name, never "docs".
+    const ariaLabelWrites = setAttrSpy.mock.calls.filter(([name]) => name === "aria-label");
+    expect(ariaLabelWrites).toEqual([["aria-label", "[docs](@App.tsx)"]]);
+
+    // Subsequent layout pass performs zero attribute writes on already-reconciled heading rows.
+    setAttrSpy.mockClear();
+    contribution.update(viewSnapshot, "layout");
+    expect(setAttrSpy).not.toHaveBeenCalled();
     contribution.dispose();
   });
 

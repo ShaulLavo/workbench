@@ -23,8 +23,8 @@ export function ComposerIframeFixture() {
         ? createPortal(
             <MarkdownComposer
               ariaLabel="Iframe Message"
+              presentation="visual"
               defaultValue="Hello from iframe"
-              mentionItems={[{ id: "app", path: "src/App.tsx" }]}
               promptHistory={["previous iframe prompt"]}
               onSubmit={(payload) => setSubmitted(`${payload.text} [${payload.mentions.join(" | ")}]`)}
             />,

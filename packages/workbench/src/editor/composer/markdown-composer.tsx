@@ -432,12 +432,6 @@ export function MarkdownComposer({
       setHighlightedIndex((idx) => (idx - 1 + activeItemsCount) % activeItemsCount);
       return true;
     }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      setTrigger(null);
-      return true;
-    }
     if (event.key === "Enter" || event.key === "Tab") {
       event.preventDefault();
       event.stopPropagation();
@@ -498,6 +492,13 @@ export function MarkdownComposer({
   function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>): void {
     // IME composition guard: never submit or intercept popup keys while composing.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (popupOpen && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setTrigger(null);
+      commands.focus();
+      return;
+    }
     if (!isComposerEditorKeyTarget(event.target, surfaceElRef.current)) return;
     if (handlePopupKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {

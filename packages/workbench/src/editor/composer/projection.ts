@@ -269,40 +269,107 @@ function reconcileMentionHeadings(
   return patched;
 }
 
+interface HeadingRowOverride {
+  readonly base: HeadingEntry;
+  readonly patched: HeadingEntry;
+}
+
+function readProxiedHeadingProperty(
+  target: HTMLElement,
+  prop: string | symbol,
+  override: HeadingRowOverride | undefined,
+): unknown {
+  if (prop === "id" && override) {
+    return target.id === override.patched.id ? override.base.id : target.id;
+  }
+  if (prop === "getAttribute" && override) {
+    return (name: string): string | null => {
+      const current = target.getAttribute(name);
+      return name === "aria-label" && current === override.patched.name ? override.base.name : current;
+    };
+  }
+  if (prop === "setAttribute" && override) {
+    return (name: string, value: string): void => {
+      const effective = name === "aria-label" ? override.patched.name : value;
+      if (target.getAttribute(name) !== effective) target.setAttribute(name, effective);
+    };
+  }
+  const value: unknown = Reflect.get(target, prop, target);
+  return typeof value === "function" ? value.bind(target) : value;
+}
+
+function createHeadingElementProxy(
+  element: HTMLElement,
+  getOverride: () => HeadingRowOverride | undefined,
+): HTMLElement {
+  return new Proxy(element, {
+    get(target, prop) {
+      return readProxiedHeadingProperty(target, prop, getOverride());
+    },
+    set(target, prop, value) {
+      const override = getOverride();
+      if (prop === "id" && override) {
+        if (target.id !== override.patched.id) target.id = override.patched.id;
+        return true;
+      }
+      return Reflect.set(target, prop, value, target);
+    },
+  });
+}
+
 function trackHeadingRowElements(
   view: EditorViewContributionContext,
   elements: Map<number, HTMLElement>,
+  activeOverrides: Map<number, HeadingRowOverride>,
 ): EditorViewContributionContext {
   return {
     ...view,
     getRowPresentation(rowIndex) {
       const presentation = view.getRowPresentation(rowIndex);
       if (!presentation) return null;
-      elements.set(rowIndex, presentation.element);
+      const realElement = presentation.element;
+      elements.set(rowIndex, realElement);
       presentation.signal.addEventListener("abort", () => elements.delete(rowIndex), { once: true });
-      return presentation;
+      const proxiedElement = createHeadingElementProxy(realElement, () => activeOverrides.get(rowIndex));
+      return { ...presentation, element: proxiedElement };
     },
   };
 }
 
-function applyHeadingRowAttributes(
+function populateHeadingRowOverrides(
   visibleRows: readonly {
     readonly index: number;
     readonly bufferRow: number;
     readonly primaryText: boolean;
     readonly firstWrapSegment: boolean;
   }[],
-  rows: HeadingMap,
-  elements: ReadonlyMap<number, HTMLElement>,
+  baseRows: HeadingMap,
+  patchedRows: HeadingMap,
+  activeOverrides: Map<number, HeadingRowOverride>,
 ): void {
+  activeOverrides.clear();
+  if (patchedRows === baseRows) return;
   for (const row of visibleRows) {
     if (!row.primaryText || !row.firstWrapSegment) continue;
-    const heading = rows.get(row.bufferRow);
-    const element = elements.get(row.index);
-    if (!heading || !element) continue;
-    if (element.id !== heading.id) element.id = heading.id;
-    if (element.getAttribute("aria-label") !== heading.name) {
-      element.setAttribute("aria-label", heading.name);
+    const base = baseRows.get(row.bufferRow);
+    const patched = patchedRows.get(row.bufferRow);
+    if (!base || !patched) continue;
+    if (base.id !== patched.id || base.name !== patched.name) {
+      activeOverrides.set(row.index, { base, patched });
+    }
+  }
+}
+
+function applyHeadingRowAttributes(
+  activeOverrides: ReadonlyMap<number, HeadingRowOverride>,
+  elements: ReadonlyMap<number, HTMLElement>,
+): void {
+  for (const [rowIndex, { patched }] of activeOverrides) {
+    const element = elements.get(rowIndex);
+    if (!element) continue;
+    if (element.id !== patched.id) element.id = patched.id;
+    if (element.getAttribute("aria-label") !== patched.name) {
+      element.setAttribute("aria-label", patched.name);
     }
   }
 }
@@ -310,6 +377,7 @@ function applyHeadingRowAttributes(
 function createPatchedHeadingContribution(
   inner: EditorViewContribution,
   elements: Map<number, HTMLElement>,
+  activeOverrides: Map<number, HeadingRowOverride>,
   latest: ProjectionSnapshotState,
 ): EditorViewContribution {
   let cachedSource: TextReadSnapshot | null = null;
@@ -334,12 +402,23 @@ function createPatchedHeadingContribution(
     ...inner,
     captureDocumentHeadings: inner.captureDocumentHeadings ? resolveHeadings : undefined,
     update(snapshot, kind, change) {
-      inner.update(snapshot, kind, change);
       const rows = resolveHeadings(snapshot.textSnapshot);
-      if (!rows || rows === cachedBase) return;
-      applyHeadingRowAttributes(snapshot.visibleRows, rows, elements);
+      if (rows && cachedBase) {
+        populateHeadingRowOverrides(snapshot.visibleRows, cachedBase, rows, activeOverrides);
+      } else {
+        activeOverrides.clear();
+      }
+      try {
+        inner.update(snapshot, kind, change);
+        if (activeOverrides.size > 0) {
+          applyHeadingRowAttributes(activeOverrides, elements);
+        }
+      } finally {
+        activeOverrides.clear();
+      }
     },
     dispose() {
+      activeOverrides.clear();
       elements.clear();
       inner.dispose();
     },
@@ -353,9 +432,10 @@ function wrapHeadingContributionProvider(
   return {
     createContribution(view: EditorViewContributionContext): EditorViewContribution | null {
       const elements = new Map<number, HTMLElement>();
-      const inner = provider.createContribution(trackHeadingRowElements(view, elements));
+      const activeOverrides = new Map<number, HeadingRowOverride>();
+      const inner = provider.createContribution(trackHeadingRowElements(view, elements, activeOverrides));
       if (!inner) return null;
-      return createPatchedHeadingContribution(inner, elements, latest);
+      return createPatchedHeadingContribution(inner, elements, activeOverrides, latest);
     },
   };
 }
