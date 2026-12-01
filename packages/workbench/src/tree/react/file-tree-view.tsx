@@ -1302,7 +1302,11 @@ function WorkspaceFileTreeView({
           className="wb-tree-filter-bar"
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
-            const target = state.focusedPath ?? projection.entries[0]?.path;
+            const focusedVisible =
+              state.focusedPath && projection.entryIndexByPath.has(state.focusedPath)
+                ? state.focusedPath
+                : undefined;
+            const target = focusedVisible ?? projection.entries[0]?.path;
             if (target) requestRowFocus(target);
           }}
         >
@@ -1313,10 +1317,14 @@ function WorkspaceFileTreeView({
             value={state.filter}
             onValueChange={(next) => model.setFilter(next)}
             onArrowDown={() => {
-              const firstEntry = projection.entries[0];
-              if (firstEntry) {
-                model.select(firstEntry.path, "replace", "keyboard");
-                requestRowFocus(firstEntry.path);
+              const focusedVisible =
+                state.focusedPath && projection.entryIndexByPath.has(state.focusedPath)
+                  ? state.focusedPath
+                  : undefined;
+              const target = focusedVisible ?? projection.entries[0]?.path;
+              if (target) {
+                model.select(target, "replace", "keyboard");
+                requestRowFocus(target);
               }
             }}
           />

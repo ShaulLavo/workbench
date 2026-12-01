@@ -37,6 +37,7 @@ export interface MoveLockHandle {
 export interface RecoveredDocumentDraft {
   readonly text: string;
   readonly baseRevision: string | undefined;
+  readonly baseText?: string;
   readonly conflictWithDisk?: boolean;
 }
 

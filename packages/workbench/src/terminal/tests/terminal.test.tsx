@@ -2921,6 +2921,100 @@ describe("@shaulavo/workbench-terminal", () => {
       expect(attachmentWrites).toEqual(["\x1b[?62;c"]);
       for (const cb of dataListeners) cb({ bytes: enc.encode("ls\r"), origin: "input" });
       expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
+
+      // Interrupted replay across disconnect + reconnect cancels Ghostty's partial CSI and never fires a DSR reply.
+      emitStream?.({ type: "ready" });
+      emitStream?.({ type: "replay", data: "\x1b[6" });
+      emitStream?.({ type: "disconnected", willReconnect: true });
+      // Output delivered while disconnected must NOT emit a DA reply to the attachment.
+      emitStream?.({ type: "output", data: "\x1b[c" });
+      emitStream?.({ type: "ready" });
+      emitStream?.({ type: "replay-complete" });
+      emitStream?.({ type: "output", data: "n" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
+
+      // Live query after reconnect resumes sending replies to the attachment.
+      emitStream?.({ type: "output", data: "\x1b[c" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r", "\x1b[?62;c"]);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it("normalizes whitespace-only accessibilityLabel to Terminal input at create and on prop updates", async () => {
+    const textarea = document.createElement("textarea");
+    let capturedLabel: string | undefined;
+    const createSpy = vi.spyOn(Terminal, "create").mockImplementation(async (options) => {
+      capturedLabel = options?.accessibleLabel;
+      return Object.assign(
+        createMockPanelTerminal(new Set(), () => {}),
+        {
+          textarea,
+          element: document.createElement("div"),
+          lifecycle: "open",
+          pendingWriteBytes: 0,
+          inputModes: {},
+          connectInput: () => {
+            const abort = new AbortController();
+            return { signal: abort.signal, dispose: () => abort.abort() };
+          },
+          sendGeneratedInput: () => {},
+        },
+      ) as unknown as Terminal;
+    });
+    const adapter: TerminalAdapter = {
+      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+      activeId: createSubscribable<string | undefined>("s1"),
+      splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
+      createSession: async () => "s1",
+      closeSession: async () => {},
+      selectSession: () => {},
+      renameSession: () => {},
+      toggleSplit: () => {},
+      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
+    };
+
+    try {
+      mount(
+        <TerminalView
+          adapter={adapter}
+          sessionId="s1"
+          accessibilityLabel="   "
+          loadRuntime={async () => ({}) as GhosttyRuntime}
+        />,
+      );
+      await act(flushMicrotasks);
+      expect(capturedLabel).toBe("Terminal input");
+      expect(textarea.getAttribute("aria-label")).toBe("Terminal input");
+
+      await act(async () => {
+        activeRoot?.render(
+          <WorkbenchPortalProvider>
+            <TerminalView
+              adapter={adapter}
+              sessionId="s1"
+              accessibilityLabel="  Build shell  "
+              loadRuntime={async () => ({}) as GhosttyRuntime}
+            />
+          </WorkbenchPortalProvider>,
+        );
+      });
+      expect(textarea.getAttribute("aria-label")).toBe("Build shell");
+
+      await act(async () => {
+        activeRoot?.render(
+          <WorkbenchPortalProvider>
+            <TerminalView
+              adapter={adapter}
+              sessionId="s1"
+              accessibilityLabel="   "
+              loadRuntime={async () => ({}) as GhosttyRuntime}
+            />
+          </WorkbenchPortalProvider>,
+        );
+      });
+      expect(textarea.getAttribute("aria-label")).toBe("Terminal input");
     } finally {
       createSpy.mockRestore();
     }

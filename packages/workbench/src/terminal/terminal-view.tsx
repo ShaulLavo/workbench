@@ -326,8 +326,21 @@ export interface TerminalStreamTarget {
   readonly onExit?: (exitCode: number | null) => void;
   /** Optional synchronous write-provenance wrapper for VT reply routing. */
   readonly runWrite?: (replyTarget: TerminalReplyTarget, run: () => void) => void;
-  /** Optional per-attachment replay state for emitting ECMA-48 CAN (`0x18`) at `replay-complete`. */
-  readonly replayState?: { sawReplay: boolean };
+  /** Optional per-attachment stream state for ECMA-48 CAN (`0x18`) cancellation and disconnect reply gating. */
+  readonly replayState?: { sawReplay: boolean; connected?: boolean };
+}
+
+function cancelPendingReplay(
+  target: TerminalStreamTarget,
+  run: (replyTarget: TerminalReplyTarget, fn: () => void) => void,
+): void {
+  if (!target.replayState?.sawReplay) return;
+  target.replayState.sawReplay = false;
+  run(null, () => target.terminal.write(ECMA48_CAN));
+}
+
+function resolveAccessibilityLabel(label: string | undefined): string {
+  return label?.trim() || "Terminal input";
 }
 
 /** Dispatches one `TerminalStreamEvent` onto a terminal + `ReplayGate`, keeping reconnects alive. */
@@ -338,7 +351,8 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
   };
 
   if (event.type === "ready") {
-    if (target.replayState) target.replayState.sawReplay = false;
+    cancelPendingReplay(target, run);
+    if (target.replayState) target.replayState.connected = true;
     target.gate.begin();
     if (event.restoredHistory) {
       run(null, () =>
@@ -355,15 +369,16 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
     return;
   }
   if (event.type === "output") {
-    const replyTarget: TerminalReplyTarget = event.sendReply === undefined ? "attachment" : event.sendReply;
+    const isDisconnected = target.replayState?.connected === false;
+    const requestedTarget: TerminalReplyTarget =
+      event.sendReply === undefined ? "attachment" : event.sendReply;
+    const replyTarget: TerminalReplyTarget =
+      isDisconnected && requestedTarget === "attachment" ? null : requestedTarget;
     run(replyTarget, () => target.terminal.write(event.data));
     return;
   }
   if (event.type === "replay-complete") {
-    if (target.replayState?.sawReplay) {
-      target.replayState.sawReplay = false;
-      run(null, () => target.terminal.write(ECMA48_CAN));
-    }
+    cancelPendingReplay(target, run);
     target.gate.complete();
     return;
   }
@@ -396,7 +411,8 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
     return;
   }
   if (event.type === "disconnected") {
-    if (target.replayState) target.replayState.sawReplay = false;
+    cancelPendingReplay(target, run);
+    if (target.replayState) target.replayState.connected = false;
     if (event.willReconnect) {
       target.gate.suspend();
     } else {
@@ -673,7 +689,7 @@ export function TerminalView({
     const inputDecoder = new TextDecoder();
     const replyDecoder = new TextDecoder();
     const writeStack: TerminalReplyTarget[] = [];
-    const replayState = { sawReplay: false };
+    const replayState = { sawReplay: false, connected: true };
 
     const writeToAttachment = (bytes: Uint8Array, textDecoder: TextDecoder): void => {
       if (!attachment) return;
@@ -711,7 +727,7 @@ export function TerminalView({
       if (signal.aborted) return;
 
       const current = propsRef.current;
-      const accessibleLabel = current.accessibilityLabel?.trim() || undefined;
+      const accessibleLabel = resolveAccessibilityLabel(current.accessibilityLabel);
       const nextTerminal = await Terminal.create({
         runtime: { kind: "borrowed", runtime },
         renderWhenOffscreen: true,
@@ -753,7 +769,10 @@ export function TerminalView({
       syncAppearanceNow();
       applyInactiveCursorStyle(terminal);
       terminal.setAccessibilityEnabled(propsRef.current.screenReader);
-      terminal.textarea?.setAttribute("aria-label", propsRef.current.accessibilityLabel ?? "Terminal input");
+      terminal.textarea?.setAttribute(
+        "aria-label",
+        resolveAccessibilityLabel(propsRef.current.accessibilityLabel),
+      );
 
       syncHotkeys(terminal);
 
@@ -807,7 +826,7 @@ export function TerminalView({
               replyTarget(bytes);
               return;
             }
-            writeToAttachment(bytes, replyDecoder);
+            if (replayState.connected) writeToAttachment(bytes, replyDecoder);
             return;
           }
           if (!inputReadyRef.current || !attachment) return;
@@ -990,7 +1009,7 @@ export function TerminalView({
     const terminal = terminalRef.current;
     if (!terminal) return;
     terminal.setAccessibilityEnabled(screenReader);
-    terminal.textarea?.setAttribute("aria-label", accessibilityLabel ?? "Terminal input");
+    terminal.textarea?.setAttribute("aria-label", resolveAccessibilityLabel(accessibilityLabel));
   }, [screenReader, accessibilityLabel]);
 
   function handleFocus(): void {

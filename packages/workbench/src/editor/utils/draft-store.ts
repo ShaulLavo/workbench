@@ -13,6 +13,7 @@ import type {
   DocumentId,
   EditorDocumentAdapter,
   LoadedDocument,
+  RecoveredDocumentDraft,
   WriteOutcome,
 } from "../../core/index";
 
@@ -38,6 +39,7 @@ export interface DirtyDocumentSnapshot {
   readonly bufferRevision: number;
   readonly missing: boolean;
   readonly unconfirmed: boolean;
+  readonly conflictWithDisk: boolean;
 }
 
 export type ReconciledMoveState =
@@ -70,6 +72,7 @@ export interface DocumentDraftEntry {
   readOnly?: boolean;
   hasBuffer: boolean;
   missing: boolean;
+  needsReconciliation: boolean;
   unconfirmed: boolean;
   conflict: DocumentConflict | undefined;
   error: DraftOperationError | undefined;
@@ -179,56 +182,31 @@ function remapMovedPath(path: string, from: string, to: string): string {
   return `${to}${path.slice(from.length)}`;
 }
 
-function hasOverlappingLock(store: AdapterDraftStore, target: string): boolean {
-  for (const lock of store.activeLocks) {
-    if (anyRootOverlaps(lock.roots, target)) return true;
-  }
-  return false;
-}
-
-async function waitForOverlappingLocks(store: AdapterDraftStore, getPath: () => string): Promise<void> {
+async function runTrackedOp<T>(
+  store: AdapterDraftStore,
+  getPath: () => string,
+  run: () => Promise<T>,
+): Promise<T> {
   while (true) {
     const target = getPath();
     const blocking: Promise<void>[] = [];
     for (const lock of store.activeLocks) {
       if (anyRootOverlaps(lock.roots, target)) blocking.push(lock.done);
     }
-    if (blocking.length === 0) return;
+    if (blocking.length === 0) break;
     // oxlint-disable-next-line no-await-in-loop -- re-evaluate locks dynamically after each release
     await Promise.all(blocking);
   }
-}
-
-function runTrackedOp<T>(store: AdapterDraftStore, getPath: () => string, run: () => Promise<T>): Promise<T> {
-  const execute = (): Promise<T> => {
-    const { promise: done, resolve } = Promise.withResolvers<void>();
-    const op: InFlightPathOp = { getPath, done };
-    store.inFlightOps.add(op);
-    return Promise.resolve()
-      .then(run)
-      .finally(() => {
-        store.inFlightOps.delete(op);
-        resolve();
-      });
-  };
-  if (store.activeLocks.size === 0 || !hasOverlappingLock(store, getPath())) {
-    const { promise: done, resolve } = Promise.withResolvers<void>();
-    const op: InFlightPathOp = { getPath, done };
-    store.inFlightOps.add(op);
-    let pending: Promise<T>;
-    try {
-      pending = run();
-    } catch (error) {
-      store.inFlightOps.delete(op);
-      resolve();
-      return Promise.reject(error);
-    }
-    return pending.finally(() => {
-      store.inFlightOps.delete(op);
-      resolve();
-    });
+  // Register in the exact same turn as the clear overlap check so no queued rename lock can slip in.
+  const { promise: done, resolve } = Promise.withResolvers<void>();
+  const op: InFlightPathOp = { getPath, done };
+  store.inFlightOps.add(op);
+  try {
+    return await run();
+  } finally {
+    store.inFlightOps.delete(op);
+    resolve();
   }
-  return waitForOverlappingLocks(store, getPath).then(execute);
 }
 
 export function isDraftEntryDirty(entry: DocumentDraftEntry): boolean {
@@ -378,6 +356,7 @@ export function getDirtyDocumentSnapshots(adapter: EditorDocumentAdapter): reado
       bufferRevision: entry.buffer.getRevision(),
       missing: entry.missing,
       unconfirmed: entry.unconfirmed,
+      conflictWithDisk: entry.conflict !== undefined,
     });
   }
   return snapshots;
@@ -498,6 +477,17 @@ function bindEntryConflictWatcher(
   });
 }
 
+function resolveInitialDraftBase(
+  doc: LoadedDocument | undefined,
+  recovered: RecoveredDocumentDraft | undefined,
+  isMissingOnDisk: boolean,
+  hasConflict: boolean,
+): { readonly revision: string | undefined; readonly baseText: string | undefined } {
+  if (isMissingOnDisk) return { revision: undefined, baseText: undefined };
+  if (hasConflict) return { revision: recovered?.baseRevision, baseText: recovered?.baseText };
+  return { revision: doc?.revision, baseText: doc?.text };
+}
+
 function createDocumentDraft(
   store: AdapterDraftStore,
   documentId: DocumentId,
@@ -508,26 +498,29 @@ function createDocumentDraft(
   const hasBuffer = Boolean(recovered) || !isMissingOnDisk;
   const initialText = recovered ? recovered.text : (doc?.text ?? "");
   const buffer = createEditorTextBuffer(initialText);
+  const hasConflict = !isMissingOnDisk && Boolean(recovered?.conflictWithDisk) && Boolean(doc);
 
   let initialConflict: DocumentConflict | undefined;
-  if (!isMissingOnDisk && recovered?.conflictWithDisk && doc) {
+  if (hasConflict && doc) {
     initialConflict = {
       documentId,
       diskText: doc.text,
       diskRevision: doc.revision,
     };
   }
+  const initialBase = resolveInitialDraftBase(doc, recovered, isMissingOnDisk, hasConflict);
 
   const entry: DocumentDraftEntry = {
     documentId,
     buffer,
-    revision: isMissingOnDisk ? undefined : doc?.revision,
-    diskBaselineText: isMissingOnDisk ? undefined : doc?.text,
+    revision: initialBase.revision,
+    diskBaselineText: initialBase.baseText,
     languageId: doc?.languageId,
     byteLength: utf8ByteLengthOfSnapshot(buffer.getTextSnapshot()),
     readOnly: doc?.readOnly,
     hasBuffer,
     missing: isMissingOnDisk,
+    needsReconciliation: false,
     unconfirmed: Boolean(recovered),
     conflict: initialConflict,
     error: undefined,
@@ -662,6 +655,7 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.byteLength = utf8ByteLengthOfSnapshot(entry.buffer.getTextSnapshot());
     entry.readOnly = doc?.readOnly;
     entry.missing = isMissing;
+    entry.needsReconciliation = false;
     entry.hasBuffer = !isMissing;
     entry.unconfirmed = false;
     entry.buffer.markClean();
@@ -679,9 +673,14 @@ function enqueueOperation(
 ): Promise<DraftOperationResult> {
   entry.pendingOperations += 1;
   const result = entry.queue.then(async (): Promise<DraftOperationResult> => {
-    entry.error = undefined;
+    const previousError = entry.error;
+    if (!entry.needsReconciliation) entry.error = undefined;
     try {
-      return await run();
+      const outcome = await run();
+      if (outcome.status === "skipped" && entry.error === undefined && previousError !== undefined) {
+        entry.error = previousError;
+      }
+      return outcome;
     } catch (cause) {
       entry.error = {
         operation,
@@ -705,6 +704,7 @@ function enqueueOperation(
 function recordConflict(entry: DocumentDraftEntry, outcome: RefusedWrite): DraftOperationResult {
   if (outcome.currentRevision !== undefined) {
     entry.missing = false;
+    entry.needsReconciliation = false;
   }
   if (!entry.conflict || entry.conflict.diskRevision !== outcome.currentRevision) {
     entry.conflict = {
@@ -714,6 +714,31 @@ function recordConflict(entry: DocumentDraftEntry, outcome: RefusedWrite): Draft
     };
   }
   return { status: "conflict", outcome };
+}
+
+function evictOrDisplaceOccupant(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  occupant: DocumentDraftEntry,
+  targetId: DocumentId,
+): DocumentId | undefined {
+  store.entries.delete(targetId);
+  if (isDraftEntryDirty(occupant) && occupant.hasBuffer) {
+    store.displacedSeq += 1;
+    const detachedId = `\0displaced:${store.displacedSeq}/${targetId}`;
+    occupant.documentId = detachedId;
+    occupant.missing = true;
+    occupant.needsReconciliation = false;
+    occupant.revision = undefined;
+    occupant.conflict = undefined;
+    occupant.unconfirmed = true;
+    store.entries.set(detachedId, occupant);
+    bindEntryConflictWatcher(store, adapter, occupant);
+    return detachedId;
+  }
+  occupant.stopWatching?.();
+  occupant.dispose();
+  return undefined;
 }
 
 function promoteEntryDocumentId(
@@ -727,11 +752,18 @@ function promoteEntryDocumentId(
   if (store.entries.get(prevId) === entry) {
     store.entries.delete(prevId);
   }
+  const occupant = store.entries.get(nextDocumentId);
+  const displacedId =
+    occupant && occupant !== entry
+      ? evictOrDisplaceOccupant(store, adapter, occupant, nextDocumentId)
+      : undefined;
   entry.documentId = nextDocumentId;
   store.entries.set(nextDocumentId, entry);
   bindEntryConflictWatcher(store, adapter, entry);
   notifyDoc(store, prevId);
+  if (displacedId) notifyDoc(store, displacedId);
   notifyDoc(store, nextDocumentId);
+  if (displacedId) adapter.onDocumentPromoted?.(nextDocumentId, displacedId);
   adapter.onDocumentPromoted?.(prevId, nextDocumentId);
 }
 
@@ -740,11 +772,13 @@ async function persistSnapshot(
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
   getExpectedRevision: () => string | undefined,
+  canExecute?: () => boolean,
 ): Promise<DraftOperationResult> {
   return runTrackedOp(
     store,
     () => entry.documentId,
     async () => {
+      if (canExecute && !canExecute()) return { status: "skipped" };
       const targetId = entry.documentId;
       const expectedRevision = getExpectedRevision();
       const previousConflict = entry.conflict;
@@ -755,18 +789,22 @@ async function persistSnapshot(
       const outcome = await adapter.saveDocument(targetId, text, expectedRevision);
       if (!outcome.written) {
         if (entry.conflict && entry.conflict !== previousConflict) {
-          if (outcome.currentRevision !== undefined) entry.missing = false;
+          if (outcome.currentRevision !== undefined) {
+            entry.missing = false;
+            entry.needsReconciliation = false;
+          }
           return { status: "conflict", outcome };
         }
         return recordConflict(entry, outcome);
       }
 
-      const promoted = Boolean(outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId);
-      if (outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId) {
-        promoteEntryDocumentId(store, adapter, entry, outcome.savedDocumentId);
-      }
+      const nextDocumentId =
+        outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId
+          ? outcome.savedDocumentId
+          : undefined;
       entry.revision = outcome.nextRevision;
       entry.missing = false;
+      entry.needsReconciliation = false;
       entry.diskBaselineText = text;
       const shouldClearConflict =
         entry.conflict === previousConflict ||
@@ -782,7 +820,8 @@ async function persistSnapshot(
           operation: "save",
           message: outcome.durabilityError ?? "Save could not be persisted durably",
         };
-        return promoted
+        if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
+        return nextDocumentId
           ? { status: "saved", durable: false, documentId: entry.documentId }
           : { status: "saved", durable: false };
       }
@@ -790,8 +829,9 @@ async function persistSnapshot(
       entry.unconfirmed = false;
       entry.error = undefined;
       entry.buffer.markClean(checkpoint);
+      if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
       adapter.onDurableSave?.(entry.documentId, savedBufferRevision);
-      return promoted ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
+      return nextDocumentId ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
     },
   );
 }
@@ -801,6 +841,13 @@ export interface PersistDraftOptions {
   readonly autosave?: boolean;
 }
 
+function canPersistEntry(entry: DocumentDraftEntry, autosave: boolean): boolean {
+  if (entry.readOnly || !entry.hasBuffer || entry.conflict || entry.resolvingConflict) return false;
+  if (entry.needsReconciliation) return false;
+  if (autosave && entry.missing) return false;
+  return true;
+}
+
 export function persistDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
@@ -808,16 +855,19 @@ export function persistDocumentDraft(
 ): Promise<DraftOperationResult> {
   const store = getAdapterStore(adapter);
   const entry = store.entries.get(documentId);
-  if (!entry || entry.readOnly || !entry.hasBuffer || entry.resolvingConflict) {
-    return Promise.resolve({ status: "skipped" });
-  }
-  if (options?.autosave && (entry.missing || entry.conflict)) {
+  const autosave = Boolean(options?.autosave);
+  if (!entry || !canPersistEntry(entry, autosave)) {
     return Promise.resolve({ status: "skipped" });
   }
   return enqueueOperation(store, entry, "save", async () => {
-    if (entry.conflict || entry.resolvingConflict) return { status: "skipped" };
-    if (options?.autosave && entry.missing) return { status: "skipped" };
-    return persistSnapshot(store, adapter, entry, () => (entry.missing ? undefined : entry.revision));
+    if (!canPersistEntry(entry, autosave)) return { status: "skipped" };
+    return persistSnapshot(
+      store,
+      adapter,
+      entry,
+      () => (entry.missing ? undefined : entry.revision),
+      () => canPersistEntry(entry, autosave),
+    );
   });
 }
 
@@ -865,7 +915,13 @@ export function resolveDocumentConflict(
   return enqueueOperation(store, entry, choice, async () => {
     if (entry.conflict !== conflict) return { status: "skipped" };
     if (choice === "keep-mine") {
-      return persistSnapshot(store, adapter, entry, () => conflict.diskRevision);
+      return persistSnapshot(
+        store,
+        adapter,
+        entry,
+        () => conflict.diskRevision,
+        () => entry.conflict === conflict && !entry.readOnly && entry.hasBuffer,
+      );
     }
     return takeDiskVersion(adapter, entry, conflict, bufferRevision);
   });
@@ -876,12 +932,14 @@ function applyReconciledMoveState(entry: DocumentDraftEntry, state: ReconciledMo
   if (state.kind === "unchanged") {
     entry.revision = state.revision;
     entry.missing = false;
+    entry.needsReconciliation = false;
     entry.error = undefined;
     if (entry.conflict?.diskRevision === state.revision) entry.conflict = undefined;
     return;
   }
   if (state.kind === "conflict") {
     entry.missing = false;
+    entry.needsReconciliation = false;
     entry.conflict = {
       documentId: entry.documentId,
       diskText: state.diskText,
@@ -891,12 +949,14 @@ function applyReconciledMoveState(entry: DocumentDraftEntry, state: ReconciledMo
   }
   if (state.kind === "missing") {
     entry.missing = true;
+    entry.needsReconciliation = false;
     entry.revision = undefined;
     entry.conflict = undefined;
     entry.unconfirmed = true;
     return;
   }
   entry.revision = undefined;
+  entry.needsReconciliation = true;
   entry.error = { operation: "save", message: state.message };
 }
 
@@ -944,22 +1004,10 @@ function commitStoreRename(
   for (const item of movedEntries) {
     const occupant = store.entries.get(item.newId);
     if (occupant && !movingSourceIds.has(item.newId)) {
-      store.entries.delete(item.newId);
-      if (isDraftEntryDirty(occupant) && occupant.hasBuffer) {
-        store.displacedSeq += 1;
-        const detachedId = `\0displaced:${store.displacedSeq}/${item.newId}`;
-        occupant.documentId = detachedId;
-        occupant.missing = true;
-        occupant.revision = undefined;
-        occupant.conflict = undefined;
-        occupant.unconfirmed = true;
-        store.entries.set(detachedId, occupant);
-        bindEntryConflictWatcher(store, adapter, occupant);
-        displaced.push({ from: item.newId, to: detachedId });
-        touched.add(detachedId);
-      } else {
-        occupant.stopWatching?.();
-        occupant.dispose();
+      const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, item.newId);
+      if (displacedId) {
+        displaced.push({ from: item.newId, to: displacedId });
+        touched.add(displacedId);
       }
     }
 
