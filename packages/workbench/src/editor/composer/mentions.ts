@@ -78,6 +78,7 @@ interface OpeningFence {
   readonly char: "`" | "~";
   readonly length: number;
   readonly containers: readonly ContainerFrame[];
+  readonly hasQuote: boolean;
 }
 
 interface BacktickRun {
@@ -92,12 +93,18 @@ function lineEndIndex(text: string, lineStart: number): number {
   return nl >= 0 ? nl : text.length;
 }
 
-function isBlankSlice(text: string, start: number, end: number): boolean {
-  for (let i = start; i < end; i += 1) {
-    const ch = text[i];
-    if (ch !== " " && ch !== "\t" && ch !== "\r") return false;
+function findFirstNonWhitespace(text: string, start: number, end: number): number {
+  let pos = start;
+  while (pos < end) {
+    const ch = text[pos];
+    if (ch !== " " && ch !== "\t" && ch !== "\r") return pos;
+    pos += 1;
   }
-  return true;
+  return end;
+}
+
+function isBlankSlice(text: string, start: number, end: number): boolean {
+  return findFirstNonWhitespace(text, start, end) === end;
 }
 
 function skipUpToThreeSpaces(text: string, start: number, end: number): { pos: number; spaces: number } {
@@ -160,6 +167,31 @@ function matchListMarkerEnd(text: string, start: number, end: number): number {
   return -1;
 }
 
+function measureListPadding(
+  text: string,
+  markerEnd: number,
+  lineEnd: number,
+  startCol: number,
+): { readonly wsEnd: number; readonly padCols: number } {
+  let pos = markerEnd;
+  let col = startCol;
+  while (pos < lineEnd) {
+    const ch = text[pos];
+    if (ch === " ") {
+      col += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === "\t") {
+      col += 4 - (col % 4);
+      pos += 1;
+      continue;
+    }
+    break;
+  }
+  return { wsEnd: pos, padCols: col - startCol };
+}
+
 function matchContainerFrame(text: string, pos: number, end: number, frame: ContainerFrame): number {
   if (frame.kind === "quote") {
     const lead = skipUpToThreeSpaces(text, pos, end);
@@ -167,7 +199,6 @@ function matchContainerFrame(text: string, pos: number, end: number, frame: Cont
     const after = lead.pos + 1;
     return after < end && text[after] === " " ? after + 1 : after;
   }
-  if (isBlankSlice(text, pos, end)) return pos;
   const indented = advanceColumns(text, pos, end, frame.indent);
   return indented.cols < frame.indent ? -1 : indented.pos;
 }
@@ -202,25 +233,34 @@ function peelOneContainer(
   }
   const markerEnd = matchListMarkerEnd(text, lead.pos, end);
   if (markerEnd < 0) return null;
-  const hasPad = markerEnd < end && (text[markerEnd] === " " || text[markerEnd] === "\t");
-  const nextPos = hasPad ? markerEnd + 1 : markerEnd;
-  return { frame: { kind: "list", indent: nextPos - pos }, nextPos };
+  const markerCols = markerEnd - pos;
+  const pad = measureListPadding(text, markerEnd, end, markerCols);
+  const blankAfterMarker = pad.wsEnd === end || text[pad.wsEnd] === "\r";
+  if (blankAfterMarker || pad.padCols >= 5) {
+    const nextPos = markerEnd < end ? markerEnd + 1 : markerEnd;
+    return { frame: { kind: "list", indent: markerCols + 1 }, nextPos };
+  }
+  return { frame: { kind: "list", indent: markerCols + pad.padCols }, nextPos: pad.wsEnd };
 }
 
 function peelNewContainers(
   text: string,
   start: number,
   end: number,
-): { readonly frames: readonly ContainerFrame[]; readonly pos: number } {
-  const frames: ContainerFrame[] = [];
+  target: ContainerFrame[],
+): { readonly addedCount: number; readonly pos: number; readonly addedQuote: boolean } {
   let pos = start;
+  let addedCount = 0;
+  let addedQuote = false;
   while (pos < end) {
     const step = peelOneContainer(text, pos, end);
     if (!step) break;
-    frames.push(step.frame);
+    target.push(step.frame);
+    addedCount += 1;
+    if (step.frame.kind === "quote") addedQuote = true;
     pos = step.nextPos;
   }
-  return { frames, pos };
+  return { addedCount, pos, addedQuote };
 }
 
 function matchOpeningFence(
@@ -230,6 +270,7 @@ function matchOpeningFence(
   lineEnd: number,
   contentStart: number,
   containers: readonly ContainerFrame[],
+  hasQuote: boolean,
 ): OpeningFence | null {
   const lead = skipUpToThreeSpaces(text, contentStart, lineEnd);
   const ch = text[lead.pos];
@@ -246,7 +287,8 @@ function matchOpeningFence(
     afterLine: nextLineStart,
     char: ch,
     length,
-    containers,
+    containers: containers.slice(),
+    hasQuote,
   };
 }
 
@@ -271,6 +313,12 @@ function consumeFencedBlock(text: string, fence: OpeningFence): MarkdownCodeInte
   while (lineStart < text.length) {
     const lineEnd = lineEndIndex(text, lineStart);
     const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
+    const isBlank = findFirstNonWhitespace(text, lineStart, lineEnd) === lineEnd;
+    if (isBlank && fence.hasQuote) return { start: fence.start, end: lineStart };
+    if (isBlank) {
+      lineStart = nextLineStart;
+      continue;
+    }
     const container = matchContainerStack(text, lineStart, lineEnd, fence.containers);
     if (container.matched < fence.containers.length) {
       return { start: fence.start, end: lineStart };
@@ -383,6 +431,19 @@ function flushInlineParagraph(
   collectInlineBacktickSpans(text, paraStart, end, intervals);
 }
 
+function findFirstQuoteIndex(containers: readonly ContainerFrame[]): number {
+  for (let i = 0; i < containers.length; i += 1) {
+    if (containers[i]!.kind === "quote") return i;
+  }
+  return -1;
+}
+
+function truncateAtQuote(openContainers: ContainerFrame[], firstQuoteIndex: number): number {
+  if (firstQuoteIndex < 0) return -1;
+  openContainers.length = firstQuoteIndex;
+  return -1;
+}
+
 /**
  * Scans Markdown fenced code blocks (backtick and tilde, including nested blockquote/list
  * container fences and list continuation fences) and balanced inline code spans (including
@@ -391,33 +452,55 @@ function flushInlineParagraph(
  */
 export function computeMarkdownCodeIntervals(text: string): readonly MarkdownCodeInterval[] {
   const intervals: MarkdownCodeInterval[] = [];
+  const openContainers: ContainerFrame[] = [];
+  let firstQuoteIndex = -1;
   let lineStart = 0;
   let paraStart = -1;
-  let openContainers: readonly ContainerFrame[] = [];
 
   while (lineStart < text.length) {
     const lineEnd = lineEndIndex(text, lineStart);
     const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-    const kept = matchContainerStack(text, lineStart, lineEnd, openContainers);
-    const keptContainers = openContainers.slice(0, kept.matched);
+    const nonSpace = findFirstNonWhitespace(text, lineStart, lineEnd);
 
-    if (isBlankSlice(text, kept.pos, lineEnd)) {
+    if (nonSpace === lineEnd) {
       flushInlineParagraph(text, paraStart, lineStart, intervals);
       paraStart = -1;
-      openContainers = keptContainers;
+      firstQuoteIndex = truncateAtQuote(openContainers, firstQuoteIndex);
       lineStart = nextLineStart;
       continue;
     }
 
-    const added = peelNewContainers(text, kept.pos, lineEnd);
-    const lineContainers = added.frames.length > 0 ? keptContainers.concat(added.frames) : keptContainers;
-    const fence = matchOpeningFence(text, lineStart, nextLineStart, lineEnd, added.pos, lineContainers);
+    const prevCount = openContainers.length;
+    const kept = matchContainerStack(text, lineStart, lineEnd, openContainers);
+    openContainers.length = kept.matched;
+    if (firstQuoteIndex >= openContainers.length) firstQuoteIndex = -1;
+
+    const beforeAdd = openContainers.length;
+    const added = peelNewContainers(text, kept.pos, lineEnd, openContainers);
+    if (firstQuoteIndex < 0 && added.addedQuote) {
+      firstQuoteIndex = findFirstQuoteIndex(openContainers);
+    }
+    if (added.pos === lineEnd || findFirstNonWhitespace(text, added.pos, lineEnd) === lineEnd) {
+      flushInlineParagraph(text, paraStart, lineStart, intervals);
+      paraStart = -1;
+      lineStart = nextLineStart;
+      continue;
+    }
+
+    const fence = matchOpeningFence(
+      text,
+      lineStart,
+      nextLineStart,
+      lineEnd,
+      added.pos,
+      openContainers,
+      firstQuoteIndex >= 0,
+    );
     if (fence) {
       flushInlineParagraph(text, paraStart, lineStart, intervals);
       paraStart = -1;
       const block = consumeFencedBlock(text, fence);
       intervals.push(block);
-      openContainers = lineContainers;
       lineStart = block.end;
       continue;
     }
@@ -425,16 +508,14 @@ export function computeMarkdownCodeIntervals(text: string): readonly MarkdownCod
       flushInlineParagraph(text, paraStart, lineStart, intervals);
       paraStart = -1;
       collectInlineBacktickSpans(text, added.pos, lineEnd, intervals);
-      openContainers = lineContainers;
       lineStart = nextLineStart;
       continue;
     }
-    if (paraStart >= 0 && (kept.matched < openContainers.length || added.frames.length > 0)) {
+    if (paraStart >= 0 && (kept.matched < prevCount || beforeAdd < openContainers.length)) {
       collectInlineBacktickSpans(text, paraStart, lineStart, intervals);
       paraStart = -1;
     }
     if (paraStart < 0) paraStart = lineStart;
-    openContainers = lineContainers;
     lineStart = nextLineStart;
   }
 

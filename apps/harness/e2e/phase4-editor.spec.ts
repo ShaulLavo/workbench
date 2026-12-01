@@ -631,18 +631,21 @@ for (const host of [
         "    ```\n@src/App.tsx [src/App.tsx]",
       );
 
-      // List continuation fence, quote-in-list fence, and escaped first-of-two backticks each emit only the outside mention.
+      // List continuation fence, padded list-marker fence, quote-in-list fence, and escaped
+      // first-of-two backticks each exclude the inside mention and emit only the outside mention.
+      const cssChip = composer.locator('[data-wb-mention-chip="src/styles.css"]');
       for (const sample of [
-        "- Item\n  ~~~ts\n  @src/App.tsx\n- @src/App.tsx outside",
-        "- > ~~~ts\n  > @src/App.tsx\n  > ~~~\n@src/App.tsx outside",
-        "See \\``read @src/App.tsx` then @src/App.tsx outside",
+        "- Item\n  ~~~ts\n  @src/styles.css\n- @src/App.tsx outside",
+        "-   Item\n    ~~~ts\n    @src/styles.css\n  @src/App.tsx outside",
+        "- > ~~~ts\n  > @src/styles.css\n  > ~~~\n@src/App.tsx outside",
+        "See \\``read @src/styles.css` then @src/App.tsx outside",
       ]) {
         await page.keyboard.insertText(sample);
+        await expect(cssChip).toHaveCount(0);
         await expect(appChip).toHaveCount(1);
         await page.keyboard.press("Enter");
-        await expect(page.getByTestId("composer-submit-probe")).toContainText("[src/App.tsx]");
-        await expect(page.getByTestId("composer-submit-probe")).not.toContainText(
-          "[src/App.tsx, src/App.tsx]",
+        await expect(page.getByTestId("composer-submit-probe")).toHaveText(
+          `submitted: ${sample} [src/App.tsx]`,
         );
       }
     }

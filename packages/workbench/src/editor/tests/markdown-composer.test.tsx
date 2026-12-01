@@ -1798,7 +1798,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   });
 
   it("handles container fences, ATX heading interruption, backtick filenames, linear unmatched runs, and indented submit parity", () => {
-    const known = new Set(["src/App.tsx", "src/file`name.ts", "src/a`1.ts", "src/b`2.ts"]);
+    const known = new Set(["src/App.tsx", "src/styles.css", "src/file`name.ts", "src/a`1.ts", "src/b`2.ts"]);
 
     // Quoted and list-contained fences exclude mentions and triggers inside the fence,
     // and close cleanly when the container ends.
@@ -1823,27 +1823,28 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       afterListFence.lastIndexOf("@src/App.tsx"),
     ]);
 
-    // Continuation fence inside a list item ends when the next list item starts; quote nested inside
-    // a list item opens and closes its fence cleanly while keeping the outside mention intact.
-    const listContinuationFence = "- Item\n  ~~~ts\n  @src/App.tsx\n- @src/App.tsx outside";
-    expect(findMentionRanges(listContinuationFence, known).map((m) => m.start)).toEqual([
-      listContinuationFence.lastIndexOf("@src/App.tsx"),
-    ]);
+    // Continuation fence inside a list item ends when the next list item starts; padded list markers
+    // keep their full CommonMark content indentation; quote nested inside a list opens/closes cleanly.
+    const listContinuationFence = "- Item\n  ~~~ts\n  @src/styles.css\n- @src/App.tsx outside";
+    expect(findMentionRanges(listContinuationFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
 
-    const quoteInListFence = "- > ~~~ts\n  > @src/App.tsx\n  > ~~~\n@src/App.tsx outside";
-    expect(findMentionRanges(quoteInListFence, known).map((m) => m.start)).toEqual([
-      quoteInListFence.lastIndexOf("@src/App.tsx"),
-    ]);
+    const paddedListFence = "-   Item\n    ~~~ts\n    @src/styles.css\n  @src/App.tsx outside";
+    expect(findMentionRanges(paddedListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
+
+    const quoteInListFence = "- > ~~~ts\n  > @src/styles.css\n  > ~~~\n@src/App.tsx outside";
+    expect(findMentionRanges(quoteInListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
+
+    // Deeply nested lists followed by blank and equally-indented continuations stay linear.
+    const deepNestedList = `${"- ".repeat(256)}item\n${"  ".repeat(256)}\n${"  ".repeat(256)}@src/App.tsx`;
+    expect(findMentionRanges(deepNestedList, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
 
     // Escaping the first backtick of a multi-backtick run leaves the remaining suffix eligible as an opener.
-    const escapedFirstOfTwo = "See \\``read @src/App.tsx` then @src/App.tsx outside";
-    expect(findMentionRanges(escapedFirstOfTwo, known).map((m) => m.start)).toEqual([
-      escapedFirstOfTwo.lastIndexOf("@src/App.tsx"),
-    ]);
+    const escapedFirstOfTwo = "See \\``read @src/styles.css` then @src/App.tsx outside";
+    expect(findMentionRanges(escapedFirstOfTwo, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
     expect(
       findTriggerAtCursor(
         escapedFirstOfTwo,
-        escapedFirstOfTwo.indexOf("@src/App.tsx") + "@src/App.tsx".length,
+        escapedFirstOfTwo.indexOf("@src/styles.css") + "@src/styles.css".length,
       ),
     ).toBeNull();
 
