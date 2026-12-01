@@ -19,6 +19,7 @@ export default defineConfig({
     ],
   },
   optimizeDeps: {
+    include: ["@singapore-editor/core/internals"],
     exclude: [
       "ghostty-webgpu",
       "@singapore-editor/markdown",
