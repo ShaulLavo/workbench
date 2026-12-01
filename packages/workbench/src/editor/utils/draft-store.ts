@@ -447,10 +447,17 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     const text = doc?.text ?? "";
     if (snapshot.length > 0 || text.length > 0) {
       const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
-      entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
+      const change = entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
         history: "skip",
         origin: "external",
       });
+      if (change.kind === "none") {
+        throw new Error("The document is being updated. Try again.");
+      }
+    }
+    const hadHistory = entry.buffer.getHistoryGraph().nodes.length > 1;
+    if (hadHistory && entry.buffer.clearHistory().kind === "none") {
+      throw new Error("The document is being updated. Try again.");
     }
     entry.revision = doc?.revision;
     entry.languageId = doc?.languageId;
@@ -458,7 +465,6 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.readOnly = doc?.readOnly;
     entry.missing = !doc;
     entry.buffer.markClean();
-    entry.buffer.clearHistory();
   } finally {
     entry.replacingFromDisk = false;
   }

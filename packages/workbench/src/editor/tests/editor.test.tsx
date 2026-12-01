@@ -892,6 +892,79 @@ describe("@shaulavo/workbench-editor", () => {
     expect(draft.buffer.isDirty()).toBe(false);
   });
 
+  it("preserves the conflict and draft when the buffer declines replacement", async () => {
+    const { adapter, disk, notify, put } = createEditorDisk("original");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    replaceDraft(draft, "mine");
+    put("theirs");
+    notify("a.ts");
+    const conflict = draft.conflict!;
+    const selection = createSelectionSet([createAnchorSelection(draft.buffer.getSnapshot(), 0, 0)]);
+    const declined = draft.buffer.applyEdits(selection, []);
+    const applyEditsSpy = vi.spyOn(draft.buffer, "applyEdits").mockReturnValueOnce(declined);
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "failed",
+    });
+    applyEditsSpy.mockRestore();
+    expect(draft.error).toEqual({
+      operation: "take-theirs",
+      message: "The document is being updated. Try again.",
+    });
+    expect(draft.conflict).toBe(conflict);
+    expect(draft.revision).toBe("1");
+    expect(draft.buffer.isDirty()).toBe(true);
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "reloaded",
+    });
+    expect(draft.revision).toBe("2");
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs");
+    expect(draft.conflict).toBeUndefined();
+    expect(draft.error).toBeUndefined();
+    expect(draft.buffer.isDirty()).toBe(false);
+  });
+
+  it("preserves the conflict and history when clearing history is declined on an empty reload", async () => {
+    const { adapter, disk, notify, put } = createEditorDisk("original");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    const initialSnapshot = draft.buffer.getSnapshot();
+    const deleteSelection = createSelectionSet([
+      createAnchorSelection(initialSnapshot, 0, initialSnapshot.length),
+    ]);
+    draft.buffer.applyEdits(deleteSelection, [{ from: 0, to: initialSnapshot.length, text: "" }]);
+    expect(draft.buffer.getSnapshot().length).toBe(0);
+    expect(draft.buffer.getHistoryGraph().nodes.length).toBeGreaterThan(1);
+    put("");
+    notify("a.ts");
+    const conflict = draft.conflict!;
+    const selection = createSelectionSet([createAnchorSelection(draft.buffer.getSnapshot(), 0, 0)]);
+    const declined = draft.buffer.applyEdits(selection, []);
+    const clearHistorySpy = vi.spyOn(draft.buffer, "clearHistory").mockReturnValueOnce(declined);
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "failed",
+    });
+    clearHistorySpy.mockRestore();
+    expect(draft.error).toEqual({
+      operation: "take-theirs",
+      message: "The document is being updated. Try again.",
+    });
+    expect(draft.conflict).toBe(conflict);
+    expect(draft.revision).toBe("1");
+    expect(draft.buffer.isDirty()).toBe(true);
+    expect(draft.buffer.getHistoryGraph().nodes.length).toBeGreaterThan(1);
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "reloaded",
+    });
+    expect(draft.revision).toBe("2");
+    expect(draft.conflict).toBeUndefined();
+    expect(draft.buffer.isDirty()).toBe(false);
+    expect(draft.buffer.getHistoryGraph().nodes.length).toBe(1);
+  });
+
   it("tracks exact UTF-8 byte lengths across non-ASCII and split/joined UTF-16 surrogate pairs without materializeFullText", () => {
     const encoder = new TextEncoder();
     const adapter: EditorDocumentAdapter = {
