@@ -7,7 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { detectPlatform, type BrowserDispatcher, type FocusNode } from "@shaulavo/hotkeys";
+import { detectPlatform } from "@shaulavo/hotkeys";
 import {
   createReplayGate,
   type HotkeyAdapter,
@@ -137,19 +137,6 @@ async function readClipboardWithFeedback(
   }
 }
 
-function isHostedHotkeyScope(
-  value: unknown,
-): value is { readonly dispatcher: BrowserDispatcher; readonly parent: FocusNode<KeyboardEvent> } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "dispatcher" in value &&
-    "parent" in value &&
-    value.dispatcher !== undefined &&
-    value.parent !== undefined
-  );
-}
-
 export interface TerminalHotkeyBindingOptions {
   readonly hotkeys: HotkeyAdapter | undefined;
   readonly getScreenReader: () => boolean;
@@ -172,7 +159,7 @@ export function attachConfiguredTerminalHotkeys(
     console.error(operation, cause);
   };
   const screenReaderMode = (): boolean => options.getScreenReader();
-  const conn = isHostedHotkeyScope(parentScope)
+  const conn = parentScope
     ? attachTerminalHotkeys(terminal, {
         mode: "hosted",
         dispatcher: parentScope.dispatcher,
@@ -195,6 +182,7 @@ interface TerminalContextMenuProps {
   readonly x: number;
   readonly y: number;
   readonly selectionText: string;
+  readonly hotkeys?: HotkeyAdapter;
   readonly extraItems?: readonly ContextMenuItem[];
   readonly onOpenChange: (open: boolean) => void;
   readonly onCopy: (text: string) => void;
@@ -208,6 +196,7 @@ function TerminalContextMenu({
   x,
   y,
   selectionText,
+  hotkeys,
   extraItems,
   onOpenChange,
   onCopy,
@@ -219,7 +208,7 @@ function TerminalContextMenu({
     {
       id: "copy",
       label: "Copy",
-      hint: "⌘C",
+      hint: hotkeys?.formatHint("terminal.copy"),
       disabled: selectionText.length === 0,
       testId: "wb-term-ctx-copy",
       onSelect: () => {
@@ -229,13 +218,14 @@ function TerminalContextMenu({
     {
       id: "paste",
       label: "Paste",
-      hint: "⌘V",
+      hint: hotkeys?.formatHint("terminal.paste"),
       testId: "wb-term-ctx-paste",
       onSelect: onPaste,
     },
     {
       id: "select-all",
       label: "Select all",
+      hint: hotkeys?.formatHint("terminal.selectAll"),
       separatorBefore: true,
       testId: "wb-term-ctx-select-all",
       onSelect: onSelectAll,
@@ -243,6 +233,7 @@ function TerminalContextMenu({
     {
       id: "clear",
       label: "Clear terminal",
+      hint: hotkeys?.formatHint("terminal.clear"),
       separatorBefore: true,
       testId: "wb-term-ctx-clear",
       onSelect: onClear,
@@ -320,6 +311,10 @@ function disposeTerminalResources(disposers: readonly (() => void)[]): void {
   if (failures.length > 1) throw new AggregateError(failures, "Could not release terminal resources");
 }
 
+const ECMA48_CAN = new Uint8Array([0x18]);
+
+export type TerminalReplyTarget = ((bytes: Uint8Array) => void) | "attachment" | null;
+
 export interface TerminalStreamTarget {
   readonly gate: ReplayGate;
   readonly terminal: Pick<Terminal, "write" | "writeln" | "reset"> & {
@@ -329,29 +324,79 @@ export interface TerminalStreamTarget {
   readonly onProcessChange?: (process: string | null) => void;
   readonly onTitleChange?: (title: string) => void;
   readonly onExit?: (exitCode: number | null) => void;
+  /** Optional synchronous write-provenance wrapper for VT reply routing. */
+  readonly runWrite?: (replyTarget: TerminalReplyTarget, run: () => void) => void;
+  /** Optional per-attachment stream state for ECMA-48 CAN (`0x18`) cancellation and disconnect reply gating. */
+  readonly replayState?: { sawReplay: boolean; connected?: boolean; wroteBytes?: boolean };
+}
+
+function cancelPendingParser(
+  target: TerminalStreamTarget,
+  run: (replyTarget: TerminalReplyTarget, fn: () => void) => void,
+  onlyReplay: boolean,
+): void {
+  const state = target.replayState;
+  if (!state) return;
+  const shouldCancel = onlyReplay ? state.sawReplay : state.sawReplay || Boolean(state.wroteBytes);
+  if (!shouldCancel) return;
+  state.sawReplay = false;
+  state.wroteBytes = false;
+  run(null, () => target.terminal.write(ECMA48_CAN));
+}
+
+function resolveAccessibilityLabel(label: string | undefined): string {
+  return label?.trim() || "Terminal input";
 }
 
 /** Dispatches one `TerminalStreamEvent` onto a terminal + `ReplayGate`, keeping reconnects alive. */
 export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: TerminalStreamTarget): void {
+  const run = (replyTarget: TerminalReplyTarget, fn: () => void): void => {
+    if (target.runWrite) target.runWrite(replyTarget, fn);
+    else fn();
+  };
+
   if (event.type === "ready") {
+    cancelPendingParser(target, run, false);
+    if (target.replayState) target.replayState.connected = true;
     target.gate.begin();
     if (event.restoredHistory) {
-      target.terminal.writeln("\r\n[Previous output restored. A new terminal process has started.]");
+      run(null, () =>
+        target.terminal.writeln("\r\n[Previous output restored. A new terminal process has started.]"),
+      );
     }
     const grid = target.terminal.appearance.grid;
     target.onResize(grid.columns, grid.rows);
     return;
   }
+  if (event.type === "replay") {
+    if (target.replayState) {
+      target.replayState.sawReplay = true;
+      target.replayState.wroteBytes = true;
+    }
+    run(null, () => target.terminal.write(event.data));
+    return;
+  }
   if (event.type === "output") {
-    target.terminal.write(event.data);
+    if (target.replayState) target.replayState.wroteBytes = true;
+    const isDisconnected = target.replayState?.connected === false;
+    const requestedTarget: TerminalReplyTarget =
+      event.sendReply === undefined ? "attachment" : event.sendReply;
+    const replyTarget: TerminalReplyTarget =
+      isDisconnected && requestedTarget === "attachment" ? null : requestedTarget;
+    run(replyTarget, () => target.terminal.write(event.data));
     return;
   }
   if (event.type === "replay-complete") {
+    cancelPendingParser(target, run, true);
     target.gate.complete();
     return;
   }
   if (event.type === "cleared") {
-    target.terminal.reset();
+    if (target.replayState) {
+      target.replayState.sawReplay = false;
+      target.replayState.wroteBytes = false;
+    }
+    run(null, () => target.terminal.reset());
     return;
   }
   if (event.type === "process") {
@@ -363,17 +408,23 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
     return;
   }
   if (event.type === "exit") {
-    target.terminal.writeln("");
-    target.terminal.writeln(exitDetail(event.exitCode));
+    run(null, () => {
+      target.terminal.writeln("");
+      target.terminal.writeln(exitDetail(event.exitCode));
+    });
     target.onExit?.(event.exitCode);
     return;
   }
   if (event.type === "error") {
-    target.terminal.writeln("");
-    target.terminal.writeln(event.message);
+    run(null, () => {
+      target.terminal.writeln("");
+      target.terminal.writeln(event.message);
+    });
     return;
   }
   if (event.type === "disconnected") {
+    cancelPendingParser(target, run, false);
+    if (target.replayState) target.replayState.connected = false;
     if (event.willReconnect) {
       target.gate.suspend();
     } else {
@@ -647,7 +698,29 @@ export function TerminalView({
     let linkCleanup: (() => void) | null = null;
     let pendingEvents: TerminalStreamEvent[] | null = [];
     const subs: GhosttyWebGpuTerminalSubscription[] = [];
-    const decoder = new TextDecoder();
+    const inputDecoder = new TextDecoder();
+    const replyDecoder = new TextDecoder();
+    const writeStack: TerminalReplyTarget[] = [];
+    const replayState = { sawReplay: false, connected: true, wroteBytes: false };
+
+    const writeToAttachment = (bytes: Uint8Array, textDecoder: TextDecoder): void => {
+      if (!attachment) return;
+      if (attachment.writeBytes) {
+        attachment.writeBytes(bytes);
+        return;
+      }
+      const text = textDecoder.decode(bytes, { stream: true });
+      if (text) attachment.write(text);
+    };
+
+    const runWrite = (replyTarget: TerminalReplyTarget, run: () => void): void => {
+      writeStack.push(replyTarget);
+      try {
+        run();
+      } finally {
+        writeStack.pop();
+      }
+    };
 
     setReady(false);
     setErrorMessage(null);
@@ -666,19 +739,13 @@ export function TerminalView({
       if (signal.aborted) return;
 
       const current = propsRef.current;
-      // Preserve accessibilityLabel in Ghostty's stored options so toggling screenReader on later retains it;
-      // setAccessibilityEnabled(screenReader) immediately below enforces the current enabled state.
-      let accessibility: { readonly label?: string } | undefined;
-      if (current.accessibilityLabel !== undefined) {
-        accessibility = { label: current.accessibilityLabel };
-      } else if (current.screenReader) {
-        accessibility = {};
-      }
+      const accessibleLabel = resolveAccessibilityLabel(current.accessibilityLabel);
       const nextTerminal = await Terminal.create({
         runtime: { kind: "borrowed", runtime },
         renderWhenOffscreen: true,
         presentation: lowLatency ? "immediate" : "frame",
-        accessibility,
+        accessibleLabel,
+        accessibility: current.screenReader ? {} : false,
         padding: hasPadding
           ? { top: paddingTop, right: paddingRight, bottom: paddingBottom, left: paddingLeft }
           : undefined,
@@ -714,7 +781,10 @@ export function TerminalView({
       syncAppearanceNow();
       applyInactiveCursorStyle(terminal);
       terminal.setAccessibilityEnabled(propsRef.current.screenReader);
-      terminal.textarea?.setAttribute("aria-label", propsRef.current.accessibilityLabel ?? "Terminal input");
+      terminal.textarea?.setAttribute(
+        "aria-label",
+        resolveAccessibilityLabel(propsRef.current.accessibilityLabel),
+      );
 
       syncHotkeys(terminal);
 
@@ -759,14 +829,20 @@ export function TerminalView({
       );
 
       subs.push(
-        terminal.onData(({ bytes }) => {
-          if (bytes.byteLength === 0 || !inputReadyRef.current || !attachment) return;
-          if (attachment.writeBytes) {
-            attachment.writeBytes(bytes);
+        terminal.onData(({ bytes, origin }) => {
+          if (bytes.byteLength === 0 || signal.aborted) return;
+          if (origin === "reply" && writeStack.length > 0) {
+            const replyTarget = writeStack[writeStack.length - 1];
+            if (replyTarget === null) return;
+            if (typeof replyTarget === "function") {
+              replyTarget(bytes);
+              return;
+            }
+            if (replayState.connected) writeToAttachment(bytes, replyDecoder);
             return;
           }
-          const text = decoder.decode(bytes, { stream: true });
-          if (text) attachment.write(text);
+          if (!inputReadyRef.current || !attachment) return;
+          writeToAttachment(bytes, origin === "reply" ? replyDecoder : inputDecoder);
         }),
       );
 
@@ -804,6 +880,8 @@ export function TerminalView({
           onProcessChange: (process) => propsRef.current.onProcessChange?.(process),
           onTitleChange: (title) => propsRef.current.onTitleChange?.(title),
           onExit: (exitCode) => propsRef.current.onExit?.(exitCode),
+          runWrite,
+          replayState,
         });
       };
 
@@ -943,7 +1021,7 @@ export function TerminalView({
     const terminal = terminalRef.current;
     if (!terminal) return;
     terminal.setAccessibilityEnabled(screenReader);
-    terminal.textarea?.setAttribute("aria-label", accessibilityLabel ?? "Terminal input");
+    terminal.textarea?.setAttribute("aria-label", resolveAccessibilityLabel(accessibilityLabel));
   }, [screenReader, accessibilityLabel]);
 
   function handleFocus(): void {
@@ -1073,6 +1151,7 @@ export function TerminalView({
           x={contextMenu.x}
           y={contextMenu.y}
           selectionText={contextMenu.selectionText}
+          hotkeys={hotkeys}
           extraItems={extraContextMenuItems}
           onOpenChange={(open) => setContextMenu((prev) => ({ ...prev, open }))}
           onCopy={handleMenuCopy}

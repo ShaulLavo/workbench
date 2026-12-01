@@ -250,6 +250,7 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       sessions: createSubscribable([{ id: "term-1", title: "zsh", status: "running" }]),
       activeId: createSubscribable<string | undefined>("term-1"),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "term-1",
       closeSession: async () => {
         killed += 1;

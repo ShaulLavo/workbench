@@ -1,15 +1,53 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createEditorTextBuffer, createStringTextSnapshot } from "@singapore-editor/core/document";
-import type {
-  EditorInlineReplacementProvider,
-  EditorInlineReplacementProviderOptions,
-  EditorPlugin,
-} from "@singapore-editor/core/extensions";
-import { createInlineMap, inlineRowForBufferRow, revealInlineMap } from "@singapore-editor/core/rendering";
-import { createTestPluginContext } from "@singapore-editor/core/testing";
-import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
+import {
+  createEditorTextBuffer,
+  createStringTextSnapshot,
+  type EditorDisposable,
+} from "@singapore-editor/core";
+import {
+  createInlineMap,
+  inlineRowForBufferRow,
+  revealInlineMap,
+  type EditorInlineReplacementProvider,
+  type EditorInlineReplacementProviderOptions,
+  type EditorPlugin,
+  type EditorPluginContext,
+} from "@singapore-editor/dom";
+import {
+  createHighlightingService,
+  type HighlightingService,
+  type HighlightingThemeSource,
+} from "@singapore-editor/highlighting";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const noDisposal: EditorDisposable = { dispose: () => undefined };
+
+function createTestPluginContext(overrides: Partial<EditorPluginContext> = {}): EditorPluginContext {
+  const defaults: EditorPluginContext = {
+    acquireViewResource: (create) => {
+      const created = create(context);
+      return { value: created, dispose: () => created.dispose() };
+    },
+    log: () => undefined,
+    registerLogger: () => noDisposal,
+    registerHighlighter: () => noDisposal,
+    registerSyntaxProvider: () => ({ ...noDisposal, registrationId: Symbol() }),
+    getEffectiveSyntaxRegistration: () => null,
+    onDidChangeSyntaxProviders: () => noDisposal,
+    registerViewContribution: () => noDisposal,
+    registerCommandContribution: () => noDisposal,
+    registerCapabilityContribution: () => noDisposal,
+    registerEditContribution: () => noDisposal,
+    registerDecorationContribution: () => noDisposal,
+    registerGutterContribution: () => noDisposal,
+    registerInjectedTextRowProvider: () => noDisposal,
+    registerInlineReplacementProvider: () => ({ ...noDisposal, invalidate: () => undefined }),
+    registerSelectionRangeProvider: () => noDisposal,
+  };
+  const context = { ...defaults, ...overrides };
+  return context;
+}
 
 interface FakeEditorRecord {
   documentId: string;
@@ -362,11 +400,8 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   });
 
   it("wires Markdown syntax highlighting (shared service or default fallback) and keeps it stable across presentation switches", () => {
-    const syntaxProvider = {
-      name: "stub-syntax",
-      supports: () => true,
-      createSession: () => ({ update() {}, dispose() {} }),
-    };
+    const backingService = createHighlightingService();
+    const syntaxProvider = backingService.syntaxProvider();
     const highlighterProvider = {
       name: "stub-highlighter",
       supports: () => true,
@@ -386,75 +421,78 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       current: () => ({ format: "vscode", id: "composer-test" }),
     };
 
-    mount(
-      <MarkdownComposer
-        defaultValue="# Title\n**bold** @src/App.tsx"
-        presentation="reveal"
-        highlightingService={sharedService}
-        highlightingTheme={sharedTheme}
-      />,
-    );
-    const editorRec = fakeEditors[0]!;
-    expect(editorRec.plugins.map((plugin) => plugin.name)).toEqual([
-      "workbench.composer.syntax",
-      "markdown.authoring",
-      "workbench.composer.markdown-reveal",
-    ]);
+    try {
+      mount(
+        <MarkdownComposer
+          defaultValue="# Title\n**bold** @src/App.tsx"
+          presentation="reveal"
+          highlightingService={sharedService}
+          highlightingTheme={sharedTheme}
+        />,
+      );
+      const editorRec = fakeEditors[0]!;
+      expect(editorRec.plugins.map((plugin) => plugin.name)).toEqual([
+        "workbench.composer.syntax",
+        "markdown.authoring",
+        "workbench.composer.markdown-reveal",
+      ]);
 
-    const syntaxPlugin = editorRec.plugins[0]!;
-    const authoringPlugin = editorRec.plugins[1]!;
+      const syntaxPlugin = editorRec.plugins[0]!;
+      const authoringPlugin = editorRec.plugins[1]!;
 
-    // Activating the syntax plugin borrows the shared service and registers both structure + imported colors.
-    let registeredSyntax = 0;
-    let registeredHighlighters = 0;
-    const syntaxContext = {
-      ...createTestPluginContext(),
-      registerSyntaxProvider: () => {
-        registeredSyntax += 1;
-        return { dispose() {} };
-      },
-      registerHighlighter: () => {
-        registeredHighlighters += 1;
-        return { dispose() {} };
-      },
-    };
-    const activation = syntaxPlugin.activate(syntaxContext);
-    expect(syntaxProviderSpy).toHaveBeenCalledTimes(1);
-    expect(usesHighlighterSpy).toHaveBeenCalledWith(sharedTheme);
-    expect(highlighterProviderSpy).toHaveBeenCalledWith(sharedTheme);
-    expect(registeredSyntax).toBe(1);
-    expect(registeredHighlighters).toBe(1);
-    if (activation && "dispose" in activation) {
-      activation.dispose();
+      // Activating the syntax plugin borrows the shared service and registers both structure + imported colors.
+      let registeredSyntax = 0;
+      let registeredHighlighters = 0;
+      const syntaxContext = createTestPluginContext({
+        registerSyntaxProvider: () => {
+          registeredSyntax += 1;
+          return { dispose() {}, registrationId: Symbol() };
+        },
+        registerHighlighter: () => {
+          registeredHighlighters += 1;
+          return { dispose() {} };
+        },
+      });
+      const activation = syntaxPlugin.activate(syntaxContext);
+      expect(syntaxProviderSpy).toHaveBeenCalledTimes(1);
+      expect(usesHighlighterSpy).toHaveBeenCalledWith(sharedTheme);
+      expect(highlighterProviderSpy).toHaveBeenCalledWith(sharedTheme);
+      expect(registeredSyntax).toBe(1);
+      expect(registeredHighlighters).toBe(1);
+      if (activation && "dispose" in activation) {
+        activation.dispose();
+      }
+      expect(disposeSpy).not.toHaveBeenCalled();
+
+      // Switching across reveal -> visual -> source keeps syntax + authoring plugin identities intact.
+      act(() => {
+        activeRoot?.render(
+          <MarkdownComposer
+            defaultValue="# Title\n**bold** @src/App.tsx"
+            presentation="visual"
+            highlightingService={sharedService}
+            highlightingTheme={sharedTheme}
+          />,
+        );
+      });
+      expect(editorRec.plugins[0]).toBe(syntaxPlugin);
+      expect(editorRec.plugins[1]).toBe(authoringPlugin);
+      expect(editorRec.plugins[2]?.name).toBe("workbench.composer.markdown-visual");
+
+      act(() => {
+        activeRoot?.render(
+          <MarkdownComposer
+            defaultValue="# Title\n**bold** @src/App.tsx"
+            presentation="source"
+            highlightingService={sharedService}
+            highlightingTheme={sharedTheme}
+          />,
+        );
+      });
+      expect(editorRec.plugins).toEqual([syntaxPlugin, authoringPlugin]);
+    } finally {
+      void backingService.dispose();
     }
-    expect(disposeSpy).not.toHaveBeenCalled();
-
-    // Switching across reveal -> visual -> source keeps syntax + authoring plugin identities intact.
-    act(() => {
-      activeRoot?.render(
-        <MarkdownComposer
-          defaultValue="# Title\n**bold** @src/App.tsx"
-          presentation="visual"
-          highlightingService={sharedService}
-          highlightingTheme={sharedTheme}
-        />,
-      );
-    });
-    expect(editorRec.plugins[0]).toBe(syntaxPlugin);
-    expect(editorRec.plugins[1]).toBe(authoringPlugin);
-    expect(editorRec.plugins[2]?.name).toBe("workbench.composer.markdown-visual");
-
-    act(() => {
-      activeRoot?.render(
-        <MarkdownComposer
-          defaultValue="# Title\n**bold** @src/App.tsx"
-          presentation="source"
-          highlightingService={sharedService}
-          highlightingTheme={sharedTheme}
-        />,
-      );
-    });
-    expect(editorRec.plugins).toEqual([syntaxPlugin, authoringPlugin]);
   });
 
   it("toggles Markdown projection and @file mention chips across reveal, visual, and source modes", () => {
@@ -479,7 +517,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
         ) {
           registeredProvider = provider;
           registeredOptions = options;
-          return { dispose() {} };
+          return { dispose() {}, invalidate() {} };
         },
         registerViewContribution() {
           viewContributions += 1;
@@ -515,13 +553,14 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(editorRec.provider).not.toBeNull();
 
     const revealProjection = activateProjection(editorRec.plugins[2]!);
-    expect(revealProjection.options).toEqual({ trigger: "edit", requiresSyntax: true });
+    expect(revealProjection.options).toEqual({ trigger: "edit", requiresSyntax: true, priority: -10 });
     expect(revealProjection.viewContributions).toBe(1);
 
     const revealMdSpecs = revealProjection.provider!(replacementContext);
     const mentionSpecs = editorRec.provider!(replacementContext);
-    expect(revealMdSpecs.length).toBeGreaterThan(0);
-    expect(revealMdSpecs.every((spec) => spec.reveal !== "never")).toBe(true);
+    const revealMarkerSpecs = revealMdSpecs.filter((spec) => !spec.id.startsWith("md-style:"));
+    expect(revealMarkerSpecs.length).toBeGreaterThan(0);
+    expect(revealMarkerSpecs.every((spec) => spec.reveal !== "never")).toBe(true);
     expect(mentionSpecs).toHaveLength(1);
 
     const revealMap = createInlineMap(pieceSnapshot, mentionSpecs.concat(revealMdSpecs));
@@ -551,7 +590,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(editorRec.provider).not.toBeNull();
 
     const visualProjection = activateProjection(editorRec.plugins[2]!);
-    expect(visualProjection.options).toEqual({ trigger: "edit", requiresSyntax: true });
+    expect(visualProjection.options).toEqual({ trigger: "edit", requiresSyntax: true, priority: -10 });
     expect(visualProjection.viewContributions).toBe(1);
 
     const visualMdSpecs = visualProjection.provider!(replacementContext);
@@ -996,14 +1035,33 @@ describe("MarkdownComposer Phase 1A contracts", () => {
         ...createTestPluginContext(),
         registerInlineReplacementProvider(provider) {
           mdProvider = provider;
-          return { dispose() {} };
+          return { dispose() {}, invalidate() {} };
         },
       });
       const ctx = {
         textSnapshot,
         languageId: "markdown",
         captures: [],
-        records: { languageId: "markdown", data: linkRecords },
+        records: {
+          languageId: "markdown",
+          data: linkRecords,
+          linkTargets: [
+            {
+              start: docsLinkStart,
+              end: docsLinkEnd,
+              labelStart: docsLinkStart + 1,
+              labelEnd: docsLinkStart + 5,
+              url: "https://example.com",
+            },
+            {
+              start: mentionLinkStart,
+              end: mentionLinkEnd,
+              labelStart: mentionLinkStart + 1,
+              labelEnd: mentionLinkStart + "Open @src/App.tsx".length + 1,
+              url: "https://example.com",
+            },
+          ],
+        },
         selections: [],
       };
       const mdSpecs = mdProvider!(ctx);
@@ -1071,7 +1129,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       ...createTestPluginContext(),
       registerInlineReplacementProvider(provider) {
         mdProvider = provider;
-        return { dispose() {} };
+        return { dispose() {}, invalidate() {} };
       },
       registerViewContribution(provider) {
         headingProvider = provider as unknown as { createContribution: (view: unknown) => unknown };
@@ -1081,13 +1139,33 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(mdProvider).not.toBeNull();
     expect(headingProvider).not.toBeNull();
 
-    mdProvider!({
+    const headingCtx = {
       textSnapshot,
       languageId: "markdown",
       captures: [],
-      records: { languageId: "markdown", data: records },
+      records: {
+        languageId: "markdown",
+        data: records,
+        linkTargets: [
+          {
+            start: linkStart,
+            end: linkEnd,
+            labelStart: linkStart + 1,
+            labelEnd: linkStart + 5,
+            url: "@src/App.tsx",
+          },
+        ],
+      },
+      recordsRange: { start: 0, end: text.length },
       selections: [],
-    });
+    };
+    const mdSpecs = mdProvider!(headingCtx);
+    const mentionSpecs = editorRec.provider!(headingCtx);
+    let activeTextSnapshot = textSnapshot;
+    let activeInlineMap = createInlineMap(
+      createEditorTextBuffer(text).getSnapshot(),
+      mentionSpecs.concat(mdSpecs),
+    );
 
     const row0El = document.createElement("div");
     const row1El = document.createElement("div");
@@ -1095,6 +1173,12 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const setAttrSpy = vi.spyOn(row0El, "setAttribute");
     const controller = new AbortController();
     const contribution = headingProvider!.createContribution({
+      getSyntaxCaptures: () => [],
+      getBaseInlineRowText(row: number) {
+        const range = activeTextSnapshot.lineRange(row);
+        const lineText = activeTextSnapshot.readRange(range.start, range.end);
+        return inlineRowForBufferRow(activeInlineMap, row, lineText).text;
+      },
       getRowPresentation(rowIndex: number) {
         if (rowIndex === 0 && !allowRow0Presentation) return null;
         const element = rowIndex === 0 ? row0El : row1El;
@@ -1108,18 +1192,18 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       dispose: () => void;
     };
 
-    const headings = contribution.captureDocumentHeadings(textSnapshot);
-    expect(headings?.get(0)?.name).toBe("[docs](@App.tsx)");
-    expect(headings?.get(1)?.name).toBe("Plain heading");
-
     const viewSnapshot = {
       textSnapshot,
+      baseInlineMapVersion: 1,
       visibleRows: [
         { index: 0, bufferRow: 0, primaryText: true, firstWrapSegment: true },
         { index: 1, bufferRow: 1, primaryText: true, firstWrapSegment: true },
       ],
     };
     contribution.update(viewSnapshot, "content");
+    const headings = contribution.captureDocumentHeadings(textSnapshot);
+    expect(headings?.get(0)?.name).toBe("[docs](@App.tsx)");
+    expect(headings?.get(1)?.name).toBe("Plain heading");
     expect(row0El.getAttribute("role")).toBe("heading");
     expect(row0El.getAttribute("aria-label")).toBe("[docs](@App.tsx)");
     expect(row1El.getAttribute("aria-label")).toBe("Plain heading");
@@ -1137,7 +1221,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const plainText = "Plain line\n## Plain heading";
     const plainSnap = createStringTextSnapshot(plainText);
     const plainLine1Start = plainText.indexOf("##");
-    mdProvider!({
+    const plainCtx = {
       textSnapshot: plainSnap,
       languageId: "markdown",
       captures: [],
@@ -1154,11 +1238,16 @@ describe("MarkdownComposer Phase 1A contracts", () => {
           2,
         ]),
       },
+      recordsRange: { start: 0, end: plainText.length },
       selections: [],
-    });
+    };
+    const plainMdSpecs = mdProvider!(plainCtx);
+    activeTextSnapshot = plainSnap;
+    activeInlineMap = createInlineMap(createEditorTextBuffer(plainText).getSnapshot(), plainMdSpecs);
     contribution.update(
       {
         textSnapshot: plainSnap,
+        baseInlineMapVersion: 2,
         visibleRows: [
           { index: 0, bufferRow: 0, primaryText: true, firstWrapSegment: true },
           { index: 1, bufferRow: 1, primaryText: true, firstWrapSegment: true },
@@ -1172,14 +1261,13 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     // If row 0 becomes a heading again while getRowPresentation(0) returns null, the explicitly disposed
     // row0El must NOT still be tracked or mutated by applyHeadingRowAttributes.
     allowRow0Presentation = false;
-    mdProvider!({
-      textSnapshot,
-      languageId: "markdown",
-      captures: [],
-      records: { languageId: "markdown", data: records },
-      selections: [],
-    });
-    contribution.update(viewSnapshot, "content");
+    mdProvider!(headingCtx);
+    activeTextSnapshot = textSnapshot;
+    activeInlineMap = createInlineMap(
+      createEditorTextBuffer(text).getSnapshot(),
+      mentionSpecs.concat(mdSpecs),
+    );
+    contribution.update({ ...viewSnapshot, baseInlineMapVersion: 3 }, "content");
     expect(row0El.getAttribute("aria-label")).toBeNull();
     expect(row0El.id).toBe("");
     contribution.dispose();
@@ -1274,24 +1362,37 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       ...createTestPluginContext(),
       registerInlineReplacementProvider(provider) {
         mdProvider = provider;
-        return { dispose() {} };
+        return { dispose() {}, invalidate() {} };
       },
       registerViewContribution(provider) {
         headingProvider = provider as unknown as { createContribution: (view: unknown) => unknown };
         return { dispose() {} };
       },
     });
-    mdProvider!({
+    const setextCtx = {
       textSnapshot,
       languageId: "markdown",
       captures: [],
       records: { languageId: "markdown", data: records },
+      recordsRange: { start: 0, end: text.length },
       selections: [],
-    });
+    };
+    const mdSpecs = mdProvider!(setextCtx);
+    const mentionSpecs = editorRec.provider!(setextCtx);
+    const inlineMap = createInlineMap(
+      createEditorTextBuffer(text).getSnapshot(),
+      mentionSpecs.concat(mdSpecs),
+    );
 
     const controller = new AbortController();
     const rowElements = new Map<number, HTMLDivElement>();
     const contribution = headingProvider!.createContribution({
+      getSyntaxCaptures: () => [],
+      getBaseInlineRowText(row: number) {
+        const range = textSnapshot.lineRange(row);
+        const lineText = textSnapshot.readRange(range.start, range.end);
+        return inlineRowForBufferRow(inlineMap, row, lineText).text;
+      },
       getRowPresentation(rowIndex: number) {
         let element = rowElements.get(rowIndex);
         if (!element) {
@@ -1308,23 +1409,16 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       dispose: () => void;
     };
 
-    const headings = contribution.captureDocumentHeadings(textSnapshot);
     const h1Row = textSnapshot.lineAt(h1Start);
     const h2Row = textSnapshot.lineAt(h2Start);
     const h3Row = textSnapshot.lineAt(h3Start);
     const h4Row = textSnapshot.lineAt(h4Start);
     const h5Row = textSnapshot.lineAt(h5Start);
 
-    expect(headings?.get(h1Row)?.name).toBe("First @App.tsx second line");
-    expect(headings?.get(h2Row)?.name).toBe("First line second @App.tsx");
-    expect(headings?.get(h3Row)).toMatchObject({ name: "@App.tsx", id: "apptsx" });
-    expect(headings?.get(h4Row)).toMatchObject({ name: "apptsx-1", id: "apptsx-1" });
-    // Collision check skips already-assigned "apptsx-1" and assigns "apptsx-2".
-    expect(headings?.get(h5Row)).toMatchObject({ name: "@App.tsx", id: "apptsx-2" });
-
     contribution.update(
       {
         textSnapshot,
+        baseInlineMapVersion: 1,
         visibleRows: [
           { index: 0, bufferRow: h1Row, primaryText: true, firstWrapSegment: true },
           { index: 1, bufferRow: h2Row, primaryText: true, firstWrapSegment: true },
@@ -1332,6 +1426,14 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       },
       "content",
     );
+    const headings = contribution.captureDocumentHeadings(textSnapshot);
+
+    expect(headings?.get(h1Row)?.name).toBe("First @App.tsx second line");
+    expect(headings?.get(h2Row)?.name).toBe("First line second @App.tsx");
+    expect(headings?.get(h3Row)).toMatchObject({ name: "@App.tsx", id: "apptsx" });
+    expect(headings?.get(h4Row)).toMatchObject({ name: "apptsx-1", id: "apptsx-1" });
+    // Collision check skips already-assigned "apptsx-1" and assigns "apptsx-2".
+    expect(headings?.get(h5Row)).toMatchObject({ name: "@App.tsx", id: "apptsx-2" });
     expect(rowElements.get(0)?.getAttribute("aria-label")).toBe("First @App.tsx second line");
     expect(rowElements.get(1)?.getAttribute("aria-label")).toBe("First line second @App.tsx");
     contribution.dispose();
@@ -1393,7 +1495,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       ...createTestPluginContext(),
       registerInlineReplacementProvider(provider) {
         mdProvider = provider;
-        return { dispose() {} };
+        return { dispose() {}, invalidate() {} };
       },
     });
     const mdSpecs = mdProvider!({

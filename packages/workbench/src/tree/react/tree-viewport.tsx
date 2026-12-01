@@ -18,7 +18,12 @@ import {
   observeWorkbenchTheme,
   readWorkbenchRowHeight,
 } from "../../tokens/theme";
-import { computeStickyAncestors, type StickyAncestorsState, type TreeRow } from "../tree-model";
+import {
+  computeStickyAncestors,
+  type StickyAncestorsState,
+  type TreeProjection,
+  type TreeRow,
+} from "../tree-model";
 import { StickyAncestorsOverlay } from "./sticky-ancestors";
 
 const SCROLL_IDLE_MS = 60;
@@ -39,7 +44,7 @@ function applyStickyPushUp(overlay: HTMLDivElement | null, pushUpPx: number): vo
 }
 
 export interface FileTreeViewportProps {
-  readonly rows: readonly TreeRow[];
+  readonly projection: TreeProjection;
   readonly parkedIndices: readonly number[];
   readonly activeIndex: number;
   readonly scrollSeq: number;
@@ -73,7 +78,7 @@ export interface FileTreeViewportProps {
  * (re-rendering React only when the sticky stack changes), and edge auto-scrolling during drags.
  */
 export function FileTreeViewport({
-  rows,
+  projection,
   parkedIndices,
   activeIndex,
   scrollSeq,
@@ -101,6 +106,8 @@ export function FileTreeViewport({
 }: FileTreeViewportProps) {
   // TanStack useVirtualizer returns a mutable instance read on every render.
   "use no memo";
+
+  const rows = projection.rows;
 
   const internalScrollerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -255,7 +262,7 @@ export function FileTreeViewport({
   }, [dragging]);
 
   function syncStickyFromScrollTop(scrollTop: number): void {
-    const next = computeStickyAncestors(rows, scrollTop, rowHeight, 3);
+    const next = computeStickyAncestors(projection, scrollTop, rowHeight, 3);
     stickyPushUpRef.current = next.pushUpPx;
     applyStickyPushUp(stickyOverlayRef.current, next.pushUpPx);
     const nextKey = stickyStackKey(next.rows);
@@ -268,7 +275,7 @@ export function FileTreeViewport({
   useLayoutEffect(() => {
     syncStickyFromScrollTop(internalScrollerRef.current?.scrollTop ?? 0);
     // oxlint-disable-next-line react/exhaustive-deps
-  }, [rows, rowHeight]);
+  }, [projection, rowHeight]);
 
   function cancelPendingInitialScroll(): void {
     pendingInitialScrollRef.current = null;
@@ -309,7 +316,7 @@ export function FileTreeViewport({
         initialPushUpPx={stickyPushUpRef.current}
         overlayRef={stickyOverlayRef}
         onSelectAncestor={(dirPath) => {
-          const idx = rows.findIndex((r) => r.type === "entry" && r.path === dirPath);
+          const idx = projection.rowIndexByPath.get(dirPath) ?? -1;
           if (idx >= 0) virtualizer.scrollToIndex(idx, { align: "start" });
           onSelectStickyAncestor(dirPath);
         }}

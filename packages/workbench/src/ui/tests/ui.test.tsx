@@ -9,6 +9,7 @@ import {
   type WorkbenchPaneId,
 } from "../../core/index";
 import { useViewportMode, useWorkbenchTheme } from "../../core/react/index";
+import { observeWorkbenchTheme } from "../../tokens/index";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CommandPalette,
@@ -1029,5 +1030,160 @@ describe("@shaulavo/workbench-ui", () => {
       document.documentElement.style.colorScheme = previousScheme;
       window.matchMedia = origMatchMedia;
     }
+  });
+
+  it("notifies only descendants inside WorkbenchShell when scoped colorScheme changes with syncDocumentAttributes=false", async () => {
+    const outside = document.body.appendChild(document.createElement("div"));
+    const onInside = vi.fn();
+    const onOutside = vi.fn();
+    let stopInside: (() => void) | undefined;
+    const stopOutside = observeWorkbenchTheme(outside, onOutside);
+
+    try {
+      const host = mount(
+        <WorkbenchShell colorScheme="light" syncDocumentAttributes={false}>
+          <div data-testid="inside-shell" />
+        </WorkbenchShell>,
+      );
+      const inside = host.querySelector<HTMLElement>('[data-testid="inside-shell"]')!;
+      stopInside = observeWorkbenchTheme(inside, onInside);
+
+      act(() => {
+        activeRoot?.render(
+          <WorkbenchShell colorScheme="dark" syncDocumentAttributes={false}>
+            <div data-testid="inside-shell" />
+          </WorkbenchShell>,
+        );
+      });
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))),
+      );
+      expect(onInside).toHaveBeenCalledTimes(1);
+      expect(onOutside).toHaveBeenCalledTimes(0);
+    } finally {
+      stopInside?.();
+      stopOutside();
+      outside.remove();
+    }
+  });
+
+  it("supports SearchPanel file filters, groupByFile collapsible headers, and custom summary", () => {
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
+    const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(320);
+    const onOptionsChange = vi.fn();
+    const onSelectMatch = vi.fn();
+    const matches = [
+      {
+        id: "m1",
+        path: "src/a.ts",
+        line: 3,
+        column: 1,
+        preview: "const alpha = 1;",
+        matchStart: 6,
+        matchLength: 5,
+      },
+      {
+        id: "m2",
+        path: "src/a.ts",
+        line: 9,
+        column: 1,
+        preview: "return alpha;",
+        matchStart: 7,
+        matchLength: 5,
+      },
+      {
+        id: "m3",
+        path: "src/b.ts",
+        line: 2,
+        column: 1,
+        preview: "export alpha;",
+        matchStart: 7,
+        matchLength: 5,
+      },
+    ];
+    try {
+      const host = mount(
+        <SearchPanel
+          query="alpha"
+          onQueryChange={() => {}}
+          options={{ caseSensitive: false, wholeWord: false, regex: false, includePattern: "src/**" }}
+          onOptionsChange={onOptionsChange}
+          matches={matches}
+          showFileFilters
+          groupByFile
+          summary="3 matches in 2 files"
+          onSelectMatch={onSelectMatch}
+        />,
+      );
+
+      expect(host.textContent).toContain("3 matches in 2 files");
+      const includeInput = host.querySelector<HTMLInputElement>('[data-testid="wb-search-include"]')!;
+      const excludeInput = host.querySelector<HTMLInputElement>('[data-testid="wb-search-exclude"]')!;
+      expect(includeInput.value).toBe("src/**");
+      expect(excludeInput.value).toBe("");
+
+      // Grouped mode shows collapsible file headers; collapsing src/a.ts hides its two match rows.
+      expect(host.querySelector('[data-testid="wb-search-file-src/a.ts"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="wb-search-match-m1"]')).not.toBeNull();
+      act(() => {
+        host.querySelector<HTMLButtonElement>('[data-testid="wb-search-file-src/a.ts"]')?.click();
+      });
+      expect(host.querySelector('[data-testid="wb-search-match-m1"]')).toBeNull();
+      expect(host.querySelector('[data-testid="wb-search-match-m3"]')).not.toBeNull();
+    } finally {
+      heightSpy.mockRestore();
+      widthSpy.mockRestore();
+    }
+  });
+
+  it("supports controlled query, initialQuery, and external ranking (filterItems=false) in CommandPalette", () => {
+    const selected: string[] = [];
+    const changes: string[] = [];
+    const items = [
+      { id: "ranked-1", label: "src/index.ts", detail: "exact", onSelect: () => selected.push("ranked-1") },
+      { id: "ranked-2", label: "README.md", detail: "recent", onSelect: () => selected.push("ranked-2") },
+    ];
+
+    function Harness() {
+      const [query, setQuery] = useState(">");
+      return (
+        <CommandPalette
+          open
+          onOpenChange={() => {}}
+          query={query}
+          onQueryChange={(next) => {
+            changes.push(next);
+            setQuery(next);
+          }}
+          filterItems={false}
+          items={items}
+          portalContainer={document.body}
+        />
+      );
+    }
+
+    mount(<Harness />);
+    const input = document.body.querySelector<HTMLInputElement>('[data-testid="wb-command-palette-input"]')!;
+    expect(input.value).toBe(">");
+    // With filterItems=false, pre-ranked items stay visible even though their labels do not contain ">".
+    expect(document.body.querySelector('[data-testid="wb-palette-item-ranked-1"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="wb-palette-item-ranked-2"]')).not.toBeNull();
+
+    // Uncontrolled initialQuery seeds the input when opening.
+    act(() => {
+      activeRoot?.render(
+        <CommandPalette
+          open
+          onOpenChange={() => {}}
+          initialQuery=">fmt"
+          items={items}
+          portalContainer={document.body}
+        />,
+      );
+    });
+    expect(
+      document.body.querySelector<HTMLInputElement>('[data-testid="wb-command-palette-input"]')?.value,
+    ).toBe(">fmt");
+    expect(changes).toEqual([]);
   });
 });

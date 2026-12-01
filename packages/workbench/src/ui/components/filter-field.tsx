@@ -23,6 +23,8 @@ export interface FilterFieldProps extends Omit<
   readonly value: string;
   readonly onValueChange: (value: string) => void;
   readonly onArrowDown?: () => void;
+  /** Called on Escape when the field is already empty; return `false` to fall back to blurring the input. */
+  readonly onEscapeEmpty?: () => boolean | void;
   readonly blurBehavior?: "retain" | "clear";
   readonly clearLabel?: string;
   readonly trailing?: ReactNode;
@@ -37,6 +39,7 @@ export function FilterField({
   value,
   onValueChange,
   onArrowDown,
+  onEscapeEmpty,
   blurBehavior = "retain",
   clearLabel = "Clear filter",
   trailing,
@@ -73,8 +76,12 @@ export function FilterField({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (value) onValueChange("");
-      else event.currentTarget.blur();
+      if (value) {
+        onValueChange("");
+        return;
+      }
+      if (onEscapeEmpty && onEscapeEmpty() !== false) return;
+      event.currentTarget.blur();
       return;
     }
     if (event.key === "ArrowDown" && onArrowDown) {

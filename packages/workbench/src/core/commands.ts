@@ -1,5 +1,5 @@
 import { detectPlatform, formatForDisplay } from "@shaulavo/hotkeys";
-import type { HotkeyAdapter, WorkbenchCommand } from "./adapters/hotkeys.js";
+import type { HotkeyAdapter, TerminalHotkeyParentScope, WorkbenchCommand } from "./adapters/hotkeys.js";
 import { isEditableTextSurface } from "./focus-policy.js";
 import { createSubscribable, type Subscribable } from "./subscribable.js";
 
@@ -50,6 +50,8 @@ export interface DefaultHotkeyAdapterOptions {
   /** Optional per-command binding overrides. */
   readonly resolveOverrides?: (commandId: string) => readonly string[] | undefined;
   readonly platform?: "mac" | "windows" | "linux";
+  /** Optional parent focus scope for hosted Ghostty terminal hotkey attachment. */
+  readonly terminalParentScope?: TerminalHotkeyParentScope;
 }
 
 function normalizeBindings(binding: string | readonly string[] | undefined): readonly string[] {
@@ -84,5 +86,6 @@ export function createDefaultHotkeyAdapter(options?: DefaultHotkeyAdapterOptions
       }
     },
     isTextEntryTarget: (target) => isEditableTextSurface(target),
+    getTerminalParentScope: options?.terminalParentScope ? () => options.terminalParentScope : undefined,
   };
 }

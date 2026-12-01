@@ -1,12 +1,12 @@
-import type { TextReadSnapshot } from "@singapore-editor/core/document";
+import type { TextReadSnapshot } from "@singapore-editor/core";
 import type {
   EditorPlugin,
   EditorPluginContext,
   EditorViewContribution,
   EditorViewContributionContext,
   EditorViewContributionProvider,
-} from "@singapore-editor/core/extensions";
-import type { InlineReplacementSpec } from "@singapore-editor/core/rendering";
+} from "@singapore-editor/dom";
+import type { InlineReplacementSpec } from "@singapore-editor/dom";
 import { createMarkdownPreviewPlugin } from "@singapore-editor/markdown";
 import { findMentionRanges, type ComposerMentionRange } from "./mentions";
 

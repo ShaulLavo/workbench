@@ -18,10 +18,21 @@ export interface TerminalSavedScroll {
   readonly offset: number;
 }
 
-/** Ordered wire events for one terminal attachment. Replay chunks arrive between `ready` and `replay-complete`. */
+/** Ordered wire events for one terminal attachment. Historical scrollback arrives as `replay` between `ready` and `replay-complete`. */
 export type TerminalStreamEvent =
   | { readonly type: "ready"; readonly restoredHistory?: boolean }
-  | { readonly type: "output"; readonly data: string | Uint8Array }
+  | { readonly type: "replay"; readonly data: string | Uint8Array }
+  | {
+      readonly type: "output";
+      readonly data: string | Uint8Array;
+      /**
+       * Optional per-event VT reply sink bound at receive time:
+       * - `undefined`: single-viewer default, routing synchronous VT replies to `attachment.writeBytes ?? attachment.write`.
+       * - `null`: observer viewer, suppressing VT replies in every gate phase.
+       * - function: multi-viewer reply-granted frame bound to the originating socket and PTY generation.
+       */
+      readonly sendReply?: ((bytes: Uint8Array) => void) | null;
+    }
   | { readonly type: "replay-complete" }
   | { readonly type: "cleared" }
   | { readonly type: "process"; readonly name: string | null }
@@ -54,8 +65,8 @@ export interface TerminalAdapter {
   readonly sessions: Subscribable<readonly TerminalSessionInfo[]>;
   readonly activeId: Subscribable<string | undefined>;
   readonly splitId: Subscribable<string | undefined>;
-  /** Optional authoritative `[leftId, rightId]` split pair for adapters that track focus separately from split membership. */
-  readonly splitPair?: Subscribable<readonly [leftId: string, rightId: string] | undefined>;
+  /** Authoritative `[leftId, rightId]` split pair for adapters that support split terminals (`undefined` when unsplit). */
+  readonly splitPair: Subscribable<readonly [leftId: string, rightId: string] | undefined>;
 
   createSession(options?: { readonly title?: string; readonly cwd?: string }): Promise<string>;
   /** Explicit user kill: terminates the PTY process and removes the session. */

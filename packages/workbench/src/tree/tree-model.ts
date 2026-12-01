@@ -45,9 +45,6 @@ export interface TreeEntryRow {
   readonly expanded: boolean;
   readonly loading: boolean;
   readonly editing: boolean;
-  readonly selected: boolean;
-  readonly selectionEdge?: SelectionPillEdge;
-  readonly focused: boolean;
   readonly ancestorPaths: readonly string[];
   readonly segments?: readonly FolderSegment[];
   readonly contextOnly?: boolean;
@@ -77,14 +74,23 @@ export interface TreeStatusRow {
 
 export type TreeRow = TreeEntryRow | TreeDraftRow | TreeStatusRow;
 
+/** Cached structural tree projection shared across focus and selection updates. */
+export interface TreeProjection {
+  readonly rows: readonly TreeRow[];
+  readonly entries: readonly TreeEntryRow[];
+  readonly firstEntryRowIndex: number;
+  readonly draftRowIndex: number;
+  readonly editingRowIndex: number;
+  readonly rowIndexByPath: ReadonlyMap<string, number>;
+  readonly entryIndexByPath: ReadonlyMap<string, number>;
+}
+
 export interface VisibleTreeOptions {
   readonly compactFolders?: boolean;
   readonly filter?: string;
   readonly filterIndex?: FileTreeIndex | null;
   readonly includeIgnoredInFilter?: boolean;
   readonly git?: FileTreeGitState;
-  readonly selected?: ReadonlySet<string>;
-  readonly focusedPath?: string;
 }
 
 export interface StickyAncestorsState {
@@ -188,44 +194,95 @@ function computeFilterSets(
   return { matched, contextDirs };
 }
 
-function assignSelectionEdges(rows: TreeRow[]): void {
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
-    if (!row || row.type !== "entry" || !row.selected) continue;
-    const prev = rows[i - 1];
-    const next = rows[i + 1];
-    const prevSelected = prev?.type === "entry" && prev.selected;
-    const nextSelected = next?.type === "entry" && next.selected;
-    let edge: SelectionPillEdge = "single";
-    if (prevSelected && nextSelected) edge = "middle";
-    else if (prevSelected) edge = "end";
-    else if (nextSelected) edge = "start";
-    rows[i] = { ...row, selectionEdge: edge };
-  }
+/** True when `row` or any segment of a compacted directory row is in `selected`. */
+export function isTreeRowSelected(row: TreeEntryRow, selected: ReadonlySet<string>): boolean {
+  if (selected.has(row.path)) return true;
+  if (!row.segments || row.segments.length <= 1) return false;
+  return row.segments.some((seg) => selected.has(seg.path));
 }
 
-/** Projects the tree index, expansion set, filter, draft, and git state into flat virtualizable rows. */
-export function computeVisibleRows(
+/** True when `focusedPath` matches `row.path` or any segment of a compacted directory row. */
+export function isTreeRowFocused(row: TreeEntryRow, focusedPath: string | undefined): boolean {
+  if (focusedPath === undefined) return false;
+  if (focusedPath === row.path) return true;
+  if (!row.segments || row.segments.length <= 1) return false;
+  return row.segments.some((seg) => seg.path === focusedPath);
+}
+
+/** Computes the O(1) selection pill edge for one rendered row index. */
+export function computeRowSelectionEdge(
+  rows: readonly TreeRow[],
+  index: number,
+  selected: ReadonlySet<string>,
+): SelectionPillEdge | undefined {
+  const row = rows[index];
+  if (!row || row.type !== "entry" || !isTreeRowSelected(row, selected)) return undefined;
+  const prev = rows[index - 1];
+  const next = rows[index + 1];
+  const prevSelected = prev?.type === "entry" && isTreeRowSelected(prev, selected);
+  const nextSelected = next?.type === "entry" && isTreeRowSelected(next, selected);
+  if (prevSelected && nextSelected) return "middle";
+  if (prevSelected) return "end";
+  if (nextSelected) return "start";
+  return "single";
+}
+
+/** Projects the tree index, expansion set, filter, draft, and git state into a cached structural projection. */
+export function computeTreeProjection(
   index: FileTreeIndex,
   expanded: ReadonlySet<string>,
   draft?: TreeDraft,
   options?: VisibleTreeOptions,
-): TreeRow[] {
+  recoveryError?: string,
+): TreeProjection {
   const compact = options?.compactFolders ?? true;
   const rawFilter = options?.filter?.trim() ?? "";
   const needle = rawFilter.toLocaleLowerCase();
   const git = options?.git;
-  const selected = options?.selected;
-  const focusedPath = options?.focusedPath;
   const filterIndex = options?.filterIndex;
   const filterSets = needle
     ? computeFilterSets(index, needle, git, options?.includeIgnoredInFilter ?? false, filterIndex)
     : null;
 
   const rows: TreeRow[] = [];
+  const entries: TreeEntryRow[] = [];
+  const rowIndexByPath = new Map<string, number>();
+  const entryIndexByPath = new Map<string, number>();
+  let firstEntryRowIndex = -1;
+  let draftRowIndex = -1;
+  let editingRowIndex = -1;
+
+  if (recoveryError) {
+    rows.push({
+      type: "error",
+      key: "\0indexed-resync",
+      directory: "",
+      depth: 0,
+      ancestorPaths: [],
+      message: recoveryError,
+      retryable: true,
+    });
+  }
+
+  const pushEntry = (row: TreeEntryRow): void => {
+    const rowIndex = rows.length;
+    const entryIndex = entries.length;
+    if (firstEntryRowIndex === -1) firstEntryRowIndex = rowIndex;
+    if (row.editing) editingRowIndex = rowIndex;
+    rows.push(row);
+    entries.push(row);
+    rowIndexByPath.set(row.path, rowIndex);
+    entryIndexByPath.set(row.path, entryIndex);
+    if (!row.segments || row.segments.length <= 1) return;
+    for (const seg of row.segments) {
+      rowIndexByPath.set(seg.path, rowIndex);
+      entryIndexByPath.set(seg.path, entryIndex);
+    }
+  };
 
   const appendDir = (dir: string, depth: number, ancestors: readonly string[]): void => {
     if (!filterSets && draft?.mode === "create" && draft.parent === dir) {
+      draftRowIndex = rows.length;
       rows.push({
         type: "draft",
         key: "\0draft",
@@ -270,7 +327,7 @@ export function computeVisibleRows(
 
       if (entry.kind !== "directory") {
         const ignored = isIgnoredPath(startPath, ancestors, git);
-        rows.push({
+        pushEntry({
           type: "entry",
           key: startPath,
           path: startPath,
@@ -280,8 +337,6 @@ export function computeVisibleRows(
           expanded: false,
           loading: false,
           editing: draft?.mode === "rename" && draft.path === startPath,
-          selected: selected?.has(startPath) ?? false,
-          focused: focusedPath === startPath,
           ancestorPaths: ancestors,
           gitStatus: git?.statusByPath.get(startPath),
           ignored,
@@ -292,16 +347,10 @@ export function computeVisibleRows(
       const chain = filterSets
         ? { segments: [{ name: entry.name, path: startPath }], path: startPath, open: true }
         : compactDirectoryChain(index, expanded, entry.name, startPath, draft, compact);
-      const isRowSelected =
-        (selected?.has(chain.path) ?? false) ||
-        (chain.segments.length > 1 && chain.segments.some((seg) => selected?.has(seg.path) ?? false));
-      const isRowFocused =
-        focusedPath === chain.path ||
-        (chain.segments.length > 1 && chain.segments.some((seg) => seg.path === focusedPath));
       const ignored = isIgnoredPath(chain.path, ancestors, git);
       const dirState = index.getDirectoryLoadState(chain.path);
 
-      rows.push({
+      pushEntry({
         type: "entry",
         key: startPath,
         path: chain.path,
@@ -311,8 +360,6 @@ export function computeVisibleRows(
         expanded: chain.open,
         loading: chain.open && dirState.status === "loading",
         editing: draft?.mode === "rename" && draft.path === chain.path,
-        selected: isRowSelected,
-        focused: isRowFocused,
         ancestorPaths: ancestors,
         segments: chain.segments.length > 1 ? chain.segments : undefined,
         contextOnly: filterSets ? !filterSets.matched.has(chain.path) : undefined,
@@ -328,20 +375,38 @@ export function computeVisibleRows(
   };
 
   appendDir("", 0, []);
-  assignSelectionEdges(rows);
-  return rows;
+  return {
+    rows,
+    entries,
+    firstEntryRowIndex,
+    draftRowIndex,
+    editingRowIndex,
+    rowIndexByPath,
+    entryIndexByPath,
+  };
+}
+
+/** Projects the tree index, expansion set, filter, draft, and git state into flat virtualizable structural rows. */
+export function computeVisibleRows(
+  index: FileTreeIndex,
+  expanded: ReadonlySet<string>,
+  draft?: TreeDraft,
+  options?: VisibleTreeOptions,
+): TreeRow[] {
+  return computeTreeProjection(index, expanded, draft, options).rows as TreeRow[];
 }
 
 /**
  * Computes pinned ancestor headers above the scrolled viewport plus the smooth push-up offset
- * (0..rowHeight) as the next sibling section enters the sticky boundary.
+ * (0..rowHeight) as the next sibling section enters the sticky boundary, in O(maxCount) Map lookups.
  */
 export function computeStickyAncestors(
-  rows: readonly TreeRow[],
+  projection: TreeProjection,
   scrollTop: number,
   rowHeight: number,
   maxCount = 3,
 ): StickyAncestorsState {
+  const { rows, rowIndexByPath } = projection;
   if (scrollTop <= 0 || rowHeight <= 0 || rows.length === 0) {
     return { rows: [], pushUpPx: 0 };
   }
@@ -356,23 +421,19 @@ export function computeStickyAncestors(
   }
 
   const needed = first.ancestorPaths.slice(-maxCount);
-  const neededSet = new Set(needed);
-  const byPath = new Map<string, TreeEntryRow>();
-  for (let i = firstIndex - 1; i >= 0 && byPath.size < neededSet.size; i -= 1) {
-    const candidate = rows[i];
+  const pinned: TreeEntryRow[] = [];
+  for (const anc of needed) {
+    const idx = rowIndexByPath.get(anc);
+    if (idx === undefined || idx >= firstIndex) continue;
+    const candidate = rows[idx];
     if (
       candidate?.type === "entry" &&
       candidate.kind === "directory" &&
       candidate.expanded &&
-      neededSet.has(candidate.path)
+      candidate.path === anc
     ) {
-      byPath.set(candidate.path, candidate);
+      pinned.push(candidate);
     }
-  }
-  const pinned: TreeEntryRow[] = [];
-  for (const anc of needed) {
-    const found = byPath.get(anc);
-    if (found) pinned.push(found);
   }
   if (pinned.length === 0) return { rows: [], pushUpPx: 0 };
 
@@ -393,20 +454,18 @@ export function computeStickyAncestors(
   return { rows: pinned, pushUpPx };
 }
 
-/** Standard tree keyboard navigation across entry rows (supports compacted folder chains). */
+/** Standard tree keyboard navigation across entry rows in O(1) via `projection.entryIndexByPath`. */
 export function navigateTree(
-  rows: readonly TreeRow[],
+  projection: TreeProjection,
   current: string | undefined,
   key: TreeNavigationKey,
 ): TreeNavigationAction {
-  const entries = rows.filter((row): row is TreeEntryRow => row.type === "entry");
+  const { entries, entryIndexByPath } = projection;
   if (entries.length === 0) return {};
-  const index = entries.findIndex(
-    (row) => row.path === current || (row.segments?.some((seg) => seg.path === current) ?? false),
-  );
-  const row = entries[index];
   if (key === "Home") return { focus: entries[0]?.path };
   if (key === "End") return { focus: entries.at(-1)?.path };
+  const index = current !== undefined ? (entryIndexByPath.get(current) ?? -1) : -1;
+  const row = index >= 0 ? entries[index] : undefined;
   if (!row) return { focus: entries[0]?.path };
   if (key === "ArrowDown") return { focus: entries[Math.min(index + 1, entries.length - 1)]?.path };
   if (key === "ArrowUp") return { focus: entries[Math.max(index - 1, 0)]?.path };
@@ -426,12 +485,13 @@ export function navigateTree(
   return parent === "" ? {} : { focus: parent };
 }
 
-/** Visible paths between `from` and `to` inclusive for Shift-click selection. */
-export function rangeBetween(rows: readonly TreeRow[], from: string, to: string): string[] {
-  const entries = rows.filter((row): row is TreeEntryRow => row.type === "entry");
-  const a = entries.findIndex((row) => row.path === from);
-  const b = entries.findIndex((row) => row.path === to);
-  if (a === -1 || b === -1) return [to];
+/** Visible paths between `from` and `to` inclusive for Shift-click selection in O(range). */
+export function rangeBetween(projection: TreeProjection, from: string, to: string): string[] {
+  const { entries, entryIndexByPath } = projection;
+  const a = entryIndexByPath.get(from);
+  const b = entryIndexByPath.get(to);
+  if (a === undefined || b === undefined) return [to];
+  if (entries[a]?.path !== from || entries[b]?.path !== to) return [to];
   return entries.slice(Math.min(a, b), Math.max(a, b) + 1).map((row) => row.path);
 }
 
@@ -528,6 +588,7 @@ interface TreeModelSource {
 }
 
 export interface FileTreeStateSnapshot {
+  readonly projection: TreeProjection;
   readonly rows: readonly TreeRow[];
   readonly hasSource: boolean;
   readonly revision: number;
@@ -543,7 +604,7 @@ export interface FileTreeStateSnapshot {
 /**
  * Reactive, framework-neutral tree state engine implementing `Subscribable<FileTreeStateSnapshot>`.
  * Supports O(1) remount from `PreparedFileTreeInput`, indexed patches, optimistic mutations,
- * lazy loading states, multi-select, inline filter, and keyboard navigation.
+ * lazy loading states, multi-select, inline filter, and O(1) keyboard navigation/focus updates.
  */
 export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   readonly index: FileTreeIndex;
@@ -559,6 +620,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   private compactFolders: boolean;
   private focusModality: "pointer" | "keyboard" = "pointer";
   private listeners = new Set<() => void>();
+  private projection: TreeProjection | null = null;
   private snapshot: FileTreeStateSnapshot | null = null;
 
   constructor(options?: FileTreeModelOptions) {
@@ -644,28 +706,23 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   getSnapshot = (): FileTreeStateSnapshot => {
     if (this.snapshot) return this.snapshot;
-    const rows = computeVisibleRows(this.index, this.expanded, this.draft, {
-      compactFolders: this.compactFolders,
-      filter: this.filter,
-      filterIndex: this.filterIndex,
-      git: this.git,
-      selected: this.selected,
-      focusedPath: this.focusedPath,
-    });
-    const recoveryError = this.source?.indexedRecovery?.error;
-    if (recoveryError) {
-      rows.unshift({
-        type: "error",
-        key: "\0indexed-resync",
-        directory: "",
-        depth: 0,
-        ancestorPaths: [],
-        message: recoveryError,
-        retryable: true,
-      });
+    if (!this.projection) {
+      this.projection = computeTreeProjection(
+        this.index,
+        this.expanded,
+        this.draft,
+        {
+          compactFolders: this.compactFolders,
+          filter: this.filter,
+          filterIndex: this.filterIndex,
+          git: this.git,
+        },
+        this.source?.indexedRecovery?.error,
+      );
     }
     this.snapshot = {
-      rows,
+      projection: this.projection,
+      rows: this.projection.rows,
       hasSource: this.source !== undefined,
       revision: this.index.revision,
       expanded: this.expanded,
@@ -686,7 +743,8 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     };
   };
 
-  private emit(): void {
+  private emit(structural = true): void {
+    if (structural) this.projection = null;
     this.snapshot = null;
     for (const listener of this.listeners) listener();
   }
@@ -745,17 +803,17 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
       this.selectionAnchor = path;
     } else {
       const anchor = this.selectionAnchor ?? path;
-      const rows = this.getSnapshot().rows;
-      this.selected = new Set(rangeBetween(rows, anchor, path));
+      const projection = this.getSnapshot().projection;
+      this.selected = new Set(rangeBetween(projection, anchor, path));
     }
-    this.emit();
+    this.emit(false);
   }
 
   setFocusedPath(path: string | undefined, modality: "pointer" | "keyboard" = "keyboard"): void {
     if (this.focusedPath === path && this.focusModality === modality) return;
     this.focusedPath = path;
     this.focusModality = modality;
-    this.emit();
+    this.emit(false);
   }
 
   setFilter(next: string): void {
@@ -815,7 +873,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     if (this.selected.size === 0) return;
     this.selected = new Set();
     this.selectionAnchor = undefined;
-    this.emit();
+    this.emit(false);
   }
 
   setSelectedPaths(
@@ -840,17 +898,17 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.selectionAnchor = paths.at(-1);
     this.focusedPath = nextFocused;
     this.focusModality = nextModality;
-    this.emit();
+    this.emit(false);
   }
 
   selectAll(): void {
-    const rows = this.getSnapshot().rows;
+    const entries = this.getSnapshot().projection.entries;
     const next = new Set<string>();
-    for (const row of rows) {
-      if (row.type === "entry" && !row.contextOnly) next.add(row.path);
+    for (const row of entries) {
+      if (!row.contextOnly) next.add(row.path);
     }
     this.selected = next;
-    this.emit();
+    this.emit(false);
   }
 
   isExpanded(path: string): boolean {

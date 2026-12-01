@@ -25,9 +25,13 @@ export {
 } from "./index-store.js";
 export {
   canMoveInto,
+  computeRowSelectionEdge,
   computeStickyAncestors,
+  computeTreeProjection,
   computeVisibleRows,
   FileTreeModel,
+  isTreeRowFocused,
+  isTreeRowSelected,
   navigateTree,
   rangeBetween,
   targetDirectory,
@@ -42,6 +46,7 @@ export {
   type TreeEntryRow,
   type TreeNavigationAction,
   type TreeNavigationKey,
+  type TreeProjection,
   type TreeRow,
   type TreeStatusRow,
   type VisibleTreeOptions,

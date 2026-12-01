@@ -1,5 +1,4 @@
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
-import type { InlineReplacementSpec } from "@singapore-editor/core/rendering";
+import type { EditorPlugin, InlineReplacementSpec } from "@singapore-editor/dom";
 
 export interface ComposerMentionItem {
   readonly id: string;

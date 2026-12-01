@@ -12,8 +12,7 @@ import type {
 import { useSubscribable } from "../core/react/index";
 import type { ThemeVersionSource } from "../tokens/index";
 import { cx } from "../ui/index";
-import type { Editor } from "@singapore-editor/core/editor";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
+import type { Editor, EditorPlugin } from "@singapore-editor/dom";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "./code-editor";
 import { EditorTabBar } from "./editor-tab-bar";

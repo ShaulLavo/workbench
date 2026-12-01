@@ -84,12 +84,9 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     if (movedFiles.length === 0 && movedDirs.length === 0) throw new Error(`${from} no longer exists`);
     const entryKind = dirs.has(from) ? "directory" : "file";
     addParents(to);
-    for (const [path] of movedFiles) identities.delete(path);
-    for (const path of movedDirs) identities.delete(path);
-    for (const [p] of movedFiles) files.delete(p);
-    for (const [p, entry] of movedFiles) files.set(to + p.slice(from.length), entry);
-    for (const d of movedDirs) dirs.delete(d);
-    for (const d of movedDirs) dirs.add(to + d.slice(from.length));
+    for (const [p, e] of movedFiles)
+      (identities.delete(p), files.delete(p), files.set(to + p.slice(from.length), e));
+    for (const d of movedDirs) (identities.delete(d), dirs.delete(d), dirs.add(to + d.slice(from.length)));
     return { kind: "move", moves: [{ from, to, entryKind }] };
   }
 
@@ -151,16 +148,11 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     saveDocument: async (id, text, expected) => {
       const e = files.get(id);
       const currentRevision = e && String(e.rev);
-      if (expected !== currentRevision) {
-        return { written: false, currentText: e?.text, currentRevision };
-      }
+      if (expected !== currentRevision) return { written: false, currentText: e?.text, currentRevision };
       if (dirs.has(id)) throw new Error(`${id} is a directory`);
       const rev = ++fileRev;
       files.set(id, { text, rev });
-      if (!e) {
-        addParents(id);
-        tree.publishEdits([{ kind: "create", path: id, entryKind: "file" }]);
-      }
+      if (!e) (addParents(id), tree.publishEdits([{ kind: "create", path: id, entryKind: "file" }]));
       return { written: true, nextRevision: String(rev) };
     },
   };
@@ -205,6 +197,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     sessions,
     activeId,
     splitId: createSubscribable<string | undefined>(undefined),
+    splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
     createSession: async () => "sandbox-1",
     closeSession: async () => undefined,
     selectSession: (id) => activeId.set(id),
@@ -214,7 +207,7 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     attach: async (_id, { onEvent }) => {
       termListeners.add(onEvent);
       onEvent({ type: "ready", restoredHistory: true });
-      onEvent({ type: "output", data: "\x1b[32msandbox\x1b[0m $ dev server listening on :3000\r\n$ " });
+      onEvent({ type: "replay", data: "\x1b[32msandbox\x1b[0m $ dev server listening on :3000\r\n$ " });
       onEvent({ type: "replay-complete" });
       return {
         write: (data) => onEvent({ type: "output", data: data === "\r" ? "\r\n$ " : data }),

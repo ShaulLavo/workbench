@@ -174,7 +174,7 @@ export function createHarnessTerminalBundle(
       queueMicrotask(() => {
         emit({ type: "ready" });
         emit({
-          type: "output",
+          type: "replay",
           data: `\x1b[32m${id}\x1b[0m $ bun run verify\r\nReady: src/features/editor/App.tsx:12:4\r\n$ `,
         });
         emit({ type: "replay-complete" });

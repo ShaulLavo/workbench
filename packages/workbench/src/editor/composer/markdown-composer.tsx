@@ -14,9 +14,8 @@ import {
 } from "react";
 import { observeWorkbenchTheme, type ThemeVersionSource } from "../../tokens/index";
 import { cx } from "../../ui/index";
-import type { Editor } from "@singapore-editor/core/editor";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
-import type { EditorTheme } from "@singapore-editor/core/rendering";
+import type { Editor, EditorPlugin } from "@singapore-editor/dom";
+import type { EditorTheme } from "@singapore-editor/core";
 import {
   createHighlightingPlugin,
   type HighlightingService,

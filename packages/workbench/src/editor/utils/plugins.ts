@@ -3,18 +3,20 @@ import {
   createDocumentLinkPlugin,
   createMergeConflictPlugin,
   createOccurrenceHighlightPlugin,
-} from "@singapore-editor/core/editor";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
-import type { EditorSyntaxLanguageId } from "@singapore-editor/core/syntax";
+} from "@singapore-editor/dom";
+import type { EditorPlugin } from "@singapore-editor/dom";
+import type { EditorSyntaxLanguageId } from "@singapore-editor/core";
 import { createEditorFindPlugin } from "@singapore-editor/find";
-import { createFoldGutterPlugin, type FoldGutterIcon } from "@singapore-editor/gutters/fold-gutter";
-import { createLineGutterPlugin } from "@singapore-editor/gutters/line-gutter";
+import {
+  createFoldGutterPlugin,
+  createLineGutterPlugin,
+  type FoldGutterIcon,
+} from "@singapore-editor/gutters";
 import {
   createHighlightingPlugin,
   type HighlightingService,
   type HighlightingThemeSource,
 } from "@singapore-editor/highlighting";
-import { createTouchSelectionPlugin } from "@singapore-editor/plugin-ui/touch-selection-plugin";
 
 export interface WorkbenchEditorPluginOptions {
   readonly languageId?: EditorSyntaxLanguageId | null;
@@ -56,8 +58,8 @@ function buildSyntaxPlugins(
 
 /**
  * Builds the baseline Singapore plugin stack.
- * Always mounts `createTouchSelectionPlugin()` and line gutter; collapses fold gutter on narrow
- * viewports; disables syntax/bracket/occurrence/merge-conflict analysis above large-file thresholds.
+ * Always mounts line gutter and find; collapses fold gutter on narrow viewports; disables
+ * syntax/bracket/occurrence/merge-conflict analysis above large-file thresholds.
  */
 export function createWorkbenchEditorPlugins(
   options: WorkbenchEditorPluginOptions = {},
@@ -68,11 +70,7 @@ export function createWorkbenchEditorPlugins(
 
   const syntaxPlugins = buildSyntaxPlugins(options, analysisAllowed);
 
-  const corePlugins: readonly EditorPlugin[] = [
-    createLineGutterPlugin(),
-    createTouchSelectionPlugin(),
-    createEditorFindPlugin(),
-  ];
+  const corePlugins: readonly EditorPlugin[] = [createLineGutterPlugin(), createEditorFindPlugin()];
 
   const analysisPlugins: readonly EditorPlugin[] = analysisAllowed
     ? [

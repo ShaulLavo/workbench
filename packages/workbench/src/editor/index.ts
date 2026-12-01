@@ -26,3 +26,22 @@ export {
 export { createWorkbenchEditorPlugins, type WorkbenchEditorPluginOptions } from "./utils/plugins";
 export { clampRestoredScroll, capOverscrollTop, scrollPositionFromSnapshot } from "./utils/scroll";
 export { buildWorkbenchEditorTheme } from "./utils/theme";
+export {
+  getDirtyDocumentSnapshots,
+  getDocumentDraft,
+  isDraftEntryDirty,
+  loadDocumentDraft,
+  lockDocumentPaths,
+  persistDocumentDraft,
+  resolveDocumentConflict,
+  seedDocumentDraft,
+  subscribeDocumentDraft,
+  type CommitRenameResult,
+  type DirtyDocumentSnapshot,
+  type DocumentDraftEntry,
+  type DocumentMoveLockHandle,
+  type DraftOperationError,
+  type DraftOperationResult,
+  type PersistDraftOptions,
+  type ReconciledMoveState,
+} from "./utils/draft-store";
