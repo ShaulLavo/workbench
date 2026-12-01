@@ -639,6 +639,7 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined;
     const text = isMissing ? "" : doc.text;
     const hasTextToReplace = snapshot.length > 0 || text.length > 0;
+    const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint();
     if (hasTextToReplace) {
       const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
       const change = entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
@@ -663,7 +664,7 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.needsReconciliation = false;
     entry.hasBuffer = !isMissing;
     entry.unconfirmed = false;
-    entry.buffer.markClean();
+    entry.buffer.markClean(emptyDiskCheckpoint);
     if (hasTextToReplace) {
       entry.buffer.clearHistory();
     }

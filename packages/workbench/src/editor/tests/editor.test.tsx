@@ -990,6 +990,39 @@ describe("@shaulavo/workbench-editor", () => {
     expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs is longer");
   });
 
+  it("keeps edits inserted by a checkout subscriber dirty during an empty disk reload", async () => {
+    const { adapter, disk, notify, put } = createEditorDisk("original");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    const initialSnapshot = draft.buffer.getSnapshot();
+    const deleteSelection = createSelectionSet([
+      createAnchorSelection(initialSnapshot, 0, initialSnapshot.length),
+    ]);
+    draft.buffer.applyEdits(deleteSelection, [{ from: 0, to: initialSnapshot.length, text: "" }]);
+    put("");
+    notify("a.ts");
+    const conflict = draft.conflict!;
+    let inserted = false;
+    const unsubscribe = draft.buffer.subscribe((event) => {
+      if (inserted || event.change.kind !== "checkout") return;
+      inserted = true;
+      const snap = draft.buffer.getSnapshot();
+      draft.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, 0)]), [
+        { from: 0, to: 0, text: "listener edit" },
+      ]);
+    });
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "reloaded",
+    });
+    unsubscribe();
+    expect(inserted).toBe(true);
+    expect(draft.revision).toBe("2");
+    expect(draft.conflict).toBeUndefined();
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("listener edit");
+    expect(draft.byteLength).toBe(utf8ByteLength("listener edit"));
+    expect(draft.buffer.isDirty()).toBe(true);
+  });
+
   it("tracks exact UTF-8 byte lengths across non-ASCII and split/joined UTF-16 surrogate pairs without materializeFullText", () => {
     const encoder = new TextEncoder();
     const adapter: EditorDocumentAdapter = {
