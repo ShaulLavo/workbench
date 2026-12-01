@@ -13,7 +13,12 @@ export {
   type ContextMenuProps,
   type PointContextMenuProps,
 } from "./components/context-menu";
-export { DesktopSplitGrid, type DesktopSplitGridProps } from "./components/desktop-split-grid";
+export {
+  DesktopSplitGrid,
+  type DesktopMobilePaneTab,
+  type DesktopSplitGridProps,
+  type DesktopSplitSlot,
+} from "./components/desktop-split-grid";
 export { FilterField, type FilterFieldHandle, type FilterFieldProps } from "./components/filter-field";
 export { InlineRenameInput, type InlineRenameInputProps } from "./components/inline-rename-input";
 export { Kbd, type KbdProps } from "./components/kbd";
@@ -21,6 +26,7 @@ export {
   MobilePaneShell,
   type MobilePaneItem,
   type MobilePaneShellProps,
+  type MobilePaneTab,
 } from "./components/mobile-pane-shell";
 export {
   useWorkbenchPortalContainer,
