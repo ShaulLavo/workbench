@@ -70,23 +70,14 @@ const LINE_BREAK_RE = /[\r\n]/;
 const EMPTY_REPLACEMENT_SPECS: readonly InlineReplacementSpec[] = [];
 const snapshotDocumentCache = new WeakMap<object, CachedMarkdownDocument>();
 
-interface ContainerLine {
-  readonly lineStart: number;
-  readonly lineEnd: number;
-  readonly nextLineStart: number;
-  readonly quoteDepth: number;
-  readonly listIndent: number;
-  readonly hasListMarker: boolean;
-  readonly contentStart: number;
-}
+type ContainerFrame = { readonly kind: "quote" } | { readonly kind: "list"; readonly indent: number };
 
 interface OpeningFence {
   readonly start: number;
   readonly afterLine: number;
   readonly char: "`" | "~";
   readonly length: number;
-  readonly quoteDepth: number;
-  readonly listIndent: number;
+  readonly containers: readonly ContainerFrame[];
 }
 
 interface BacktickRun {
@@ -169,71 +160,93 @@ function matchListMarkerEnd(text: string, start: number, end: number): number {
   return -1;
 }
 
-function peelBlockquotes(
+function matchContainerFrame(text: string, pos: number, end: number, frame: ContainerFrame): number {
+  if (frame.kind === "quote") {
+    const lead = skipUpToThreeSpaces(text, pos, end);
+    if (text[lead.pos] !== ">") return -1;
+    const after = lead.pos + 1;
+    return after < end && text[after] === " " ? after + 1 : after;
+  }
+  if (isBlankSlice(text, pos, end)) return pos;
+  const indented = advanceColumns(text, pos, end, frame.indent);
+  return indented.cols < frame.indent ? -1 : indented.pos;
+}
+
+function matchContainerStack(
   text: string,
   start: number,
   end: number,
-  maxQuotes: number,
-): { pos: number; count: number } {
+  stack: readonly ContainerFrame[],
+): { readonly matched: number; readonly pos: number } {
   let pos = start;
-  let count = 0;
-  while (count < maxQuotes && pos < end) {
-    const lead = skipUpToThreeSpaces(text, pos, end);
-    if (text[lead.pos] !== ">") break;
-    count += 1;
-    pos = lead.pos + 1;
-    if (pos < end && text[pos] === " ") pos += 1;
+  let matched = 0;
+  for (const frame of stack) {
+    const nextPos = matchContainerFrame(text, pos, end, frame);
+    if (nextPos < 0) break;
+    pos = nextPos;
+    matched += 1;
   }
-  return { pos, count };
+  return { matched, pos };
 }
 
-function parseContainerLine(text: string, lineStart: number): ContainerLine {
-  const lineEnd = lineEndIndex(text, lineStart);
-  const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-  const quotes = peelBlockquotes(text, lineStart, lineEnd, Number.MAX_SAFE_INTEGER);
-  let pos = quotes.pos;
-  let listIndent = 0;
-  let hasListMarker = false;
-
-  while (pos < lineEnd) {
-    const lead = skipUpToThreeSpaces(text, pos, lineEnd);
-    const markerEnd = matchListMarkerEnd(text, lead.pos, lineEnd);
-    if (markerEnd < 0) break;
-    hasListMarker = true;
-    const afterSpace = markerEnd < lineEnd && text[markerEnd] === " " ? markerEnd + 1 : markerEnd;
-    listIndent += afterSpace - pos;
-    pos = afterSpace;
+function peelOneContainer(
+  text: string,
+  pos: number,
+  end: number,
+): { readonly frame: ContainerFrame; readonly nextPos: number } | null {
+  const lead = skipUpToThreeSpaces(text, pos, end);
+  if (text[lead.pos] === ">") {
+    const after = lead.pos + 1;
+    const nextPos = after < end && text[after] === " " ? after + 1 : after;
+    return { frame: { kind: "quote" }, nextPos };
   }
-
-  return {
-    lineStart,
-    lineEnd,
-    nextLineStart,
-    quoteDepth: quotes.count,
-    listIndent,
-    hasListMarker,
-    contentStart: pos,
-  };
+  const markerEnd = matchListMarkerEnd(text, lead.pos, end);
+  if (markerEnd < 0) return null;
+  const hasPad = markerEnd < end && (text[markerEnd] === " " || text[markerEnd] === "\t");
+  const nextPos = hasPad ? markerEnd + 1 : markerEnd;
+  return { frame: { kind: "list", indent: nextPos - pos }, nextPos };
 }
 
-function matchOpeningFence(text: string, line: ContainerLine): OpeningFence | null {
-  const lead = skipUpToThreeSpaces(text, line.contentStart, line.lineEnd);
+function peelNewContainers(
+  text: string,
+  start: number,
+  end: number,
+): { readonly frames: readonly ContainerFrame[]; readonly pos: number } {
+  const frames: ContainerFrame[] = [];
+  let pos = start;
+  while (pos < end) {
+    const step = peelOneContainer(text, pos, end);
+    if (!step) break;
+    frames.push(step.frame);
+    pos = step.nextPos;
+  }
+  return { frames, pos };
+}
+
+function matchOpeningFence(
+  text: string,
+  lineStart: number,
+  nextLineStart: number,
+  lineEnd: number,
+  contentStart: number,
+  containers: readonly ContainerFrame[],
+): OpeningFence | null {
+  const lead = skipUpToThreeSpaces(text, contentStart, lineEnd);
   const ch = text[lead.pos];
   if (ch !== "`" && ch !== "~") return null;
   let runEnd = lead.pos;
-  while (runEnd < line.lineEnd && text[runEnd] === ch) {
+  while (runEnd < lineEnd && text[runEnd] === ch) {
     runEnd += 1;
   }
   const length = runEnd - lead.pos;
   if (length < 3) return null;
-  if (ch === "`" && text.slice(runEnd, line.lineEnd).includes("`")) return null;
+  if (ch === "`" && text.slice(runEnd, lineEnd).includes("`")) return null;
   return {
-    start: line.lineStart,
-    afterLine: line.nextLineStart,
+    start: lineStart,
+    afterLine: nextLineStart,
     char: ch,
     length,
-    quoteDepth: line.quoteDepth,
-    listIndent: line.listIndent,
+    containers,
   };
 }
 
@@ -253,29 +266,16 @@ function isClosingFenceSlice(
   return isBlankSlice(text, runEnd, end);
 }
 
-function resolveFenceInnerStart(
-  text: string,
-  lineStart: number,
-  lineEnd: number,
-  fence: OpeningFence,
-): number {
-  const quotes = peelBlockquotes(text, lineStart, lineEnd, fence.quoteDepth);
-  if (quotes.count < fence.quoteDepth) return -1;
-  if (fence.listIndent === 0 || isBlankSlice(text, quotes.pos, lineEnd)) return quotes.pos;
-  const indented = advanceColumns(text, quotes.pos, lineEnd, fence.listIndent);
-  return indented.cols < fence.listIndent ? -1 : indented.pos;
-}
-
 function consumeFencedBlock(text: string, fence: OpeningFence): MarkdownCodeInterval {
   let lineStart = fence.afterLine;
   while (lineStart < text.length) {
     const lineEnd = lineEndIndex(text, lineStart);
     const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-    const innerStart = resolveFenceInnerStart(text, lineStart, lineEnd, fence);
-    if (innerStart < 0) {
+    const container = matchContainerStack(text, lineStart, lineEnd, fence.containers);
+    if (container.matched < fence.containers.length) {
       return { start: fence.start, end: lineStart };
     }
-    if (isClosingFenceSlice(text, innerStart, lineEnd, fence.char, fence.length)) {
+    if (isClosingFenceSlice(text, container.pos, lineEnd, fence.char, fence.length)) {
       return { start: fence.start, end: nextLineStart };
     }
     lineStart = nextLineStart;
@@ -354,19 +354,22 @@ function collectInlineBacktickSpans(
   let activeEnd = -1;
   for (let idx = 0; idx < runs.length; idx += 1) {
     const run = runs[idx]!;
-    if (run.escaped || run.start < activeEnd) continue;
-    const bucket = runsByLength.get(run.length);
+    if (run.start < activeEnd) continue;
+    const openerStart = run.escaped ? run.start + 1 : run.start;
+    const openerLen = run.escaped ? run.length - 1 : run.length;
+    if (openerLen === 0) continue;
+    const bucket = runsByLength.get(openerLen);
     if (!bucket) continue;
-    let cursor = cursorByLength.get(run.length) ?? 0;
+    let cursor = cursorByLength.get(openerLen) ?? 0;
     while (cursor < bucket.length && bucket[cursor]! <= idx) {
       cursor += 1;
     }
-    cursorByLength.set(run.length, cursor);
+    cursorByLength.set(openerLen, cursor);
     if (cursor >= bucket.length) continue;
     const closeRun = runs[bucket[cursor]!]!;
-    out.push({ start: run.start, end: closeRun.end });
+    out.push({ start: openerStart, end: closeRun.end });
     activeEnd = closeRun.end;
-    cursorByLength.set(run.length, cursor + 1);
+    cursorByLength.set(openerLen, cursor + 1);
   }
 }
 
@@ -381,49 +384,58 @@ function flushInlineParagraph(
 }
 
 /**
- * Scans Markdown fenced code blocks (backtick and tilde, including blockquote/list container
- * fences) and balanced inline code spans (including multiline inline code spans within a block)
- * in strict O(N) time so mention scanning and trigger detection share one document-wide map.
+ * Scans Markdown fenced code blocks (backtick and tilde, including nested blockquote/list
+ * container fences and list continuation fences) and balanced inline code spans (including
+ * multiline inline code spans within a block) in strict O(N) time so mention scanning and trigger
+ * detection share one document-wide map.
  */
 export function computeMarkdownCodeIntervals(text: string): readonly MarkdownCodeInterval[] {
   const intervals: MarkdownCodeInterval[] = [];
   let lineStart = 0;
   let paraStart = -1;
-  let paraQuoteDepth = -1;
+  let openContainers: readonly ContainerFrame[] = [];
 
   while (lineStart < text.length) {
-    const line = parseContainerLine(text, lineStart);
-    const fence = matchOpeningFence(text, line);
+    const lineEnd = lineEndIndex(text, lineStart);
+    const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
+    const kept = matchContainerStack(text, lineStart, lineEnd, openContainers);
+    const keptContainers = openContainers.slice(0, kept.matched);
+
+    if (isBlankSlice(text, kept.pos, lineEnd)) {
+      flushInlineParagraph(text, paraStart, lineStart, intervals);
+      paraStart = -1;
+      openContainers = keptContainers;
+      lineStart = nextLineStart;
+      continue;
+    }
+
+    const added = peelNewContainers(text, kept.pos, lineEnd);
+    const lineContainers = added.frames.length > 0 ? keptContainers.concat(added.frames) : keptContainers;
+    const fence = matchOpeningFence(text, lineStart, nextLineStart, lineEnd, added.pos, lineContainers);
     if (fence) {
-      flushInlineParagraph(text, paraStart, line.lineStart, intervals);
+      flushInlineParagraph(text, paraStart, lineStart, intervals);
       paraStart = -1;
       const block = consumeFencedBlock(text, fence);
       intervals.push(block);
+      openContainers = lineContainers;
       lineStart = block.end;
       continue;
     }
-    if (isBlankSlice(text, line.contentStart, line.lineEnd)) {
-      flushInlineParagraph(text, paraStart, line.lineStart, intervals);
+    if (isAtxHeading(text, added.pos, lineEnd)) {
+      flushInlineParagraph(text, paraStart, lineStart, intervals);
       paraStart = -1;
-      lineStart = line.nextLineStart;
+      collectInlineBacktickSpans(text, added.pos, lineEnd, intervals);
+      openContainers = lineContainers;
+      lineStart = nextLineStart;
       continue;
     }
-    if (isAtxHeading(text, line.contentStart, line.lineEnd)) {
-      flushInlineParagraph(text, paraStart, line.lineStart, intervals);
-      paraStart = -1;
-      collectInlineBacktickSpans(text, line.contentStart, line.lineEnd, intervals);
-      lineStart = line.nextLineStart;
-      continue;
-    }
-    if (paraStart >= 0 && (line.quoteDepth !== paraQuoteDepth || line.hasListMarker)) {
-      collectInlineBacktickSpans(text, paraStart, line.lineStart, intervals);
+    if (paraStart >= 0 && (kept.matched < openContainers.length || added.frames.length > 0)) {
+      collectInlineBacktickSpans(text, paraStart, lineStart, intervals);
       paraStart = -1;
     }
-    if (paraStart < 0) {
-      paraStart = line.lineStart;
-      paraQuoteDepth = line.quoteDepth;
-    }
-    lineStart = line.nextLineStart;
+    if (paraStart < 0) paraStart = lineStart;
+    openContainers = lineContainers;
+    lineStart = nextLineStart;
   }
 
   flushInlineParagraph(text, paraStart, text.length, intervals);
@@ -720,6 +732,39 @@ export function buildMentionReplacementSpecs(
   }));
 }
 
+interface MentionProviderState {
+  snapshot: unknown;
+  version: number;
+  enabled: boolean;
+  specs: readonly InlineReplacementSpec[];
+}
+
+function evaluateMentionProvider(
+  state: MentionProviderState,
+  options: MentionInlineReplacementPluginOptions | undefined,
+  textSnapshot: SnapshotTextLike,
+): readonly InlineReplacementSpec[] {
+  const enabled = options?.isEnabled ? options.isEnabled() : true;
+  if (!enabled) {
+    state.snapshot = textSnapshot;
+    state.enabled = false;
+    state.specs = EMPTY_REPLACEMENT_SPECS;
+    return EMPTY_REPLACEMENT_SPECS;
+  }
+  const hasExplicitVersion = options?.getKnownPathsVersion !== undefined;
+  const version = hasExplicitVersion ? options.getKnownPathsVersion() : -1;
+  if (hasExplicitVersion && state.snapshot === textSnapshot && state.version === version && state.enabled) {
+    return state.specs;
+  }
+  const doc = getCachedMarkdownDocument(textSnapshot);
+  const specs = buildMentionReplacementSpecs(doc.text, options?.getKnownPaths?.(), doc.codeIntervals);
+  state.snapshot = textSnapshot;
+  state.version = version;
+  state.enabled = true;
+  state.specs = specs;
+  return specs;
+}
+
 /**
  * Singapore `EditorPlugin` rendering canonical `@file` mention spans as atomic inline replacement
  * chips (`reveal: "never"`, `atomic: true`, stable `key`) at high priority (`10` by default) so
@@ -730,10 +775,14 @@ export function createMentionInlineReplacementPlugin(
   options?: MentionInlineReplacementPluginOptions,
 ): MentionInlineReplacementPlugin {
   const registrations = new Set<EditorInlineReplacementRegistration>();
-  let cacheSnapshot: unknown = null;
-  let cacheVersion = -1;
-  let cacheEnabled = false;
-  let cacheSpecs: readonly InlineReplacementSpec[] = EMPTY_REPLACEMENT_SPECS;
+  const state: MentionProviderState = {
+    snapshot: null,
+    version: -1,
+    enabled: false,
+    specs: EMPTY_REPLACEMENT_SPECS,
+  };
+  const provider = ({ textSnapshot }: { readonly textSnapshot: SnapshotTextLike }) =>
+    evaluateMentionProvider(state, options, textSnapshot);
 
   return {
     name: "workbench.composer-mentions",
@@ -743,35 +792,10 @@ export function createMentionInlineReplacementPlugin(
       }
     },
     activate(context) {
-      const registration = context.registerInlineReplacementProvider(
-        ({ textSnapshot }) => {
-          const enabled = options?.isEnabled ? options.isEnabled() : true;
-          if (!enabled) {
-            cacheSnapshot = textSnapshot;
-            cacheEnabled = false;
-            cacheSpecs = EMPTY_REPLACEMENT_SPECS;
-            return EMPTY_REPLACEMENT_SPECS;
-          }
-          const hasExplicitVersion = options?.getKnownPathsVersion !== undefined;
-          const version = hasExplicitVersion ? options.getKnownPathsVersion() : -1;
-          if (
-            hasExplicitVersion &&
-            cacheSnapshot === textSnapshot &&
-            cacheVersion === version &&
-            cacheEnabled
-          ) {
-            return cacheSpecs;
-          }
-          const doc = getCachedMarkdownDocument(textSnapshot);
-          const specs = buildMentionReplacementSpecs(doc.text, options?.getKnownPaths?.(), doc.codeIntervals);
-          cacheSnapshot = textSnapshot;
-          cacheVersion = version;
-          cacheEnabled = true;
-          cacheSpecs = specs;
-          return specs;
-        },
-        { trigger: "edit", priority: options?.priority ?? 10 },
-      );
+      const registration = context.registerInlineReplacementProvider(provider, {
+        trigger: "edit",
+        priority: options?.priority ?? 10,
+      });
       registrations.add(registration);
       return {
         dispose() {

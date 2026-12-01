@@ -1823,6 +1823,30 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       afterListFence.lastIndexOf("@src/App.tsx"),
     ]);
 
+    // Continuation fence inside a list item ends when the next list item starts; quote nested inside
+    // a list item opens and closes its fence cleanly while keeping the outside mention intact.
+    const listContinuationFence = "- Item\n  ~~~ts\n  @src/App.tsx\n- @src/App.tsx outside";
+    expect(findMentionRanges(listContinuationFence, known).map((m) => m.start)).toEqual([
+      listContinuationFence.lastIndexOf("@src/App.tsx"),
+    ]);
+
+    const quoteInListFence = "- > ~~~ts\n  > @src/App.tsx\n  > ~~~\n@src/App.tsx outside";
+    expect(findMentionRanges(quoteInListFence, known).map((m) => m.start)).toEqual([
+      quoteInListFence.lastIndexOf("@src/App.tsx"),
+    ]);
+
+    // Escaping the first backtick of a multi-backtick run leaves the remaining suffix eligible as an opener.
+    const escapedFirstOfTwo = "See \\``read @src/App.tsx` then @src/App.tsx outside";
+    expect(findMentionRanges(escapedFirstOfTwo, known).map((m) => m.start)).toEqual([
+      escapedFirstOfTwo.lastIndexOf("@src/App.tsx"),
+    ]);
+    expect(
+      findTriggerAtCursor(
+        escapedFirstOfTwo,
+        escapedFirstOfTwo.indexOf("@src/App.tsx") + "@src/App.tsx".length,
+      ),
+    ).toBeNull();
+
     // ATX heading interrupts the preceding paragraph so a stray backtick cannot swallow the heading mention,
     // while inline code inside the heading remains excluded.
     const strayBeforeHeading = "Unclosed `tick\n# Heading @src/App.tsx and `@src/App.tsx`";
