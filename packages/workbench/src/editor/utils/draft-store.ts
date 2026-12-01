@@ -905,7 +905,7 @@ export function resolveDocumentConflict(
   if (!entry || entry.conflict !== conflict || entry.resolvingConflict) {
     return Promise.resolve({ status: "skipped" });
   }
-  if (choice === "keep-mine" && (entry.readOnly || !entry.hasBuffer)) {
+  if (choice === "keep-mine" && (entry.needsReconciliation || entry.readOnly || !entry.hasBuffer)) {
     return Promise.resolve({ status: "skipped" });
   }
 
@@ -920,7 +920,7 @@ export function resolveDocumentConflict(
         adapter,
         entry,
         () => conflict.diskRevision,
-        () => entry.conflict === conflict && !entry.readOnly && entry.hasBuffer,
+        () => entry.conflict === conflict && !entry.needsReconciliation && !entry.readOnly && entry.hasBuffer,
       );
     }
     return takeDiskVersion(adapter, entry, conflict, bufferRevision);
@@ -958,6 +958,22 @@ function applyReconciledMoveState(entry: DocumentDraftEntry, state: ReconciledMo
   entry.revision = undefined;
   entry.needsReconciliation = true;
   entry.error = { operation: "save", message: state.message };
+}
+
+function displaceRenameOccupant(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  newId: DocumentId,
+  movingSourceIds: ReadonlySet<DocumentId>,
+  displaced: { readonly from: DocumentId; readonly to: DocumentId }[],
+  touched: Set<DocumentId>,
+): void {
+  const occupant = store.entries.get(newId);
+  if (!occupant || movingSourceIds.has(newId)) return;
+  const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, newId);
+  if (!displacedId) return;
+  displaced.push({ from: newId, to: displacedId });
+  touched.add(displacedId);
 }
 
 function commitStoreRename(
@@ -1002,15 +1018,7 @@ function commitStoreRename(
   }
 
   for (const item of movedEntries) {
-    const occupant = store.entries.get(item.newId);
-    if (occupant && !movingSourceIds.has(item.newId)) {
-      const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, item.newId);
-      if (displacedId) {
-        displaced.push({ from: item.newId, to: displacedId });
-        touched.add(displacedId);
-      }
-    }
-
+    displaceRenameOccupant(store, adapter, item.newId, movingSourceIds, displaced, touched);
     item.entry.documentId = item.newId;
     store.entries.set(item.newId, item.entry);
     bindEntryConflictWatcher(store, adapter, item.entry);

@@ -2933,6 +2933,14 @@ describe("@shaulavo/workbench-terminal", () => {
       emitStream?.({ type: "output", data: "n" });
       expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
 
+      // Query split across disconnect + reconnect (disconnected partial CSI -> ready -> replay-complete -> "c") must NOT reply.
+      emitStream?.({ type: "disconnected", willReconnect: true });
+      emitStream?.({ type: "output", data: "\x1b[" });
+      emitStream?.({ type: "ready" });
+      emitStream?.({ type: "replay-complete" });
+      emitStream?.({ type: "output", data: "c" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
+
       // Live query after reconnect resumes sending replies to the attachment.
       emitStream?.({ type: "output", data: "\x1b[c" });
       expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r", "\x1b[?62;c"]);

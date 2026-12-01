@@ -327,15 +327,20 @@ export interface TerminalStreamTarget {
   /** Optional synchronous write-provenance wrapper for VT reply routing. */
   readonly runWrite?: (replyTarget: TerminalReplyTarget, run: () => void) => void;
   /** Optional per-attachment stream state for ECMA-48 CAN (`0x18`) cancellation and disconnect reply gating. */
-  readonly replayState?: { sawReplay: boolean; connected?: boolean };
+  readonly replayState?: { sawReplay: boolean; connected?: boolean; wroteBytes?: boolean };
 }
 
-function cancelPendingReplay(
+function cancelPendingParser(
   target: TerminalStreamTarget,
   run: (replyTarget: TerminalReplyTarget, fn: () => void) => void,
+  onlyReplay: boolean,
 ): void {
-  if (!target.replayState?.sawReplay) return;
-  target.replayState.sawReplay = false;
+  const state = target.replayState;
+  if (!state) return;
+  const shouldCancel = onlyReplay ? state.sawReplay : state.sawReplay || Boolean(state.wroteBytes);
+  if (!shouldCancel) return;
+  state.sawReplay = false;
+  state.wroteBytes = false;
   run(null, () => target.terminal.write(ECMA48_CAN));
 }
 
@@ -351,7 +356,7 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
   };
 
   if (event.type === "ready") {
-    cancelPendingReplay(target, run);
+    cancelPendingParser(target, run, false);
     if (target.replayState) target.replayState.connected = true;
     target.gate.begin();
     if (event.restoredHistory) {
@@ -364,11 +369,15 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
     return;
   }
   if (event.type === "replay") {
-    if (target.replayState) target.replayState.sawReplay = true;
+    if (target.replayState) {
+      target.replayState.sawReplay = true;
+      target.replayState.wroteBytes = true;
+    }
     run(null, () => target.terminal.write(event.data));
     return;
   }
   if (event.type === "output") {
+    if (target.replayState) target.replayState.wroteBytes = true;
     const isDisconnected = target.replayState?.connected === false;
     const requestedTarget: TerminalReplyTarget =
       event.sendReply === undefined ? "attachment" : event.sendReply;
@@ -378,12 +387,15 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
     return;
   }
   if (event.type === "replay-complete") {
-    cancelPendingReplay(target, run);
+    cancelPendingParser(target, run, true);
     target.gate.complete();
     return;
   }
   if (event.type === "cleared") {
-    if (target.replayState) target.replayState.sawReplay = false;
+    if (target.replayState) {
+      target.replayState.sawReplay = false;
+      target.replayState.wroteBytes = false;
+    }
     run(null, () => target.terminal.reset());
     return;
   }
@@ -411,7 +423,7 @@ export function applyTerminalStreamEvent(event: TerminalStreamEvent, target: Ter
     return;
   }
   if (event.type === "disconnected") {
-    cancelPendingReplay(target, run);
+    cancelPendingParser(target, run, false);
     if (target.replayState) target.replayState.connected = false;
     if (event.willReconnect) {
       target.gate.suspend();
@@ -689,7 +701,7 @@ export function TerminalView({
     const inputDecoder = new TextDecoder();
     const replyDecoder = new TextDecoder();
     const writeStack: TerminalReplyTarget[] = [];
-    const replayState = { sawReplay: false, connected: true };
+    const replayState = { sawReplay: false, connected: true, wroteBytes: false };
 
     const writeToAttachment = (bytes: Uint8Array, textDecoder: TextDecoder): void => {
       if (!attachment) return;

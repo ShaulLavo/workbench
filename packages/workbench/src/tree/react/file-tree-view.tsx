@@ -1298,30 +1298,31 @@ function WorkspaceFileTreeView({
       style={style}
     >
       {filterVisible ? (
-        <div
-          className="wb-tree-filter-bar"
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            const focusedVisible =
-              state.focusedPath && projection.entryIndexByPath.has(state.focusedPath)
-                ? state.focusedPath
-                : undefined;
-            const target = focusedVisible ?? projection.entries[0]?.path;
-            if (target) requestRowFocus(target);
-          }}
-        >
+        <div className="wb-tree-filter-bar">
           <FilterField
             ref={filterRef}
             aria-label="Filter files"
             placeholder={filterPlaceholder}
             value={state.filter}
             onValueChange={(next) => model.setFilter(next)}
+            onEscapeEmpty={() => {
+              const current = model.getSnapshot();
+              const focused = current.focusedPath;
+              const target =
+                focused && current.projection.entryIndexByPath.has(focused)
+                  ? focused
+                  : current.projection.entries[0]?.path;
+              if (!target) return false;
+              requestRowFocus(target);
+              return true;
+            }}
             onArrowDown={() => {
-              const focusedVisible =
-                state.focusedPath && projection.entryIndexByPath.has(state.focusedPath)
-                  ? state.focusedPath
-                  : undefined;
-              const target = focusedVisible ?? projection.entries[0]?.path;
+              const current = model.getSnapshot();
+              const focused = current.focusedPath;
+              const target =
+                focused && current.projection.entryIndexByPath.has(focused)
+                  ? focused
+                  : current.projection.entries[0]?.path;
               if (target) {
                 model.select(target, "replace", "keyboard");
                 requestRowFocus(target);

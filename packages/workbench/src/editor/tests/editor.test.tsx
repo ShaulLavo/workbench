@@ -2046,6 +2046,24 @@ describe("@shaulavo/workbench-editor", () => {
       await expect(persistDocumentDraft(adapter, "b/err.ts")).resolves.toEqual({ status: "skipped" });
       expect(savedCalls).toEqual([]);
 
+      // Queued Keep Mine on a deletion conflict also skips when move reconciliation reports a read error.
+      const deletionConflict = { documentId: "a/del.ts", diskText: undefined, diskRevision: undefined };
+      const stopC = subscribeDocumentDraft(adapter, "b/del.ts", () => {});
+      try {
+        const delDraft = seedDocumentDraft(adapter, "a/del.ts", { text: "d", revision: "v1", byteLength: 1 });
+        replaceDraft(delDraft, "d-edited");
+        delDraft.conflict = deletionConflict;
+        const lock2 = await lockDocumentPaths(adapter, ["a", "b"]);
+        const queuedKeepMine = resolveDocumentConflict(adapter, "a/del.ts", deletionConflict, "keep-mine");
+        await Promise.resolve();
+        lock2.commitRename("a", "b", new Map([["b/del.ts", { kind: "error", message: "read failed" }]]));
+        lock2.release();
+        await expect(queuedKeepMine).resolves.toEqual({ status: "skipped" });
+        expect(savedCalls).toEqual([]);
+      } finally {
+        stopC();
+      }
+
       // Explicit Save on a missing move destination recreates it intentionally.
       await expect(persistDocumentDraft(adapter, "b/missing.ts")).resolves.toEqual({ status: "saved" });
       expect(savedCalls).toEqual([["b/missing.ts", undefined]]);

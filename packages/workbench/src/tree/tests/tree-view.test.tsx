@@ -2308,5 +2308,23 @@ describe("@shaulavo/workbench-tree React view", () => {
     });
     expect(model.getSnapshot().focusedPath).toBe("gamma.ts");
     expect(document.activeElement).toBe(host.querySelector('[data-testid="wb-tree-row-gamma.ts"]'));
+
+    // Escape on a populated filter clears it first (keeping focus in the input); Escape on an empty filter returns focus to the visible focused row.
+    act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(model.getSnapshot().filter).toBe("");
+    expect(document.activeElement).toBe(input);
+
+    act(() => {
+      model.select("beta.ts", "replace", "keyboard");
+    });
+    act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(model.getSnapshot().focusedPath).toBe("beta.ts");
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="wb-tree-row-beta.ts"]'));
   });
 });
