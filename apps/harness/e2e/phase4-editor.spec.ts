@@ -637,6 +637,8 @@ for (const host of [
       for (const sample of [
         "- Item\n  ~~~ts\n  @src/styles.css\n- @src/App.tsx outside",
         "-   Item\n    ~~~ts\n    @src/styles.css\n  @src/App.tsx outside",
+        "> -   Item\n>\n>     ~~~ts\n>     @src/styles.css\n> @src/App.tsx outside",
+        "- -\tItem\n    ~~~ts\n    @src/styles.css\n  @src/App.tsx outside",
         "- > ~~~ts\n  > @src/styles.css\n  > ~~~\n@src/App.tsx outside",
         "See \\``read @src/styles.css` then @src/App.tsx outside",
       ]) {

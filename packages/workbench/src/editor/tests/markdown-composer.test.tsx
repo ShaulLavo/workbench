@@ -1831,12 +1831,26 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const paddedListFence = "-   Item\n    ~~~ts\n    @src/styles.css\n  @src/App.tsx outside";
     expect(findMentionRanges(paddedListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
 
+    // Blank quote lines preserve open list frames inside the quote (both standard and padded markers).
+    const quotedBlankListFence = "> - Item\n>\n>   ~~~ts\n>   @src/styles.css\n> @src/App.tsx outside";
+    expect(findMentionRanges(quotedBlankListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
+
+    const quotedBlankPaddedListFence =
+      "> -   Item\n>\n>     ~~~ts\n>     @src/styles.css\n> @src/App.tsx outside";
+    expect(findMentionRanges(quotedBlankPaddedListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
+
+    // Tab padding after a nested list marker is measured from the real line column (4-column tab stops).
+    const nestedTabListFence = "- -\tItem\n    ~~~ts\n    @src/styles.css\n  @src/App.tsx outside";
+    expect(findMentionRanges(nestedTabListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
+
     const quoteInListFence = "- > ~~~ts\n  > @src/styles.css\n  > ~~~\n@src/App.tsx outside";
     expect(findMentionRanges(quoteInListFence, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
 
-    // Deeply nested lists followed by blank and equally-indented continuations stay linear.
+    // Deeply nested lists (plain and inside quotes) followed by blank and indented continuations stay linear.
     const deepNestedList = `${"- ".repeat(256)}item\n${"  ".repeat(256)}\n${"  ".repeat(256)}@src/App.tsx`;
     expect(findMentionRanges(deepNestedList, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
+    const deepQuotedNestedList = `> ${"- ".repeat(256)}item\n>\n> ${"  ".repeat(256)}@src/App.tsx`;
+    expect(findMentionRanges(deepQuotedNestedList, known).map((m) => m.path)).toEqual(["src/App.tsx"]);
 
     // Escaping the first backtick of a multi-backtick run leaves the remaining suffix eligible as an opener.
     const escapedFirstOfTwo = "See \\``read @src/styles.css` then @src/App.tsx outside";
