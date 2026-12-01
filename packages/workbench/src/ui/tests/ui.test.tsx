@@ -1186,4 +1186,179 @@ describe("@shaulavo/workbench-ui", () => {
     ).toBe(">fmt");
     expect(changes).toEqual([]);
   });
+
+  it("supports IME-safe Escape dismissal and keeps streamed matches visible during pending and error states in SearchPanel", () => {
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
+    const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(320);
+    const onClose = vi.fn();
+    const matches = [
+      {
+        id: "m1",
+        path: "src/a.ts",
+        line: 3,
+        column: 1,
+        preview: "const alpha = 1;",
+        matchStart: 6,
+        matchLength: 5,
+      },
+    ];
+    try {
+      const host = mount(
+        <SearchPanel
+          query="alpha"
+          onQueryChange={vi.fn()}
+          options={{
+            caseSensitive: false,
+            wholeWord: false,
+            regex: false,
+            includePattern: "",
+            excludePattern: "",
+          }}
+          onOptionsChange={vi.fn()}
+          showFileFilters
+          groupByFile
+          matches={matches}
+          pending
+          summary="Searching"
+          onClose={onClose}
+          onSelectMatch={vi.fn()}
+        />,
+      );
+
+      // Streamed matches stay mounted while search is still pending, with inline progress indicator.
+      expect(host.querySelector('[data-testid="wb-search-match-m1"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="wb-search-progress"]')).not.toBeNull();
+
+      // Composing Escape in query does not dismiss.
+      const queryInput = host.querySelector<HTMLInputElement>("[data-wb-filter-field] input")!;
+      act(() => {
+        queryInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+        );
+      });
+      expect(onClose).toHaveBeenCalledTimes(0);
+
+      // Non-composing Escape in populated query dismisses immediately.
+      act(() => {
+        queryInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // Non-composing Escape in include input dismisses; Escape on a match row focuses query without dismissing.
+      const includeInput = host.querySelector<HTMLInputElement>('[data-testid="wb-search-include"]')!;
+      act(() => {
+        includeInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(onClose).toHaveBeenCalledTimes(2);
+
+      const matchRow = host.querySelector<HTMLButtonElement>('[data-testid="wb-search-match-m1"]')!;
+      act(() => {
+        matchRow.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(onClose).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(queryInput);
+
+      // Late error after matches arrived keeps the match list mounted and shows an alert banner.
+      act(() => {
+        activeRoot?.render(
+          <SearchPanel
+            query="alpha"
+            onQueryChange={vi.fn()}
+            matches={matches}
+            error="Search failed: disk busy"
+            onClose={onClose}
+            onSelectMatch={vi.fn()}
+          />,
+        );
+      });
+      expect(host.querySelector('[data-testid="wb-search-match-m1"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="wb-search-error"]')?.textContent).toContain("disk busy");
+    } finally {
+      heightSpy.mockRestore();
+      widthSpy.mockRestore();
+    }
+  });
+
+  it("preserves pane DOM nodes across desktop and phone modes and forwards drag preview/commit metadata in DesktopSplitGrid", async () => {
+    const geometry = createSubscribable<GlobalPaneGeometry>({
+      ...DEFAULT_PANE_GEOMETRY,
+      terminalOpen: false,
+    });
+    const mobileActivePane = createSubscribable<WorkbenchPaneId>("files");
+    const layout: LayoutAdapter = {
+      geometry,
+      setGeometry: (next) => geometry.set(next),
+      commitGeometry: vi.fn(),
+      mobileActivePane,
+      setMobileActivePane: (pane) => mobileActivePane.set(pane),
+    };
+    const previews: Array<{ pane: string; open: boolean | undefined }> = [];
+    const commits: Array<{ pane: string; open: boolean; growth: number | undefined }> = [];
+    const mobileTabs = [
+      { id: "files", slot: "explorer" as const, label: "Files" },
+      { id: "code", slot: "editor" as const, label: "Code" },
+      { id: "preview", slot: "preview" as const, label: "Preview" },
+      { id: "terminal", slot: "terminal" as const, label: "Terminal" },
+    ];
+
+    function Harness({ mode }: { mode: "desktop" | "phone" }) {
+      return (
+        <DesktopSplitGrid
+          layout={layout}
+          mode={mode}
+          mobileTabs={mobileTabs}
+          explorer={<div data-testid="pane-explorer">explorer</div>}
+          editor={<div data-testid="pane-editor">editor</div>}
+          preview={<iframe data-testid="pane-preview-iframe" title="preview" />}
+          terminal={<div data-testid="pane-terminal">terminal</div>}
+          onPreviewGeometry={(pane, next) => previews.push({ pane, open: next?.terminalOpen })}
+          onCommitGeometry={(pane, next, meta) => {
+            commits.push({ pane, open: next.terminalOpen, growth: meta.dragGrowthPx });
+            layout.setGeometry(next);
+            layout.commitGeometry();
+          }}
+        />
+      );
+    }
+
+    const host = mount(<Harness mode="desktop" />);
+    const iframeBefore = host.querySelector('[data-testid="pane-preview-iframe"]');
+    expect(iframeBefore).not.toBeNull();
+
+    // Dragging terminal splitter down from closed forwards negative dragGrowthPx to onCommitGeometry.
+    const termSplitter = host.querySelector<HTMLDivElement>('[data-wb-splitter="terminal"]')!;
+    await act(async () => {
+      termSplitter.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientY: 600 }),
+      );
+      termSplitter.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 640 }),
+      );
+      await new Promise(requestAnimationFrame);
+      termSplitter.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientY: 640 }),
+      );
+    });
+    expect(previews.some((entry) => entry.pane === "terminal" && entry.open === false)).toBe(true);
+    expect(previews.at(-1)).toEqual({ pane: "terminal", open: undefined });
+    expect(commits).toEqual([{ pane: "terminal", open: false, growth: -40 }]);
+
+    // Switching desktop -> phone -> desktop keeps the exact same iframe DOM node mounted (0 reloads).
+    act(() => {
+      activeRoot?.render(<Harness mode="phone" />);
+    });
+    expect(host.querySelector("[data-wb-pane-switcher]")).not.toBeNull();
+    expect(host.querySelector('[data-testid="pane-preview-iframe"]')).toBe(iframeBefore);
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="mobile-pane-preview"]')?.click();
+    });
+    expect(host.querySelector<HTMLElement>('[data-wb-pane="preview"]')?.hidden).toBe(false);
+    expect(host.querySelector<HTMLElement>('[data-wb-pane="explorer"]')?.hidden).toBe(true);
+
+    act(() => {
+      activeRoot?.render(<Harness mode="desktop" />);
+    });
+    expect(host.querySelector("[data-wb-pane-switcher]")).toBeNull();
+    expect(host.querySelector('[data-testid="pane-preview-iframe"]')).toBe(iframeBefore);
+  });
 });
