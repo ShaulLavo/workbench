@@ -890,6 +890,158 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     contribution.dispose();
   });
 
+  it("reconciles multiline Setext heading names across mentions on either line and deduplicates repeated mention slugs", () => {
+    const firstHeading = "First @src/a/App.tsx\nsecond line\n===";
+    const secondHeading = "First line\nsecond @src/b/App.tsx\n===";
+    const thirdHeading = "# @src/c/App.tsx";
+    const fourthHeading = "# apptsx-1";
+    const fifthHeading = "# @src/d/App.tsx";
+    const text = [firstHeading, secondHeading, thirdHeading, fourthHeading, fifthHeading].join("\n\n");
+
+    const h1Start = 0;
+    const h1End = firstHeading.length;
+    const h1MarkStart = firstHeading.indexOf("===");
+
+    const h2Start = text.indexOf(secondHeading);
+    const h2End = h2Start + secondHeading.length;
+    const h2MarkStart = h2Start + secondHeading.indexOf("===");
+
+    const h3Start = text.indexOf(thirdHeading);
+    const h3End = h3Start + thirdHeading.length;
+
+    const h4Start = text.indexOf(fourthHeading);
+    const h4End = h4Start + fourthHeading.length;
+
+    const h5Start = text.indexOf(fifthHeading);
+    const h5End = h5Start + fifthHeading.length;
+
+    // tree-sitter-md Kind constants: Heading=2, HeadingMark=32.
+    const records = new Uint32Array([
+      h1Start,
+      h1End,
+      2,
+      1,
+      h1MarkStart,
+      h1End,
+      32,
+      1,
+      h2Start,
+      h2End,
+      2,
+      1,
+      h2MarkStart,
+      h2End,
+      32,
+      1,
+      h3Start,
+      h3End,
+      2,
+      1,
+      h3Start,
+      h3Start + 1,
+      32,
+      1,
+      h4Start,
+      h4End,
+      2,
+      1,
+      h4Start,
+      h4Start + 1,
+      32,
+      1,
+      h5Start,
+      h5End,
+      2,
+      1,
+      h5Start,
+      h5Start + 1,
+      32,
+      1,
+    ]);
+    const textSnapshot = createStringTextSnapshot(text);
+
+    mount(
+      <MarkdownComposer
+        defaultValue={text}
+        presentation="reveal"
+        mentionItems={[
+          { id: "a", path: "src/a/App.tsx" },
+          { id: "b", path: "src/b/App.tsx" },
+          { id: "c", path: "src/c/App.tsx" },
+          { id: "d", path: "src/d/App.tsx" },
+        ]}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    let mdProvider: EditorInlineReplacementProvider | null = null;
+    let headingProvider: { createContribution: (view: unknown) => unknown } | null = null;
+    editorRec.plugins[2]!.activate({
+      ...createTestPluginContext(),
+      registerInlineReplacementProvider(provider) {
+        mdProvider = provider;
+        return { dispose() {} };
+      },
+      registerViewContribution(provider) {
+        headingProvider = provider as unknown as { createContribution: (view: unknown) => unknown };
+        return { dispose() {} };
+      },
+    });
+    mdProvider!({
+      textSnapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: records },
+      selections: [],
+    });
+
+    const controller = new AbortController();
+    const rowElements = new Map<number, HTMLDivElement>();
+    const contribution = headingProvider!.createContribution({
+      getRowPresentation(rowIndex: number) {
+        let element = rowElements.get(rowIndex);
+        if (!element) {
+          element = document.createElement("div");
+          rowElements.set(rowIndex, element);
+        }
+        return { element, signal: controller.signal, dispose() {} };
+      },
+    }) as {
+      captureDocumentHeadings: (
+        source: ReturnType<typeof createStringTextSnapshot>,
+      ) => ReadonlyMap<number, { readonly level: number; readonly name: string; readonly id: string }> | null;
+      update: (snapshot: unknown, kind: string) => void;
+      dispose: () => void;
+    };
+
+    const headings = contribution.captureDocumentHeadings(textSnapshot);
+    const h1Row = textSnapshot.lineAt(h1Start);
+    const h2Row = textSnapshot.lineAt(h2Start);
+    const h3Row = textSnapshot.lineAt(h3Start);
+    const h4Row = textSnapshot.lineAt(h4Start);
+    const h5Row = textSnapshot.lineAt(h5Start);
+
+    expect(headings?.get(h1Row)?.name).toBe("First @App.tsx second line");
+    expect(headings?.get(h2Row)?.name).toBe("First line second @App.tsx");
+    expect(headings?.get(h3Row)).toMatchObject({ name: "@App.tsx", id: "apptsx" });
+    expect(headings?.get(h4Row)).toMatchObject({ name: "apptsx-1", id: "apptsx-1" });
+    // Collision check skips already-assigned "apptsx-1" and assigns "apptsx-2".
+    expect(headings?.get(h5Row)).toMatchObject({ name: "@App.tsx", id: "apptsx-2" });
+
+    contribution.update(
+      {
+        textSnapshot,
+        visibleRows: [
+          { index: 0, bufferRow: h1Row, primaryText: true, firstWrapSegment: true },
+          { index: 1, bufferRow: h2Row, primaryText: true, firstWrapSegment: true },
+        ],
+      },
+      "content",
+    );
+    expect(rowElements.get(0)?.getAttribute("aria-label")).toBe("First @App.tsx second line");
+    expect(rowElements.get(1)?.getAttribute("aria-label")).toBe("First line second @App.tsx");
+    contribution.dispose();
+  });
+
   it("filters overlapping Markdown groups cleanly across large sorted mention lists", () => {
     const count = 2000;
     const mentions = Array.from({ length: count }, (_, idx) => ({

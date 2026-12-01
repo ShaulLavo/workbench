@@ -185,7 +185,11 @@ function formatDisplayedHeadingName(
   return parts.join("").replace(/\s+/g, " ").trim();
 }
 
-function buildUniqueHeadingId(name: string, usedIds: Set<string>): string {
+function buildUniqueHeadingId(
+  name: string,
+  usedIds: Set<string>,
+  nextSuffixByBase: Map<string, number>,
+): string {
   const slug = name
     .toLowerCase()
     .replace(/[^\p{L}\p{N}_ -]/gu, "")
@@ -193,14 +197,36 @@ function buildUniqueHeadingId(name: string, usedIds: Set<string>): string {
     .replace(/\s+/g, "-")
     .slice(0, 128);
   const base = slug || "heading";
-  let id = base;
-  let suffix = 1;
-  while (usedIds.has(id)) {
-    id = `${base}-${suffix}`;
-    suffix += 1;
+  if (!usedIds.has(base)) {
+    usedIds.add(base);
+    return base;
   }
+  let suffix = nextSuffixByBase.get(base) ?? 1;
+  let id = `${base}-${suffix}`;
+  while (usedIds.has(id)) {
+    suffix += 1;
+    id = `${base}-${suffix}`;
+  }
+  nextSuffixByBase.set(base, suffix + 1);
   usedIds.add(id);
   return id;
+}
+
+function collectHeadingRanges(
+  source: TextReadSnapshot,
+  specs: readonly InlineReplacementSpec[],
+): Map<number, { readonly start: number; readonly end: number }> {
+  const ranges = new Map<number, { readonly start: number; readonly end: number }>();
+  for (const spec of specs) {
+    if (!spec.kind?.startsWith("heading-marker-") || !spec.revealRange) continue;
+    const { start, end } = spec.revealRange;
+    const row = source.lineAt(start);
+    const existing = ranges.get(row);
+    if (!existing || end - start > existing.end - existing.start) {
+      ranges.set(row, { start, end });
+    }
+  }
+  return ranges;
 }
 
 function reconcileMentionHeadings(
@@ -211,26 +237,28 @@ function reconcileMentionHeadings(
   if (baseRows.size === 0 || latest.snapshot !== source || latest.mentions.length === 0) {
     return baseRows;
   }
-  const affectedRows = new Set<number>();
+  const headingRanges = collectHeadingRanges(source, latest.nonConflicting);
+  const affectedRanges = new Map<number, { readonly start: number; readonly end: number }>();
   for (const bufferRow of baseRows.keys()) {
-    const line = source.lineRange(bufferRow);
-    if (overlapsSortedSpan(line.start, line.end, latest.mentions)) {
-      affectedRows.add(bufferRow);
+    const range = headingRanges.get(bufferRow) ?? source.lineRange(bufferRow);
+    if (overlapsSortedSpan(range.start, range.end, latest.mentions)) {
+      affectedRanges.set(bufferRow, range);
     }
   }
-  if (affectedRows.size === 0) return baseRows;
+  if (affectedRanges.size === 0) return baseRows;
 
   const sortedEffective = latest.nonConflicting
     .concat(latest.mentions)
     .sort((left, right) => left.startIndex - right.startIndex || left.endIndex - right.endIndex);
   const patched = new Map<number, HeadingEntry>();
   const usedIds = new Set<string>();
+  const nextSuffixByBase = new Map<string, number>();
   for (const [bufferRow, heading] of baseRows) {
-    const line = source.lineRange(bufferRow);
-    const name = affectedRows.has(bufferRow)
-      ? formatDisplayedHeadingName(source, sortedEffective, line.start, line.end)
+    const affected = affectedRanges.get(bufferRow);
+    const name = affected
+      ? formatDisplayedHeadingName(source, sortedEffective, affected.start, affected.end)
       : heading.name;
-    const id = buildUniqueHeadingId(name, usedIds);
+    const id = buildUniqueHeadingId(name, usedIds, nextSuffixByBase);
     patched.set(bufferRow, { ...heading, name, id });
   }
   return patched;

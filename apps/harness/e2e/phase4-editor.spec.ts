@@ -559,6 +559,23 @@ for (const host of [
       await expect(appChip).toBeVisible();
       await expect(headingRow).toHaveText("[docs](@App.tsx)");
       await expect(headingRow).toHaveAttribute("aria-label", "[docs](@App.tsx)");
+
+      // Multiline Setext headings preserve both lines and mention chip labels whether the mention is on line 1 or line 2.
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("First @src/App.tsx\nsecond line\n===");
+      await expect(page.getByTestId("composer-text-probe")).toHaveText(
+        '"First @src/App.tsx\\nsecond line\\n==="',
+      );
+      await expect(appChip).toBeVisible();
+      await expect(headingRow).toHaveAttribute("aria-label", "First @App.tsx second line");
+
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("First line\nsecond @src/App.tsx\n===");
+      await expect(page.getByTestId("composer-text-probe")).toHaveText(
+        '"First line\\nsecond @src/App.tsx\\n==="',
+      );
+      await expect(appChip).toBeVisible();
+      await expect(headingRow).toHaveAttribute("aria-label", "First line second @App.tsx");
     }
 
     expect(errors).toEqual([]);
