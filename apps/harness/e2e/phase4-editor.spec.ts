@@ -596,6 +596,25 @@ for (const host of [
       );
       await expect(appChip).toBeVisible();
       await expect(headingRow).toHaveAttribute("aria-label", "First line second @App.tsx");
+
+      // Markdown-wrapped mention renders as a chip while inline-code mention stays literal code, and
+      // completing **@App|** inside bold delimiters inserts **@src/App.tsx** with no trailing space.
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("Review **@src/App.tsx** and `@src/App.tsx`.");
+      await expect(appChip).toHaveCount(1);
+      await expect(surface).not.toContainText("**");
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText("[src/App.tsx]");
+
+      await page.getByTestId("composer-mode-reveal").click();
+      await surface.click();
+      await page.keyboard.type("**@App**");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      await expect(page.getByTestId("wb-composer-mention-menu")).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-text-probe")).toHaveText('"**@src/App.tsx**"');
+      await expect(appChip).toHaveCount(1);
     }
 
     expect(errors).toEqual([]);

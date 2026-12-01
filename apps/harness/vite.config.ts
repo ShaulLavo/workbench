@@ -19,7 +19,12 @@ export default defineConfig({
     ],
   },
   optimizeDeps: {
-    exclude: ["ghostty-webgpu", "@singapore-editor/tree-sitter", "@singapore-editor/tree-sitter-languages"],
+    exclude: [
+      "ghostty-webgpu",
+      "@singapore-editor/markdown",
+      "@singapore-editor/tree-sitter",
+      "@singapore-editor/tree-sitter-languages",
+    ],
   },
   build: {
     target: "esnext",
