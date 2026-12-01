@@ -568,38 +568,11 @@ for (const host of [
       await page.keyboard.press("ArrowDown");
       await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
 
-      // Markdown link + overlapping mention: [docs](...) renders an anchor, [Open @src/App.tsx](...) keeps the atomic chip,
-      // and pressing Enter on the focused anchor does not submit or clear the composer.
-      await page.getByTestId("composer-mode-visual").click();
-      await surface.click();
-      await page
-        .context()
-        .route("https://example.com/**", (route) =>
-          route.fulfill({ status: 200, contentType: "text/html", body: "<title>Docs</title>" }),
-        );
-      await page.keyboard.type(
-        "See [docs](https://example.com) and [Open @src/App.tsx](https://example.com)",
-      );
-      const link = composer.locator("a.editor-markdown-link", { hasText: "docs" });
-      await expect(link).toBeVisible({ timeout: 10000 });
-      await expect(appChip).toBeVisible();
-      const popupPromise = page.waitForEvent("popup");
-      await link.focus();
-      await expect(link).toBeFocused();
-      await page.keyboard.press("Enter");
-      const popup = await popupPromise;
-      await expect(popup).toHaveTitle("Docs");
-      await popup.close();
-      await expect(page.getByTestId("composer-submit-probe")).toContainText(
-        "Check **bold** and @src/App.tsx",
-      );
-      await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
-
       // Heading containing a mention inside a Markdown link preserves the visible mention in its accessible heading name
       // without double-writing attributes during layout updates.
+      await page.getByTestId("composer-mode-visual").click();
       await surface.click();
-      await page.keyboard.press("Enter");
-      await page.keyboard.type("# [docs](@src/App.tsx)");
+      await page.keyboard.insertText("# [docs](@src/App.tsx)");
       await expect(appChip).toBeVisible();
       await expect(headingRow).toHaveText("[docs](@App.tsx)");
       await expect(headingRow).toHaveAttribute("aria-label", "[docs](@App.tsx)");
@@ -625,6 +598,73 @@ for (const host of [
       await expect(headingRow).toHaveAttribute("aria-label", "First line second @App.tsx");
     }
 
+    expect(errors).toEqual([]);
+  });
+
+  test(`markdown-composer link activation and suggestion navigation on ${host.name}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name === "webkit-touch", "Uses desktop keyboard navigation and popup focus");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto(host.path);
+    await expect(page.getByTestId("harness-ready")).toBeVisible();
+
+    const composer = page.getByTestId("wb-markdown-composer");
+    const surface = composer.getByTestId("wb-composer-surface");
+    const appChip = composer.locator('[data-wb-mention-chip="src/App.tsx"]');
+
+    // Focused popup option: ArrowDown moves both highlight and focus, so native Enter inserts the second suggestion.
+    await surface.click();
+    await page.keyboard.type("@");
+    const mentionMenu = page.getByTestId("wb-composer-mention-menu");
+    await expect(mentionMenu).toBeVisible();
+    const firstOption = mentionMenu.locator('[role="option"]').nth(0);
+    const secondOption = mentionMenu.locator('[role="option"]').nth(1);
+    await firstOption.focus();
+    await expect(firstOption).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(secondOption).toBeFocused();
+    await expect(secondOption).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(composer.locator('[data-wb-mention-chip="src/styles.css"]')).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-submit-probe")).toContainText("@src/styles.css [src/styles.css]");
+
+    // Markdown link + overlapping mention in visual mode: [docs](...) renders an anchor,
+    // [Open @src/App.tsx](...) keeps its atomic chip, and Enter on the focused anchor opens the link
+    // without submitting or clearing the composer.
+    await page.getByTestId("composer-mode-visual").click();
+    await page
+      .context()
+      .route("https://example.com/**", (route) =>
+        route.fulfill({ status: 200, contentType: "text/html", body: "<title>Docs</title>" }),
+      );
+    await surface.click();
+    await page.keyboard.insertText(
+      "See [docs](https://example.com) and [Open @src/App.tsx](https://example.com)",
+    );
+    const link = composer.locator("a.editor-markdown-link", { hasText: "docs" });
+    await expect(link).toBeVisible({ timeout: 10000 });
+    await expect(appChip).toBeVisible();
+    await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
+
+    await link.focus();
+    await expect(link).toBeFocused();
+    const focusedBeforeEnter = await link.evaluate((el) => document.activeElement === el);
+    expect(focusedBeforeEnter, "Markdown link lost focus before Enter was dispatched").toBe(true);
+
+    const popupPromise = page.waitForEvent("popup");
+    await link.press("Enter");
+    const popup = await popupPromise;
+    await expect(popup).toHaveTitle("Docs");
+    await popup.close();
+    await expect(page.getByTestId("composer-submit-probe")).toContainText("@src/styles.css [src/styles.css]");
+    await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
     expect(errors).toEqual([]);
   });
 }

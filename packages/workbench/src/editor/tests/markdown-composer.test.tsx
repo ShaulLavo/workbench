@@ -727,24 +727,53 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(firstOption!.getAttribute("aria-selected")).toBe("true");
     firstOption!.focus();
 
-    // ArrowDown and ArrowUp continue navigating when a suggestion option button holds focus.
+    // ArrowDown and ArrowUp move both aria-selected and DOM focus when a suggestion option holds focus.
     const downEvent = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
     act(() => {
       firstOption!.dispatchEvent(downEvent);
     });
     expect(downEvent.defaultPrevented).toBe(true);
     expect(secondOption!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(secondOption);
 
     const upEvent = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
     act(() => {
-      firstOption!.dispatchEvent(upEvent);
+      secondOption!.dispatchEvent(upEvent);
     });
     expect(upEvent.defaultPrevented).toBe(true);
     expect(firstOption!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(firstOption);
+
+    // ArrowDown followed by activating the focused button inserts the second suggestion, not the first.
+    act(() => {
+      firstOption!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(secondOption);
+    const enterOnSecond = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      secondOption!.dispatchEvent(enterOnSecond);
+    });
+    expect(enterOnSecond.defaultPrevented).toBe(false);
+    act(() => {
+      (document.activeElement as HTMLButtonElement).click();
+    });
+    expect(editorRec.text).toBe("Check @src/App.test.tsx ");
+
+    // Re-open mention popup and verify Escape dismissal stays closed across same-snapshot syntax ticks.
+    act(() => {
+      editorRec.setText("Check @app");
+    });
+    const reopenedFirst = host.querySelector<HTMLButtonElement>(
+      '[data-testid="wb-composer-mention-option-app"]',
+    );
+    expect(reopenedFirst).not.toBeNull();
+    reopenedFirst!.focus();
 
     const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     act(() => {
-      firstOption!.dispatchEvent(escapeEvent);
+      reopenedFirst!.dispatchEvent(escapeEvent);
     });
     expect(escapeEvent.defaultPrevented).toBe(true);
     expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).toBeNull();
@@ -760,6 +789,46 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       editorRec.setText("Check @ap");
     });
     expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).not.toBeNull();
+  });
+
+  it("preserves the selected suggestion index when a syntax tick fires without changing the active trigger", () => {
+    const host = mount(
+      <MarkdownComposer
+        defaultValue="@"
+        mentionItems={[
+          { id: "app", path: "src/App.tsx" },
+          { id: "styles", path: "src/styles.css" },
+        ]}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
+    act(() => {
+      editorRec.emitChange();
+    });
+
+    // Move selection to src/styles.css while editor owns focus.
+    act(() => {
+      surface.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    const stylesOpt = host.querySelector<HTMLButtonElement>(
+      '[data-testid="wb-composer-mention-option-styles"]',
+    );
+    expect(stylesOpt?.getAttribute("aria-selected")).toBe("true");
+
+    // Delayed syntax update with the same trigger must keep src/styles.css selected.
+    act(() => {
+      editorRec.emitChange();
+    });
+    expect(stylesOpt?.getAttribute("aria-selected")).toBe("true");
+
+    // Enter inserts src/styles.css, not src/App.tsx.
+    act(() => {
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(editorRec.text).toBe("@src/styles.css ");
   });
 
   it("keeps the surface ref stable across ordinary rerenders without detaching Singapore", () => {

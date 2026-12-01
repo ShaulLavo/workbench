@@ -105,6 +105,17 @@ const MARKDOWN_SET_TEXT_OPTIONS = { languageId: "markdown" } as const;
 
 const selectEditorInstance = (snapshot: ReactEditorStoreSnapshot): Editor | null => snapshot.editor;
 
+function areTriggersEqual(left: ComposerTriggerMatch | null, right: ComposerTriggerMatch | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.kind === right.kind &&
+    left.start === right.start &&
+    left.end === right.end &&
+    left.query === right.query
+  );
+}
+
 function areKnownPathsEqual(
   left: ReadonlySet<string> | undefined,
   right: ReadonlySet<string> | undefined,
@@ -173,6 +184,8 @@ export function MarkdownComposer({
   const [dragOver, setDragOver] = useState(false);
 
   const surfaceElRef = useRef<HTMLDivElement | null>(null);
+  const popupListRef = useRef<HTMLDivElement | null>(null);
+  const activeTriggerRef = useRef<ComposerTriggerMatch | null>(null);
   const dismissedTriggerRef = useRef<{
     readonly snapshot: unknown;
     readonly row: number;
@@ -283,8 +296,11 @@ export function MarkdownComposer({
       }
       if (!snap || state.cursor.row < 0 || state.cursor.row >= snap.lineCount) {
         dismissedTriggerRef.current = null;
-        setTrigger(null);
-        setHighlightedIndex(0);
+        if (activeTriggerRef.current !== null) {
+          activeTriggerRef.current = null;
+          setTrigger(null);
+          setHighlightedIndex(0);
+        }
         return;
       }
       const dismissed = dismissedTriggerRef.current;
@@ -307,6 +323,8 @@ export function MarkdownComposer({
             end: line.start + lineTrigger.end,
           }
         : null;
+      if (areTriggersEqual(activeTriggerRef.current, nextTrigger)) return;
+      activeTriggerRef.current = nextTrigger;
       setTrigger(nextTrigger);
       setHighlightedIndex(0);
     },
@@ -380,6 +398,7 @@ export function MarkdownComposer({
       );
     }
     dismissedTriggerRef.current = null;
+    activeTriggerRef.current = null;
     setIsEmpty(false);
     setTrigger(null);
     commands.focus();
@@ -394,6 +413,7 @@ export function MarkdownComposer({
       );
     }
     dismissedTriggerRef.current = null;
+    activeTriggerRef.current = null;
     setTrigger(null);
     onSelectCommand?.(command);
     commands.focus();
@@ -408,6 +428,7 @@ export function MarkdownComposer({
     onSubmit?.({ text: trimmed, mentions });
     commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
     dismissedTriggerRef.current = null;
+    activeTriggerRef.current = null;
     setIsEmpty(true);
     setTrigger(null);
     historyIndexRef.current = -1;
@@ -425,6 +446,7 @@ export function MarkdownComposer({
       clear: () => {
         commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
         dismissedTriggerRef.current = null;
+        activeTriggerRef.current = null;
         setIsEmpty(true);
         setTrigger(null);
       },
@@ -432,12 +454,27 @@ export function MarkdownComposer({
       setText: (next: string) => {
         commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS);
         dismissedTriggerRef.current = null;
+        activeTriggerRef.current = null;
         setIsEmpty(next.length === 0);
       },
       insertMention: (filePath: string) => insertMentionAction(filePath),
     }),
     [commands, controller],
   );
+
+  function movePopupHighlight(delta: 1 | -1): void {
+    const listEl = popupListRef.current;
+    const activeEl = listEl?.ownerDocument?.activeElement ?? null;
+    const options =
+      listEl && activeEl && listEl.contains(activeEl)
+        ? Array.from(listEl.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        : null;
+    const focusedIndex = options ? options.indexOf(activeEl as HTMLButtonElement) : -1;
+    const baseIndex = focusedIndex >= 0 ? focusedIndex : safeHighlight;
+    const nextIndex = (baseIndex + delta + activeItemsCount) % activeItemsCount;
+    setHighlightedIndex(nextIndex);
+    options?.[nextIndex]?.focus();
+  }
 
   function handlePopupNavigationKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
     if (!popupOpen) return false;
@@ -448,6 +485,7 @@ export function MarkdownComposer({
       const state = controller.getState();
       dismissedTriggerRef.current =
         snap && state ? { snapshot: snap, row: state.cursor.row, column: state.cursor.column } : null;
+      activeTriggerRef.current = null;
       setTrigger(null);
       commands.focus();
       return true;
@@ -455,13 +493,13 @@ export function MarkdownComposer({
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
-      setHighlightedIndex((idx) => (idx + 1) % activeItemsCount);
+      movePopupHighlight(1);
       return true;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
       event.stopPropagation();
-      setHighlightedIndex((idx) => (idx - 1 + activeItemsCount) % activeItemsCount);
+      movePopupHighlight(-1);
       return true;
     }
     return false;
@@ -578,6 +616,7 @@ export function MarkdownComposer({
     >
       {popupOpen ? (
         <div
+          ref={popupListRef}
           role="listbox"
           aria-label={trigger.kind === "mention" ? "Mention files" : "Slash commands"}
           data-testid={trigger.kind === "mention" ? "wb-composer-mention-menu" : "wb-composer-slash-menu"}
