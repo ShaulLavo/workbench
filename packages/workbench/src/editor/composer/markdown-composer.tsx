@@ -186,6 +186,7 @@ export function MarkdownComposer({
   const surfaceElRef = useRef<HTMLDivElement | null>(null);
   const popupListRef = useRef<HTMLDivElement | null>(null);
   const activeTriggerRef = useRef<ComposerTriggerMatch | null>(null);
+  const lastObservedSnapshotRef = useRef<unknown>(undefined);
   const dismissedTriggerRef = useRef<{
     readonly snapshot: unknown;
     readonly row: number;
@@ -290,9 +291,12 @@ export function MarkdownComposer({
     lineHeight: 20,
     onChange(state) {
       const snap = controller.getTextSnapshot();
-      setIsEmpty(!snap || snap.length === 0);
-      if (hasOnChangeRef.current) {
-        emitChange(controller.materializeFullText());
+      if (snap !== lastObservedSnapshotRef.current) {
+        lastObservedSnapshotRef.current = snap;
+        setIsEmpty(!snap || snap.length === 0);
+        if (hasOnChangeRef.current) {
+          emitChange(controller.materializeFullText());
+        }
       }
       if (!snap || state.cursor.row < 0 || state.cursor.row >= snap.lineCount) {
         dismissedTriggerRef.current = null;
@@ -332,6 +336,12 @@ export function MarkdownComposer({
 
   const { ref: editorMountRef, commands } = controller;
   const editor = useEditorSelector(controller, selectEditorInstance);
+
+  useLayoutEffect(() => {
+    if (lastObservedSnapshotRef.current !== undefined) return;
+    const initialSnap = controller.getTextSnapshot();
+    if (initialSnap !== null) lastObservedSnapshotRef.current = initialSnap;
+  }, [controller, editor]);
 
   const renderMentionChips = presentation !== "source";
 
@@ -404,6 +414,15 @@ export function MarkdownComposer({
     commands.focus();
   }
 
+  function dismissTriggerAtCurrentPosition(): void {
+    const snap = controller.getTextSnapshot();
+    const state = controller.getState();
+    dismissedTriggerRef.current =
+      snap && state ? { snapshot: snap, row: state.cursor.row, column: state.cursor.column } : null;
+    activeTriggerRef.current = null;
+    setTrigger(null);
+  }
+
   function applySlashCommand(command: ComposerSlashCommand): void {
     if (trigger) {
       const replacement = command.insertText ?? "";
@@ -412,9 +431,7 @@ export function MarkdownComposer({
         { selection: { anchor: trigger.start + replacement.length } },
       );
     }
-    dismissedTriggerRef.current = null;
-    activeTriggerRef.current = null;
-    setTrigger(null);
+    dismissTriggerAtCurrentPosition();
     onSelectCommand?.(command);
     commands.focus();
   }
@@ -481,12 +498,7 @@ export function MarkdownComposer({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      const snap = controller.getTextSnapshot();
-      const state = controller.getState();
-      dismissedTriggerRef.current =
-        snap && state ? { snapshot: snap, row: state.cursor.row, column: state.cursor.column } : null;
-      activeTriggerRef.current = null;
-      setTrigger(null);
+      dismissTriggerAtCurrentPosition();
       commands.focus();
       return true;
     }

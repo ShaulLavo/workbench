@@ -831,6 +831,80 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(editorRec.text).toBe("@src/styles.css ");
   });
 
+  it("keeps a completed slash command without trailing space dismissed across syntax ticks so the next Enter submits", () => {
+    const selectedCommands: string[] = [];
+    const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
+    const host = mount(
+      <MarkdownComposer
+        defaultValue="/fi"
+        slashCommands={[{ id: "fix", name: "fix", description: "Fix issue", insertText: "/fix" }]}
+        onSelectCommand={(cmd) => selectedCommands.push(cmd.name)}
+        onSubmit={(payload) => submitted.push(payload)}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
+    act(() => {
+      editorRec.emitChange();
+    });
+    expect(host.querySelector('[data-testid="wb-composer-slash-menu"]')).not.toBeNull();
+
+    // Accept /fix (no trailing space) -> popup closes and records dismissal at the resulting snapshot + caret.
+    act(() => {
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(editorRec.text).toBe("/fix");
+    expect(selectedCommands).toEqual(["fix"]);
+    expect(host.querySelector('[data-testid="wb-composer-slash-menu"]')).toBeNull();
+
+    // Delayed syntax notification on the unchanged /fix snapshot must NOT reopen the slash menu.
+    act(() => {
+      editorRec.emitChange();
+    });
+    expect(host.querySelector('[data-testid="wb-composer-slash-menu"]')).toBeNull();
+
+    // Next Enter submits "/fix" instead of re-selecting the slash command.
+    act(() => {
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(selectedCommands).toEqual(["fix"]);
+    expect(submitted).toEqual([{ text: "/fix", mentions: [] }]);
+  });
+
+  it("emits onChange only when the text snapshot changes while still updating triggers on caret moves", () => {
+    const changes: string[] = [];
+    const host = mount(
+      <MarkdownComposer
+        defaultValue=""
+        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        onChange={(text) => changes.push(text)}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+
+    // Single edit emits once; repeated unchanged-snapshot notifications (e.g. syntax ticks) do not re-emit or materialize.
+    act(() => {
+      editorRec.setText("Draft @app end", { row: 0, column: 14 });
+    });
+    expect(changes).toEqual(["Draft @app end"]);
+    const readsAfterEdit = editorRec.materializeCalls;
+
+    act(() => {
+      editorRec.emitChange();
+    });
+    expect(changes).toEqual(["Draft @app end"]);
+    expect(editorRec.materializeCalls).toBe(readsAfterEdit);
+
+    // Moving the caret back onto "@app" with the same snapshot still opens the mention popup without re-emitting onChange.
+    act(() => {
+      editorRec.cursor = { row: 0, column: 10 };
+      editorRec.emitChange();
+    });
+    expect(changes).toEqual(["Draft @app end"]);
+    expect(editorRec.materializeCalls).toBe(readsAfterEdit);
+    expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).not.toBeNull();
+  });
+
   it("keeps the surface ref stable across ordinary rerenders without detaching Singapore", () => {
     const ref = createRef<MarkdownComposerHandle>();
     mount(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="First" />);
