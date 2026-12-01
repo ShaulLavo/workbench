@@ -721,7 +721,7 @@ export function MinReactCheck(props: {
     throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
 
-  // Fixture C2: Composer-only minimal peers (core, highlighting, markdown, react — no UI/diff/LSP/terminal peers)
+  // Fixture C2: Composer-only minimal peers at the declared peer floor (no UI/diff/LSP/terminal peers)
   writeFileSync(
     path.join(composerOnlyDir, "package.json"),
     JSON.stringify(
@@ -732,12 +732,12 @@ export function MinReactCheck(props: {
         dependencies: {
           "@shaulavo/workbench": `file:${tarballPath}`,
           "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
-          "@singapore-editor/core": catalogPin("@singapore-editor/core"),
-          "@singapore-editor/highlighting": catalogPin("@singapore-editor/highlighting"),
-          "@singapore-editor/markdown": catalogPin("@singapore-editor/markdown"),
-          "@singapore-editor/react": catalogPin("@singapore-editor/react"),
-          react: catalogPin("react"),
-          "react-dom": catalogPin("react-dom"),
+          "@singapore-editor/core": peerFloor["@singapore-editor/core"],
+          "@singapore-editor/highlighting": peerFloor["@singapore-editor/highlighting"],
+          "@singapore-editor/markdown": peerFloor["@singapore-editor/markdown"],
+          "@singapore-editor/react": peerFloor["@singapore-editor/react"],
+          react: peerFloor.react,
+          "react-dom": peerFloor["react-dom"],
         },
         devDependencies: {
           "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
@@ -749,6 +749,21 @@ export function MinReactCheck(props: {
     ),
   );
   run("bun", ["install", "--linker=isolated"], composerOnlyDir);
+  for (const name of [
+    "@singapore-editor/core",
+    "@singapore-editor/highlighting",
+    "@singapore-editor/markdown",
+    "@singapore-editor/react",
+    "react",
+    "react-dom",
+  ] as const) {
+    const installed = readPackage(path.join(composerOnlyDir, "node_modules", name));
+    if (installed.manifest.version !== peerFloor[name]) {
+      throw new Error(
+        `Composer-only fixture expected ${name}@${peerFloor[name]}, got ${installed.manifest.version}`,
+      );
+    }
+  }
   for (const absent of [
     "@base-ui/react",
     "@dnd-kit/core",

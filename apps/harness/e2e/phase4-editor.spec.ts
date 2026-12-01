@@ -551,6 +551,14 @@ for (const host of [
         "Check **bold** and @src/App.tsx",
       );
       await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
+
+      // Heading containing a mention inside a Markdown link preserves the visible mention in its accessible heading name.
+      await surface.click();
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("# [docs](@src/App.tsx)");
+      await expect(appChip).toBeVisible();
+      await expect(headingRow).toHaveText("[docs](@App.tsx)");
+      await expect(headingRow).toHaveAttribute("aria-label", "[docs](@App.tsx)");
     }
 
     expect(errors).toEqual([]);

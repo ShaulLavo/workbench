@@ -125,7 +125,7 @@ vi.mock("@singapore-editor/react", () => ({
 }));
 
 import { MarkdownComposer, type MarkdownComposerHandle } from "../composer/markdown-composer";
-import { isComposerEditorKeyTarget } from "../composer/projection";
+import { excludeOverlappingMarkdownGroups, isComposerEditorKeyTarget } from "../composer/projection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -785,5 +785,137 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       activeHost = null;
       fakeEditors.length = 0;
     }
+  });
+
+  it("derives heading accessible names from effective replacements when a heading contains a mention inside a link", () => {
+    const text = "# [docs](@src/App.tsx)\n## Plain heading";
+    const line0End = text.indexOf("\n");
+    const linkStart = 2;
+    const linkEnd = line0End;
+    const line1Start = line0End + 1;
+    // tree-sitter-md Kind constants: Heading=2, Link=16, HeadingMark=32, LinkText=39.
+    const records = new Uint32Array([
+      0,
+      line0End,
+      2,
+      1,
+      0,
+      1,
+      32,
+      1,
+      linkStart,
+      linkEnd,
+      16,
+      0,
+      linkStart + 1,
+      linkStart + 5,
+      39,
+      0,
+      line1Start,
+      text.length,
+      2,
+      2,
+      line1Start,
+      line1Start + 2,
+      32,
+      2,
+    ]);
+    const textSnapshot = createStringTextSnapshot(text);
+
+    mount(
+      <MarkdownComposer
+        defaultValue={text}
+        presentation="reveal"
+        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    let mdProvider: EditorInlineReplacementProvider | null = null;
+    let headingProvider: { createContribution: (view: unknown) => unknown } | null = null;
+    editorRec.plugins[2]!.activate({
+      ...createTestPluginContext(),
+      registerInlineReplacementProvider(provider) {
+        mdProvider = provider;
+        return { dispose() {} };
+      },
+      registerViewContribution(provider) {
+        headingProvider = provider as unknown as { createContribution: (view: unknown) => unknown };
+        return { dispose() {} };
+      },
+    });
+    expect(mdProvider).not.toBeNull();
+    expect(headingProvider).not.toBeNull();
+
+    mdProvider!({
+      textSnapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: records },
+      selections: [],
+    });
+
+    const row0El = document.createElement("div");
+    const row1El = document.createElement("div");
+    const controller = new AbortController();
+    const contribution = headingProvider!.createContribution({
+      getRowPresentation(rowIndex: number) {
+        const element = rowIndex === 0 ? row0El : row1El;
+        return { element, signal: controller.signal, dispose() {} };
+      },
+    }) as {
+      captureDocumentHeadings: (
+        source: ReturnType<typeof createStringTextSnapshot>,
+      ) => ReadonlyMap<number, { readonly level: number; readonly name: string; readonly id: string }> | null;
+      update: (snapshot: unknown, kind: string) => void;
+      dispose: () => void;
+    };
+
+    const headings = contribution.captureDocumentHeadings(textSnapshot);
+    expect(headings?.get(0)?.name).toBe("[docs](@App.tsx)");
+    expect(headings?.get(1)?.name).toBe("Plain heading");
+
+    contribution.update(
+      {
+        textSnapshot,
+        visibleRows: [
+          { index: 0, bufferRow: 0, primaryText: true, firstWrapSegment: true },
+          { index: 1, bufferRow: 1, primaryText: true, firstWrapSegment: true },
+        ],
+      },
+      "content",
+    );
+    expect(row0El.getAttribute("role")).toBe("heading");
+    expect(row0El.getAttribute("aria-label")).toBe("[docs](@App.tsx)");
+    expect(row1El.getAttribute("aria-label")).toBe("Plain heading");
+    contribution.dispose();
+  });
+
+  it("filters overlapping Markdown groups cleanly across large sorted mention lists", () => {
+    const count = 2000;
+    const mentions = Array.from({ length: count }, (_, idx) => ({
+      id: `m-${idx}`,
+      startIndex: idx * 20 + 2,
+      endIndex: idx * 20 + 12,
+      text: `@f${idx}`,
+      reveal: "never" as const,
+      atomic: true,
+    }));
+    const specs = Array.from({ length: count }, (_, idx) => {
+      const overlaps = idx % 2 === 0;
+      const startIndex = overlaps ? idx * 20 + 1 : idx * 20 + 14;
+      const endIndex = overlaps ? idx * 20 + 13 : idx * 20 + 18;
+      return {
+        id: `s-${idx}`,
+        groupId: `g-${idx}`,
+        startIndex,
+        endIndex,
+        text: "",
+      };
+    });
+
+    const filtered = excludeOverlappingMarkdownGroups(specs, mentions);
+    expect(filtered).toHaveLength(count / 2);
+    expect(filtered[0]?.id).toBe("s-1");
+    expect(filtered.at(-1)?.id).toBe(`s-${count - 1}`);
   });
 });
