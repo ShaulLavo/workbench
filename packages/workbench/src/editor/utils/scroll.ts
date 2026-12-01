@@ -1,5 +1,4 @@
-import type { EditorScrollPosition } from "@singapore-editor/core/editor";
-import type { EditorViewSnapshot } from "@singapore-editor/core/extensions";
+import type { EditorScrollPosition, EditorViewSnapshot } from "@singapore-editor/dom";
 
 /** Extracts `{ left, top }` scroll offsets from a Singapore `EditorViewSnapshot`. */
 export function scrollPositionFromSnapshot(snapshot: EditorViewSnapshot | null): EditorScrollPosition | null {

@@ -1,4 +1,11 @@
+import type { BrowserDispatcher, FocusNode } from "@shaulavo/hotkeys";
+
 export type HotkeyScope = "workbench" | "tree" | "editor" | "terminal" | "preview" | "overlay";
+
+export interface TerminalHotkeyParentScope {
+  readonly dispatcher: BrowserDispatcher;
+  readonly parent: FocusNode<KeyboardEvent>;
+}
 
 export interface WorkbenchCommand {
   readonly id: string;
@@ -15,5 +22,5 @@ export interface HotkeyAdapter {
   getBindings(commandId: string): readonly string[];
   formatHint(commandId: string): string | undefined;
   isTextEntryTarget(target: EventTarget | null): boolean;
-  getTerminalParentScope?(): unknown;
+  getTerminalParentScope?(): TerminalHotkeyParentScope | undefined;
 }

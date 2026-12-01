@@ -2,7 +2,7 @@ import { useState, type DragEvent, type MouseEvent, type PointerEvent, type Reac
 import type { GitStatusCode } from "../../core/index";
 import { FileTypeIcon, StrokeIcon } from "../../icons/react";
 import { cx, InlineRenameInput } from "../../ui/index";
-import type { TreeDraftRow, TreeEntryRow, TreeStatusRow } from "../tree-model";
+import type { SelectionPillEdge, TreeDraftRow, TreeEntryRow, TreeStatusRow } from "../tree-model";
 import { entryNameProblemMessage, renameSelection, splitFilename, validateEntryName } from "../paths";
 
 const GIT_BADGE_LETTER: Readonly<Record<GitStatusCode, string>> = {
@@ -17,6 +17,9 @@ const GIT_BADGE_LETTER: Readonly<Record<GitStatusCode, string>> = {
 
 export interface FileTreeRowProps {
   readonly row: TreeEntryRow;
+  readonly selected: boolean;
+  readonly focused: boolean;
+  readonly selectionEdge?: SelectionPillEdge;
   readonly activeParentPath: string | undefined;
   readonly dropTargetDirectory: string | undefined;
   readonly dropTargetSegment: string | undefined;
@@ -63,6 +66,9 @@ export interface FileTreeRowProps {
 /** Renders one virtualized file or folder row with indent guides, compact segments, git status, and inline rename. */
 export function FileTreeRow({
   row,
+  selected,
+  focused,
+  selectionEdge,
   activeParentPath,
   dropTargetDirectory,
   dropTargetSegment,
@@ -203,7 +209,7 @@ export function FileTreeRow({
       role="treeitem"
       aria-label={accessibleName}
       aria-level={row.depth + 1}
-      aria-selected={row.selected}
+      aria-selected={selected}
       aria-current={active ? "true" : undefined}
       aria-expanded={isDirectory ? row.expanded : undefined}
       tabIndex={isTabStop ? 0 : -1}
@@ -214,11 +220,11 @@ export function FileTreeRow({
       data-wb-tree-row=""
       data-path={row.path}
       data-kind={row.kind}
-      data-selected={row.selected ? "true" : "false"}
+      data-selected={selected ? "true" : "false"}
       data-active={active ? "true" : undefined}
       data-loading={loading ? "true" : undefined}
-      data-selection-edge={row.selectionEdge}
-      data-focused={row.focused ? "true" : "false"}
+      data-selection-edge={selectionEdge}
+      data-focused={focused ? "true" : "false"}
       data-ignored={row.ignored ? "true" : undefined}
       data-context-only={row.contextOnly ? "true" : undefined}
       data-drop-target={isDropHighlight ? "true" : undefined}

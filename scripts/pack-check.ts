@@ -239,7 +239,7 @@ function verifyDistExternalImports(pkgRoot: string): void {
     ["tree/index.js", ["react"]],
     ["preview/index.js", ["react"]],
     ["terminal/index.js", ["react", "ghostty-webgpu", "ghostty-webgpu/hotkeys"]],
-    ["editor/index.js", ["react", "@singapore-editor/core/editor"]],
+    ["editor/index.js", ["react", "@singapore-editor/core", "@singapore-editor/dom"]],
     ["editor/groups/index.js", ["react", "@dnd-kit/core", "@dnd-kit/sortable"]],
     ["editor/lsp/index.js", ["react"]],
     ["editor/composer/index.js", ["react", "@singapore-editor/highlighting", "@singapore-editor/markdown"]],
@@ -285,7 +285,7 @@ function verifyDistExternalImports(pkgRoot: string): void {
     "@dnd-kit/core",
     "@singapore-editor/diff",
     "@singapore-editor/markdown",
-    "@singapore-editor/lsp-plugin",
+    "@singapore-editor/lsp",
   ]) {
     if (Array.from(editorSpecs).some((spec) => spec === forbidden || spec.startsWith(`${forbidden}/`))) {
       throw new Error(`editor/index.js must not reach optional subpath dependency ${forbidden}`);
@@ -686,6 +686,7 @@ export function MinReactCheck(props: {
           "@base-ui/react": catalogPin("@base-ui/react"),
           "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
           "@singapore-editor/core": catalogPin("@singapore-editor/core"),
+          "@singapore-editor/dom": catalogPin("@singapore-editor/dom"),
           "@singapore-editor/find": catalogPin("@singapore-editor/find"),
           "@singapore-editor/gutters": catalogPin("@singapore-editor/gutters"),
           "@singapore-editor/highlighting": catalogPin("@singapore-editor/highlighting"),
@@ -709,7 +710,6 @@ export function MinReactCheck(props: {
     "@dnd-kit/sortable",
     "@dnd-kit/utilities",
     "@singapore-editor/lsp",
-    "@singapore-editor/lsp-plugin",
     "@singapore-editor/markdown",
     "ghostty-webgpu",
   ]) {
@@ -733,6 +733,7 @@ export function MinReactCheck(props: {
           "@shaulavo/workbench": `file:${tarballPath}`,
           "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
           "@singapore-editor/core": peerFloor["@singapore-editor/core"],
+          "@singapore-editor/dom": peerFloor["@singapore-editor/dom"],
           "@singapore-editor/highlighting": peerFloor["@singapore-editor/highlighting"],
           "@singapore-editor/markdown": peerFloor["@singapore-editor/markdown"],
           "@singapore-editor/react": peerFloor["@singapore-editor/react"],
@@ -772,7 +773,6 @@ export function MinReactCheck(props: {
     "@singapore-editor/find",
     "@singapore-editor/gutters",
     "@singapore-editor/lsp",
-    "@singapore-editor/lsp-plugin",
     "@singapore-editor/plugin-ui",
     "ghostty-webgpu",
   ]) {

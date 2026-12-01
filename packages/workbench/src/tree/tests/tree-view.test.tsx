@@ -2281,4 +2281,50 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(host.querySelector('[data-testid="wb-tree-row-needle-empty"]')).toBe(emptyDirEl);
     expect(document.activeElement).toBe(emptyDirEl);
   });
+
+  it("returns filter-bar ArrowDown focus to the focused entry when visible and falls back to the first entry when filtered out", () => {
+    const model = new FileTreeModel({
+      paths: ["alpha.ts", "beta.ts", "gamma.ts"],
+    });
+    const host = mount(<FileTreeView model={model} showFilter />);
+    act(() => {
+      model.select("beta.ts", "replace", "keyboard");
+    });
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Filter files"]')!;
+    act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(model.getSnapshot().focusedPath).toBe("beta.ts");
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="wb-tree-row-beta.ts"]'));
+
+    // Filter out beta.ts so only gamma.ts remains; ArrowDown falls back to the first visible entry.
+    act(() => {
+      model.setFilter("gamma");
+    });
+    act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(model.getSnapshot().focusedPath).toBe("gamma.ts");
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="wb-tree-row-gamma.ts"]'));
+
+    // Escape on a populated filter clears it first (keeping focus in the input); Escape on an empty filter returns focus to the visible focused row.
+    act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(model.getSnapshot().filter).toBe("");
+    expect(document.activeElement).toBe(input);
+
+    act(() => {
+      model.select("beta.ts", "replace", "keyboard");
+    });
+    act(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(model.getSnapshot().focusedPath).toBe("beta.ts");
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="wb-tree-row-beta.ts"]'));
+  });
 });

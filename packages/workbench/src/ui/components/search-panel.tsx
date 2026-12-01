@@ -1,6 +1,6 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { resolveActivationFocus, type ActivationFocusDecision } from "../../core/index";
-import { FileTypeIcon } from "../../icons/react";
+import { FileTypeIcon, StrokeIcon } from "../../icons/react";
 import { cx } from "../utils/cx";
 import { resolveListboxKeyAction } from "../utils/listbox";
 import { FilterField, type FilterFieldHandle } from "./filter-field";
@@ -11,6 +11,8 @@ export interface SearchQueryOptions {
   readonly caseSensitive: boolean;
   readonly wholeWord: boolean;
   readonly regex: boolean;
+  readonly includePattern?: string;
+  readonly excludePattern?: string;
 }
 
 export interface SearchMatch {
@@ -32,9 +34,25 @@ export interface SearchPanelProps {
   readonly pending?: boolean;
   readonly error?: string;
   readonly placeholder?: string;
+  /** Show include/exclude file-filter inputs when `onOptionsChange` is provided. */
+  readonly showFileFilters?: boolean;
+  /** Group matches under collapsible per-file headers inside the virtualized list. */
+  readonly groupByFile?: boolean;
+  /** Optional custom summary string (e.g., `"42 results in 7 files"`). */
+  readonly summary?: string;
   readonly onSelectMatch: (match: SearchMatch, focus: ActivationFocusDecision) => void;
   readonly className?: string;
 }
+
+type SearchListItem =
+  | {
+      readonly kind: "file";
+      readonly id: string;
+      readonly path: string;
+      readonly count: number;
+      readonly collapsed: boolean;
+    }
+  | { readonly kind: "match"; readonly id: string; readonly match: SearchMatch };
 
 function renderSnippet(match: SearchMatch) {
   const { preview, matchStart, matchLength } = match;
@@ -52,7 +70,36 @@ function renderSnippet(match: SearchMatch) {
   );
 }
 
-/** Workspace search panel with regex/case/word toggles, file icons, keyboard handoff, and virtualized match rows. */
+function buildSearchListItems(
+  matches: readonly SearchMatch[],
+  groupByFile: boolean,
+  collapsedFiles: ReadonlySet<string>,
+): readonly SearchListItem[] {
+  if (!groupByFile) {
+    return matches.map((match) => ({ kind: "match", id: match.id, match }));
+  }
+  const byFile = new Map<string, SearchMatch[]>();
+  for (const match of matches) {
+    let list = byFile.get(match.path);
+    if (!list) {
+      list = [];
+      byFile.set(match.path, list);
+    }
+    list.push(match);
+  }
+  const items: SearchListItem[] = [];
+  for (const [path, fileMatches] of byFile) {
+    const collapsed = collapsedFiles.has(path);
+    items.push({ kind: "file", id: `\0file:${path}`, path, count: fileMatches.length, collapsed });
+    if (collapsed) continue;
+    for (const match of fileMatches) {
+      items.push({ kind: "match", id: match.id, match });
+    }
+  }
+  return items;
+}
+
+/** Workspace search panel with regex/case/word toggles, optional file filters, file grouping, and virtualized rows. */
 export function SearchPanel({
   query,
   onQueryChange,
@@ -62,10 +109,14 @@ export function SearchPanel({
   pending = false,
   error,
   placeholder = "Search workspace…",
+  showFileFilters = false,
+  groupByFile = false,
+  summary,
   onSelectMatch,
   className,
 }: SearchPanelProps) {
   const [activeIndex, setActiveIndex] = useState(0);
+  const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(() => new Set());
   const [focusRequest, setFocusRequest] = useState<{ readonly index: number; readonly seq: number } | null>(
     null,
   );
@@ -77,8 +128,26 @@ export function SearchPanel({
     regex: false,
   };
 
-  function toggleOption(key: keyof SearchQueryOptions): void {
+  const listItems = useMemo(
+    () => buildSearchListItems(matches, groupByFile, collapsedFiles),
+    [matches, groupByFile, collapsedFiles],
+  );
+
+  function toggleBooleanOption(key: "caseSensitive" | "wholeWord" | "regex"): void {
     onOptionsChange?.({ ...currentOptions, [key]: !currentOptions[key] });
+  }
+
+  function updatePatternOption(key: "includePattern" | "excludePattern", value: string): void {
+    onOptionsChange?.({ ...currentOptions, [key]: value });
+  }
+
+  function toggleFileCollapsed(path: string): void {
+    setCollapsedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
   }
 
   function requestRowFocus(index: number): void {
@@ -87,7 +156,7 @@ export function SearchPanel({
   }
 
   function handleArrowDownFromInput(): void {
-    if (matches.length === 0) return;
+    if (listItems.length === 0) return;
     requestRowFocus(0);
   }
 
@@ -105,7 +174,7 @@ export function SearchPanel({
     }
     const action = resolveListboxKeyAction({
       key: event.key,
-      count: matches.length,
+      count: listItems.length,
       activeIndex: index,
       loop: false,
     });
@@ -115,7 +184,12 @@ export function SearchPanel({
     }
   }
 
-  const detail = query ? `${matches.length} ${matches.length === 1 ? "result" : "results"}` : undefined;
+  const safeActiveIndex = listItems.length === 0 ? 0 : Math.min(activeIndex, listItems.length - 1);
+  const defaultDetail = query
+    ? `${matches.length} ${matches.length === 1 ? "result" : "results"}`
+    : undefined;
+  const detail = summary ?? defaultDetail;
+
   const subheader = (
     <div className="wb-search-bar">
       <FilterField
@@ -134,7 +208,7 @@ export function SearchPanel({
                 aria-label="Match case"
                 aria-pressed={currentOptions.caseSensitive}
                 data-active={currentOptions.caseSensitive ? "true" : "false"}
-                onClick={() => toggleOption("caseSensitive")}
+                onClick={() => toggleBooleanOption("caseSensitive")}
               >
                 Aa
               </button>
@@ -144,7 +218,7 @@ export function SearchPanel({
                 aria-label="Match whole word"
                 aria-pressed={currentOptions.wholeWord}
                 data-active={currentOptions.wholeWord ? "true" : "false"}
-                onClick={() => toggleOption("wholeWord")}
+                onClick={() => toggleBooleanOption("wholeWord")}
               >
                 W
               </button>
@@ -154,7 +228,7 @@ export function SearchPanel({
                 aria-label="Use regular expression"
                 aria-pressed={currentOptions.regex}
                 data-active={currentOptions.regex ? "true" : "false"}
-                onClick={() => toggleOption("regex")}
+                onClick={() => toggleBooleanOption("regex")}
               >
                 .*
               </button>
@@ -162,6 +236,28 @@ export function SearchPanel({
           ) : null
         }
       />
+      {showFileFilters && onOptionsChange ? (
+        <div className="wb-search-file-filters">
+          <input
+            type="text"
+            className="wb-search-file-input"
+            aria-label="Files to include"
+            placeholder="Files to include (e.g. src/**)"
+            value={currentOptions.includePattern ?? ""}
+            data-testid="wb-search-include"
+            onChange={(event) => updatePatternOption("includePattern", event.currentTarget.value)}
+          />
+          <input
+            type="text"
+            className="wb-search-file-input"
+            aria-label="Files to exclude"
+            placeholder="Files to exclude (e.g. *.test.ts)"
+            value={currentOptions.excludePattern ?? ""}
+            data-testid="wb-search-exclude"
+            onChange={(event) => updatePatternOption("excludePattern", event.currentTarget.value)}
+          />
+        </div>
+      ) : null}
     </div>
   );
 
@@ -190,50 +286,96 @@ export function SearchPanel({
       }
       className={cx("wb-search-panel", className)}
     >
-      {matches.length === 0 ? (
+      {listItems.length === 0 ? (
         <div className="wb-pane-state">
           <span>Type to search across files</span>
         </div>
       ) : (
         <VirtualList
-          items={matches}
+          items={listItems}
           getKey={(item) => item.id}
-          activeIndex={activeIndex}
-          estimateSize={(_item, _idx, rowHeight) => Math.max(rowHeight, 42)}
+          activeIndex={safeActiveIndex}
+          estimateSize={(item, _idx, rowHeight) =>
+            item.kind === "file" ? Math.max(rowHeight, 28) : Math.max(rowHeight, groupByFile ? 28 : 42)
+          }
           initialRect={{ width: 320, height: 320 }}
           className="wb-search-results"
-          renderRow={(match, index) => (
-            <button
-              ref={
-                focusRequest && focusRequest.index === index
-                  ? (node) => {
-                      if (!node) return;
-                      node.focus();
-                      setFocusRequest((current) =>
-                        current && current.seq === focusRequest.seq ? null : current,
-                      );
-                    }
-                  : undefined
-              }
-              type="button"
-              className="wb-search-row"
-              tabIndex={index === activeIndex ? 0 : -1}
-              data-active={index === activeIndex ? "true" : "false"}
-              data-testid={`wb-search-match-${match.id}`}
-              title={`${match.path}:${match.line}:${match.column}`}
-              onKeyDown={(event) => handleResultKeyDown(event, index)}
-              onClick={(event) => handleMatchClick(match, index, event)}
-            >
-              <span className="wb-search-row-header">
-                <FileTypeIcon entry={{ name: match.path, type: "file" }} />
-                <span className="wb-search-path">{match.path}</span>
-                <span className="wb-search-loc">
-                  {match.line}:{match.column}
-                </span>
-              </span>
-              <span className="wb-search-preview">{renderSnippet(match)}</span>
-            </button>
-          )}
+          renderRow={(item, index) => {
+            const attachFocus =
+              focusRequest && focusRequest.index === index
+                ? (node: HTMLButtonElement | null) => {
+                    if (!node) return;
+                    node.focus();
+                    setFocusRequest((current) =>
+                      current && current.seq === focusRequest.seq ? null : current,
+                    );
+                  }
+                : undefined;
+
+            if (item.kind === "file") {
+              return (
+                <button
+                  ref={attachFocus}
+                  type="button"
+                  className="wb-search-file-header"
+                  tabIndex={index === safeActiveIndex ? 0 : -1}
+                  aria-expanded={!item.collapsed}
+                  data-active={index === safeActiveIndex ? "true" : "false"}
+                  data-collapsed={item.collapsed ? "true" : "false"}
+                  data-testid={`wb-search-file-${item.path}`}
+                  title={item.path}
+                  onKeyDown={(event) => handleResultKeyDown(event, index)}
+                  onClick={() => {
+                    setActiveIndex(index);
+                    toggleFileCollapsed(item.path);
+                  }}
+                >
+                  <span
+                    className="wb-search-file-chevron"
+                    data-expanded={item.collapsed ? undefined : "true"}
+                  >
+                    <StrokeIcon name="chevron" />
+                  </span>
+                  <FileTypeIcon entry={{ name: item.path, type: "file" }} />
+                  <span className="wb-search-path">{item.path}</span>
+                  <span className="wb-search-file-count">{item.count}</span>
+                </button>
+              );
+            }
+
+            const { match } = item;
+            return (
+              <button
+                ref={attachFocus}
+                type="button"
+                className={cx("wb-search-row", groupByFile && "wb-search-row-grouped")}
+                tabIndex={index === safeActiveIndex ? 0 : -1}
+                data-active={index === safeActiveIndex ? "true" : "false"}
+                data-testid={`wb-search-match-${match.id}`}
+                title={`${match.path}:${match.line}:${match.column}`}
+                onKeyDown={(event) => handleResultKeyDown(event, index)}
+                onClick={(event) => handleMatchClick(match, index, event)}
+              >
+                {groupByFile ? (
+                  <span className="wb-search-row-line">
+                    <span className="wb-search-loc">{match.line}</span>
+                    <span className="wb-search-preview">{renderSnippet(match)}</span>
+                  </span>
+                ) : (
+                  <>
+                    <span className="wb-search-row-header">
+                      <FileTypeIcon entry={{ name: match.path, type: "file" }} />
+                      <span className="wb-search-path">{match.path}</span>
+                      <span className="wb-search-loc">
+                        {match.line}:{match.column}
+                      </span>
+                    </span>
+                    <span className="wb-search-preview">{renderSnippet(match)}</span>
+                  </>
+                )}
+              </button>
+            );
+          }}
         />
       )}
     </ToolPane>

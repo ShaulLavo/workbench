@@ -24,6 +24,13 @@ export interface CommandPaletteProps {
   readonly commands?: readonly WorkbenchCommand[];
   readonly items?: readonly CommandPaletteItem[];
   readonly hotkeys?: Pick<HotkeyAdapter, "formatHint">;
+  /** Optional controlled query string. When omitted, `CommandPalette` manages its own query state. */
+  readonly query?: string;
+  readonly onQueryChange?: (query: string) => void;
+  /** Optional seed query applied whenever an uncontrolled palette opens. */
+  readonly initialQuery?: string;
+  /** Set `false` when the caller already filters and ranks `items` externally. Defaults to `true`. */
+  readonly filterItems?: boolean;
   /** Optional revision token from a mutable command registry to force availability re-evaluation while open. */
   readonly availabilityKey?: unknown;
   readonly placeholder?: string;
@@ -46,6 +53,7 @@ function matchesQuery(item: CommandPaletteItem, query: string): boolean {
 function collectVisibleItems(
   open: boolean,
   query: string,
+  filterItems: boolean,
   availabilityKey: unknown,
   items: readonly CommandPaletteItem[] | undefined,
   commands: readonly WorkbenchCommand[] | undefined,
@@ -70,7 +78,7 @@ function collectVisibleItems(
   for (const item of source) {
     if (item.disabled) continue;
     if (item.isEnabled && !item.isEnabled()) continue;
-    if (!matchesQuery(item, query)) continue;
+    if (filterItems && !matchesQuery(item, query)) continue;
     visible.push(item);
   }
   return visible;
@@ -78,8 +86,8 @@ function collectVisibleItems(
 
 /**
  * Keyboard-driven command palette built on Base UI `Dialog` and portaled into the active theme
- * scope. Re-evaluates command availability on open, query change, and dispatch, and scrolls the
- * active option into view during keyboard navigation.
+ * scope. Supports optional controlled queries and caller-ranked items, re-evaluates command
+ * availability on open/query/dispatch, and scrolls the active option into view.
  */
 export function CommandPalette({
   open,
@@ -87,19 +95,33 @@ export function CommandPalette({
   commands,
   items,
   hotkeys,
+  query: controlledQuery,
+  onQueryChange,
+  initialQuery,
+  filterItems = true,
   availabilityKey,
   placeholder = "Type a command…",
   emptyLabel = "No matching commands",
   title = "Command palette",
   portalContainer,
 }: CommandPaletteProps) {
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState(initialQuery ?? "");
+  const [wasOpen, setWasOpen] = useState(open);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listId = useId();
   const container = useWorkbenchPortalContainer(portalContainer);
 
-  const filtered = collectVisibleItems(open, query, availabilityKey, items, commands, hotkeys);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    setActiveIndex(0);
+    if (controlledQuery === undefined) {
+      setInternalQuery(open ? (initialQuery ?? "") : "");
+    }
+  }
+
+  const query = controlledQuery ?? internalQuery;
+  const filtered = collectVisibleItems(open, query, filterItems, availabilityKey, items, commands, hotkeys);
   const safeActiveIndex = filtered.length === 0 ? -1 : Math.min(activeIndex, filtered.length - 1);
   const activeOptionId = safeActiveIndex >= 0 ? `${listId}-opt-${safeActiveIndex}` : undefined;
 
@@ -109,7 +131,9 @@ export function CommandPalette({
   }, [open, activeOptionId]);
 
   function handleOpenChange(nextOpen: boolean): void {
-    setQuery("");
+    if (controlledQuery === undefined) {
+      setInternalQuery(nextOpen ? (initialQuery ?? "") : "");
+    }
     setActiveIndex(0);
     onOpenChange(nextOpen);
   }
@@ -160,7 +184,9 @@ export function CommandPalette({
               value={query}
               data-testid="wb-command-palette-input"
               onChange={(event) => {
-                setQuery(event.currentTarget.value);
+                const next = event.currentTarget.value;
+                if (controlledQuery === undefined) setInternalQuery(next);
+                onQueryChange?.(next);
                 setActiveIndex(0);
               }}
               onKeyDown={handleKeyDown}

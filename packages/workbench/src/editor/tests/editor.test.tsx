@@ -20,9 +20,8 @@ import {
   createEditorViewSession,
   createSelectionSet,
   createStringTextSnapshot,
-} from "@singapore-editor/core/document";
-import type { Editor } from "@singapore-editor/core/editor";
-import type { EditorInlineReplacementProvider, EditorViewSnapshot } from "@singapore-editor/core/extensions";
+} from "@singapore-editor/core";
+import type { Editor, EditorInlineReplacementProvider, EditorViewSnapshot } from "@singapore-editor/dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildWorkbenchEditorTheme,
@@ -41,8 +40,11 @@ import {
 } from "../index";
 import {
   computeIncrementalUtf8Delta,
+  getDirtyDocumentSnapshots,
   getDocumentDraft,
+  isDraftEntryDirty,
   loadDocumentDraft,
+  lockDocumentPaths,
   persistDocumentDraft,
   resolveDocumentConflict,
   seedDocumentDraft,
@@ -1851,6 +1853,453 @@ describe("@shaulavo/workbench-editor", () => {
       expect(theme.syntax?.variable).toBe("oklch(0.88 0.04 260)");
     } finally {
       host.remove();
+    }
+  });
+
+  it("handles durable:false promotion, self-echo conflict clearing, newer guest conflict preservation, and onDurableSave", async () => {
+    const conflicts = new Map<
+      string,
+      Subscribable<DocumentConflict | undefined> & { set(v: DocumentConflict | undefined): void }
+    >();
+    const getConflict = (id: string) => {
+      let store = conflicts.get(id);
+      if (!store) {
+        let value: DocumentConflict | undefined;
+        const listeners = new Set<() => void>();
+        store = {
+          getSnapshot: () => value,
+          subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          set(next) {
+            value = next;
+            for (const listener of listeners) listener();
+          },
+        };
+        conflicts.set(id, store);
+      }
+      return store;
+    };
+
+    const promoted: Array<readonly [string, string]> = [];
+    const durableSaves: Array<readonly [string, number]> = [];
+    const saveCalls: Array<{ readonly id: string; readonly expected: string | undefined }> = [];
+    let mode: "fail-checkpoint-echo" | "fail-checkpoint-guest-conflict" | "succeed" = "fail-checkpoint-echo";
+
+    const adapter: EditorDocumentAdapter = {
+      getConflict,
+      loadDocument: async (id) =>
+        id === "\0detached/a.ts"
+          ? {
+              text: "",
+              revision: undefined,
+              byteLength: 0,
+              missing: true,
+              recoveredDraft: { text: "recovered", baseRevision: undefined },
+            }
+          : undefined,
+      saveDocument: async (id, text, expected) => {
+        saveCalls.push({ id, expected });
+        if (mode === "fail-checkpoint-echo") {
+          // Simulate watch notification echoing our own live appliedVersion ("v2") while checkpoint fails.
+          getConflict("a (draft).ts").set({ documentId: "a (draft).ts", diskText: text, diskRevision: "v2" });
+          return {
+            written: true,
+            nextRevision: "v2",
+            durable: false,
+            durabilityError: "QuotaExceededError",
+            savedDocumentId: "a (draft).ts",
+          };
+        }
+        if (mode === "fail-checkpoint-guest-conflict") {
+          // Simulate a genuinely newer guest write ("v4") arriving while checkpoint fails at "v3".
+          getConflict(id).set({ documentId: id, diskText: "guest-text", diskRevision: "v4" });
+          return {
+            written: true,
+            nextRevision: "v3",
+            durable: false,
+            durabilityError: "QuotaExceededError",
+          };
+        }
+        return { written: true, nextRevision: "v5", durable: true };
+      },
+      onDocumentPromoted: (from, to) => promoted.push([from, to]),
+      onDurableSave: (id, rev) => durableSaves.push([id, rev]),
+    };
+
+    const stop = subscribeDocumentDraft(adapter, "\0detached/a.ts", () => {});
+    const stopPromoted = subscribeDocumentDraft(adapter, "a (draft).ts", () => {});
+    try {
+      const draft = (await loadDocumentDraft(adapter, "\0detached/a.ts"))!;
+      expect(draft.missing).toBe(true);
+      expect(draft.hasBuffer).toBe(true);
+      expect(draft.conflict).toBeUndefined();
+      expect(isDraftEntryDirty(draft)).toBe(true);
+      expect(getDirtyDocumentSnapshots(adapter)).toHaveLength(1);
+
+      // Autosave skips missing drafts.
+      await expect(persistDocumentDraft(adapter, "\0detached/a.ts", { autosave: true })).resolves.toEqual({
+        status: "skipped",
+      });
+      expect(saveCalls).toHaveLength(0);
+
+      // Explicit save promotes to "a (draft).ts" even on durable:false, advances revision to "v2", clears self-echo conflict, keeps unconfirmed/dirty.
+      await expect(persistDocumentDraft(adapter, "\0detached/a.ts")).resolves.toEqual({
+        status: "saved",
+        durable: false,
+        documentId: "a (draft).ts",
+      });
+      expect(promoted).toEqual([["\0detached/a.ts", "a (draft).ts"]]);
+      expect(getDocumentDraft(adapter, "\0detached/a.ts")).toBeUndefined();
+      expect(getDocumentDraft(adapter, "a (draft).ts")).toBe(draft);
+      expect(draft.revision).toBe("v2");
+      expect(draft.missing).toBe(false);
+      expect(draft.conflict).toBeUndefined();
+      expect(draft.unconfirmed).toBe(true);
+      expect(draft.error?.message).toBe("QuotaExceededError");
+      expect(durableSaves).toEqual([]);
+
+      // Retry Save runs CAS against "v2"; if a genuinely newer guest write ("v4") arrives during checkpoint failure, conflict survives.
+      mode = "fail-checkpoint-guest-conflict";
+      await persistDocumentDraft(adapter, "a (draft).ts");
+      expect(saveCalls[1]).toEqual({ id: "a (draft).ts", expected: "v2" });
+      expect(draft.revision).toBe("v3");
+      expect(draft.conflict?.diskRevision).toBe("v4");
+
+      // Keep Mine against "v4" succeeds durably and calls onDurableSave with the saved buffer revision.
+      mode = "succeed";
+      await expect(
+        resolveDocumentConflict(adapter, "a (draft).ts", draft.conflict!, "keep-mine"),
+      ).resolves.toEqual({
+        status: "saved",
+      });
+      expect(saveCalls[2]).toEqual({ id: "a (draft).ts", expected: "v4" });
+      expect(draft.revision).toBe("v5");
+      expect(draft.unconfirmed).toBe(false);
+      expect(isDraftEntryDirty(draft)).toBe(false);
+      expect(durableSaves).toEqual([["a (draft).ts", draft.buffer.getRevision()]]);
+      expect(getDirtyDocumentSnapshots(adapter)).toEqual([]);
+    } finally {
+      stop();
+      stopPromoted();
+    }
+  });
+
+  it("serializes overlapping moves, saves, Keep Mine, and loads via lockDocumentPaths and follows renamed entries", async () => {
+    const savedOrder: Array<readonly [string, string | undefined]> = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      loadDocument: async (id) => ({ text: `disk:${id}`, revision: "v1", byteLength: 8 }),
+      saveDocument: async (id, _text, expected) => {
+        savedOrder.push([id, expected]);
+        return { written: true, nextRevision: "v-saved" };
+      },
+    };
+
+    const stopA = subscribeDocumentDraft(adapter, "src/a.ts", () => {});
+    const stopB = subscribeDocumentDraft(adapter, "dst/a.ts", () => {});
+    try {
+      const moving = seedDocumentDraft(adapter, "src/a.ts", { text: "alpha", revision: "v1", byteLength: 5 });
+      const displacedTarget = seedDocumentDraft(adapter, "dst/a.ts", {
+        text: "target-old",
+        revision: "v9",
+        byteLength: 10,
+      });
+      // Make destination dirty so moving src -> dst displaces it instead of dropping edits.
+      const snap = displacedTarget.buffer.getSnapshot();
+      displacedTarget.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, 0)]), [
+        { from: 0, to: 0, text: "dirty-" },
+      ]);
+
+      const lock1 = await lockDocumentPaths(adapter, ["src", "dst"]);
+
+      // Queue an overlapping second move and a save of src/a.ts while lock1 is held.
+      let secondLockAcquired = false;
+      const lock2Promise = lockDocumentPaths(adapter, ["dst", "final"]).then((h) => {
+        secondLockAcquired = true;
+        return h;
+      });
+      const queuedSave = persistDocumentDraft(adapter, "src/a.ts");
+      await Promise.resolve();
+      expect(secondLockAcquired).toBe(false);
+      expect(savedOrder).toEqual([]);
+
+      const result = lock1.commitRename(
+        "src",
+        "dst",
+        new Map([["dst/a.ts", { kind: "unchanged", revision: "v2" }]]),
+      );
+      expect(result.renamed).toEqual([{ from: "src/a.ts", to: "dst/a.ts" }]);
+      expect(result.displaced).toHaveLength(1);
+      const displacedId = result.displaced[0]!.to;
+      expect(displacedId.startsWith("\0displaced:")).toBe(true);
+      expect(getDocumentDraft(adapter, displacedId)?.missing).toBe(true);
+      expect(getDocumentDraft(adapter, "dst/a.ts")).toBe(moving);
+      expect(moving.documentId).toBe("dst/a.ts");
+
+      lock1.release();
+      const lock2 = await lock2Promise;
+      expect(secondLockAcquired).toBe(true);
+      lock2.release();
+
+      // Queued save followed the renamed entry dynamically to "dst/a.ts" with reconciled revision "v2"!
+      await expect(queuedSave).resolves.toEqual({ status: "saved" });
+      expect(savedOrder).toEqual([["dst/a.ts", "v2"]]);
+    } finally {
+      stopA();
+      stopB();
+    }
+  });
+
+  it("never admits a queued save while an overlapping second rename lock is held", async () => {
+    let lock2Held = false;
+    let sawSaveDuringLock2 = false;
+    const savedCalls: Array<readonly [string, string | undefined]> = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      loadDocument: async () => undefined,
+      saveDocument: async (id, _text, expected) => {
+        if (lock2Held) sawSaveDuringLock2 = true;
+        savedCalls.push([id, expected]);
+        return { written: true, nextRevision: "v-saved" };
+      },
+    };
+    const stop = subscribeDocumentDraft(adapter, "a/file", () => {});
+    try {
+      seedDocumentDraft(adapter, "a/file", { text: "alpha", revision: "v1", byteLength: 5 });
+      const lock1 = await lockDocumentPaths(adapter, ["a", "b"]);
+      const queuedSave = persistDocumentDraft(adapter, "a/file");
+      // Let queuedSave reach its lock wait before queuing the second overlapping move.
+      await Promise.resolve();
+      await Promise.resolve();
+      const lock2Promise = lockDocumentPaths(adapter, ["b", "c"]).then((handle) => {
+        lock2Held = true;
+        return handle;
+      });
+
+      lock1.commitRename("a", "b", new Map([["b/file", { kind: "unchanged", revision: "v2" }]]));
+      lock1.release();
+      const lock2 = await lock2Promise;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sawSaveDuringLock2).toBe(false);
+
+      lock2.commitRename("b", "c", new Map([["c/file", { kind: "unchanged", revision: "v3" }]]));
+      lock2Held = false;
+      lock2.release();
+      await expect(queuedSave).resolves.toEqual({ status: "saved" });
+      expect(sawSaveDuringLock2).toBe(false);
+      expect(savedCalls).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it("rechecks autosave eligibility after move locks and blocks saves on read-error reconciliation", async () => {
+    const savedCalls: Array<readonly [string, string | undefined]> = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      loadDocument: async () => undefined,
+      saveDocument: async (id, _text, expected) => {
+        savedCalls.push([id, expected]);
+        return { written: true, nextRevision: "v-new" };
+      },
+    };
+    const stopA = subscribeDocumentDraft(adapter, "b/missing.ts", () => {});
+    const stopB = subscribeDocumentDraft(adapter, "b/err.ts", () => {});
+    try {
+      const missingDraft = seedDocumentDraft(adapter, "a/missing.ts", {
+        text: "m",
+        revision: "v1",
+        byteLength: 1,
+      });
+      const errDraft = seedDocumentDraft(adapter, "a/err.ts", { text: "e", revision: "v1", byteLength: 1 });
+      replaceDraft(missingDraft, "m-edited");
+      replaceDraft(errDraft, "e-edited");
+
+      const lock = await lockDocumentPaths(adapter, ["a", "b"]);
+      const queuedMissingAuto = persistDocumentDraft(adapter, "a/missing.ts", { autosave: true });
+      const queuedErrorAuto = persistDocumentDraft(adapter, "a/err.ts", { autosave: true });
+      await Promise.resolve();
+
+      lock.commitRename(
+        "a",
+        "b",
+        new Map<string, { readonly kind: "missing" } | { readonly kind: "error"; readonly message: string }>([
+          ["b/missing.ts", { kind: "missing" }],
+          ["b/err.ts", { kind: "error", message: "read failed" }],
+        ]),
+      );
+      lock.release();
+
+      await expect(queuedMissingAuto).resolves.toEqual({ status: "skipped" });
+      await expect(queuedErrorAuto).resolves.toEqual({ status: "skipped" });
+      expect(savedCalls).toEqual([]);
+      expect(getDocumentDraft(adapter, "b/err.ts")?.error?.message).toBe("read failed");
+
+      // Explicit Save on an unreconciled read failure stays blocked until reconciled.
+      await expect(persistDocumentDraft(adapter, "b/err.ts")).resolves.toEqual({ status: "skipped" });
+      expect(savedCalls).toEqual([]);
+
+      // Queued Keep Mine on a deletion conflict also skips when move reconciliation reports a read error.
+      const deletionConflict = { documentId: "a/del.ts", diskText: undefined, diskRevision: undefined };
+      const stopC = subscribeDocumentDraft(adapter, "b/del.ts", () => {});
+      try {
+        const delDraft = seedDocumentDraft(adapter, "a/del.ts", { text: "d", revision: "v1", byteLength: 1 });
+        replaceDraft(delDraft, "d-edited");
+        delDraft.conflict = deletionConflict;
+        const lock2 = await lockDocumentPaths(adapter, ["a", "b"]);
+        const queuedKeepMine = resolveDocumentConflict(adapter, "a/del.ts", deletionConflict, "keep-mine");
+        await Promise.resolve();
+        lock2.commitRename("a", "b", new Map([["b/del.ts", { kind: "error", message: "read failed" }]]));
+        lock2.release();
+        await expect(queuedKeepMine).resolves.toEqual({ status: "skipped" });
+        expect(savedCalls).toEqual([]);
+      } finally {
+        stopC();
+      }
+
+      // Explicit Save on a missing move destination recreates it intentionally.
+      await expect(persistDocumentDraft(adapter, "b/missing.ts")).resolves.toEqual({ status: "saved" });
+      expect(savedCalls).toEqual([["b/missing.ts", undefined]]);
+    } finally {
+      stopA();
+      stopB();
+    }
+  });
+
+  it("preserves unresolved recovery conflicts across re-checkpointing and reopen", async () => {
+    const adapter1: EditorDocumentAdapter = {
+      getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      loadDocument: async () => ({
+        text: "guest-v2",
+        revision: "v2",
+        byteLength: 8,
+        recoveredDraft: { text: "mine", baseRevision: "v1", baseText: "orig-v1", conflictWithDisk: true },
+      }),
+      saveDocument: async () => ({ written: true, nextRevision: "v3" }),
+    };
+    const stop1 = subscribeDocumentDraft(adapter1, "doc.ts", () => {});
+    try {
+      const draft1 = (await loadDocumentDraft(adapter1, "doc.ts"))!;
+      expect(draft1.conflict).toMatchObject({ diskText: "guest-v2", diskRevision: "v2" });
+
+      const checkpoints = getDirtyDocumentSnapshots(adapter1);
+      expect(checkpoints).toHaveLength(1);
+      const cp = checkpoints[0]!;
+      expect(cp.baseRevision).toBe("v1");
+      expect(cp.baseText).toBe("orig-v1");
+      expect(cp.conflictWithDisk).toBe(true);
+
+      // Reopen against the same disk text using the re-checkpointed snapshot: baseText !== diskText still holds.
+      const saveSpy = vi.fn(async () => ({ written: true as const, nextRevision: "v3" }));
+      const adapter2: EditorDocumentAdapter = {
+        getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+        loadDocument: async () => ({
+          text: "guest-v2",
+          revision: "v2",
+          byteLength: 8,
+          recoveredDraft: {
+            text: cp.text,
+            baseRevision: cp.baseRevision,
+            baseText: cp.baseText,
+            conflictWithDisk: cp.baseText !== "guest-v2" || cp.conflictWithDisk,
+          },
+        }),
+        saveDocument: saveSpy,
+      };
+      const stop2 = subscribeDocumentDraft(adapter2, "doc.ts", () => {});
+      try {
+        const draft2 = (await loadDocumentDraft(adapter2, "doc.ts"))!;
+        expect(draft2.conflict).toMatchObject({ diskText: "guest-v2", diskRevision: "v2" });
+        await expect(persistDocumentDraft(adapter2, "doc.ts", { autosave: true })).resolves.toEqual({
+          status: "skipped",
+        });
+        expect(saveSpy).not.toHaveBeenCalled();
+      } finally {
+        stop2();
+      }
+    } finally {
+      stop1();
+    }
+  });
+
+  it("preserves a dirty destination draft on promotion and publishes committed save state before notifying", async () => {
+    const observedDuringPromote: Array<{
+      readonly from: string;
+      readonly to: string;
+      readonly missing: boolean | undefined;
+      readonly revision: string | undefined;
+      readonly unconfirmed: boolean | undefined;
+    }> = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      loadDocument: async () => undefined,
+      saveDocument: async () => ({
+        written: true,
+        nextRevision: "v2",
+        durable: false,
+        durabilityError: "checkpoint failed",
+        savedDocumentId: "b/file",
+      }),
+      onDocumentPromoted(from, to) {
+        const entry = getDocumentDraft(adapter, to);
+        observedDuringPromote.push({
+          from,
+          to,
+          missing: entry?.missing,
+          revision: entry?.revision,
+          unconfirmed: entry?.unconfirmed,
+        });
+      },
+    };
+    const stopDest = subscribeDocumentDraft(adapter, "b/file", () => {});
+    const stopDetached = subscribeDocumentDraft(adapter, "\0detached/b/file", () => {});
+    try {
+      seedDocumentDraft(adapter, "b/file", {
+        text: "",
+        revision: undefined,
+        byteLength: 0,
+        missing: true,
+        recoveredDraft: { text: "existing unsaved draft", baseRevision: undefined },
+      });
+      seedDocumentDraft(adapter, "\0detached/b/file", {
+        text: "",
+        revision: undefined,
+        byteLength: 0,
+        missing: true,
+        recoveredDraft: { text: "promoted detached draft", baseRevision: undefined },
+      });
+
+      await expect(persistDocumentDraft(adapter, "\0detached/b/file")).resolves.toEqual({
+        status: "saved",
+        durable: false,
+        documentId: "b/file",
+      });
+
+      const promotedEvent = observedDuringPromote.find((e) => e.from === "\0detached/b/file");
+      expect(promotedEvent).toEqual({
+        from: "\0detached/b/file",
+        to: "b/file",
+        missing: false,
+        revision: "v2",
+        unconfirmed: true,
+      });
+
+      const dirtySnapshots = getDirtyDocumentSnapshots(adapter);
+      expect(dirtySnapshots).toHaveLength(2);
+      expect(
+        dirtySnapshots.some((s) => s.documentId === "b/file" && s.text === "promoted detached draft"),
+      ).toBe(true);
+      expect(
+        dirtySnapshots.some(
+          (s) => s.documentId.startsWith("\0displaced:") && s.text === "existing unsaved draft",
+        ),
+      ).toBe(true);
+    } finally {
+      stopDest();
+      stopDetached();
     }
   });
 });

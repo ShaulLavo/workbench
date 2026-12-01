@@ -2,6 +2,7 @@ import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createBrowserDispatcher, detectPlatform } from "@shaulavo/hotkeys";
 import {
+  createDefaultHotkeyAdapter,
   createReplayGate,
   type HotkeyAdapter,
   type Subscribable,
@@ -313,6 +314,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession,
       closeSession: async () => {},
       selectSession: () => {},
@@ -479,6 +481,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "bash-2",
       closeSession: async () => {},
       selectSession: () => {},
@@ -567,6 +570,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "t4",
       closeSession: async () => {},
       selectSession: () => {},
@@ -693,6 +697,7 @@ describe("@shaulavo/workbench-terminal", () => {
       ]),
       activeId: createSubscribable<string | undefined>("s1"),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s2",
       closeSession: async () => {},
       selectSession: () => {},
@@ -720,6 +725,7 @@ describe("@shaulavo/workbench-terminal", () => {
       ]),
       activeId,
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s3",
       closeSession: async () => {},
       selectSession: () => {},
@@ -771,6 +777,7 @@ describe("@shaulavo/workbench-terminal", () => {
         sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
         activeId: createSubscribable<string | undefined>("s1"),
         splitId: createSubscribable<string | undefined>(undefined),
+        splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
         createSession: async () => "s1",
         closeSession: async () => {},
         selectSession: () => {},
@@ -843,6 +850,7 @@ describe("@shaulavo/workbench-terminal", () => {
       ]),
       activeId: createSubscribable<string | undefined>("s1"),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s2",
       closeSession: async () => {},
       selectSession: () => {},
@@ -888,6 +896,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
       activeId: createSubscribable<string | undefined>("s1"),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: () => {},
@@ -1117,6 +1126,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "three",
       closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
@@ -1378,6 +1388,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       async createSession() {
         nextId += 1;
         const id = `t${nextId}`;
@@ -1507,6 +1518,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession() {
         return new Promise<string>((resolve) => {
           resolveCreate = resolve;
@@ -1634,6 +1646,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "next",
       async closeSession(id) {
         sessions.set([{ id, title: "bash 1", status: "exited" }]);
@@ -1713,6 +1726,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "c",
       closeSession: async () => {},
       selectSession(id) {
@@ -1802,6 +1816,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
       activeId: createSubscribable<string | undefined>(undefined),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: () => {},
@@ -1903,6 +1918,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
       activeId: createSubscribable<string | undefined>(undefined),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: () => {},
@@ -1954,6 +1970,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
       activeId: createSubscribable<string | undefined>(undefined),
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: () => {},
@@ -2019,6 +2036,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
@@ -2089,6 +2107,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
@@ -2150,6 +2169,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
@@ -2255,6 +2275,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s1",
       closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
@@ -2312,21 +2333,41 @@ describe("@shaulavo/workbench-terminal", () => {
     ]);
     const activeId = createSubscribable<string | undefined>("s1");
     const splitId = createSubscribable<string | undefined>("s2");
+    const splitPair = createSubscribable<readonly [string, string] | undefined>(["s1", "s2"]);
     const adapter: TerminalAdapter = {
       sessions,
       activeId,
       splitId,
+      splitPair,
       createSession: async () => "s4",
       closeSession: async (id) => {
         const next = sessions.getSnapshot().filter((s) => s.id !== id);
         sessions.set(next);
-        if (splitId.getSnapshot() === id) splitId.set(undefined);
+        const pair = splitPair.getSnapshot();
+        if (splitId.getSnapshot() === id || pair?.[0] === id || pair?.[1] === id) {
+          splitId.set(undefined);
+          splitPair.set(undefined);
+        }
         if (activeId.getSnapshot() === id) activeId.set(next[0]?.id);
       },
-      // Naive adapter sets activeId = id even when id === splitId; TerminalPanel must preserve the split pair!
-      selectSession: (id) => activeId.set(id),
+      selectSession: (id) => {
+        const pair = splitPair.getSnapshot();
+        if (pair && (pair[0] === id || pair[1] === id)) {
+          activeId.set(id);
+          return;
+        }
+        activeId.set(id);
+      },
       renameSession: (id, title) => renamed.push({ id, title }),
-      toggleSplit: () => splitId.set(splitId.getSnapshot() ? undefined : "s2"),
+      toggleSplit: () => {
+        if (splitId.getSnapshot()) {
+          splitId.set(undefined);
+          splitPair.set(undefined);
+        } else {
+          splitId.set("s2");
+          splitPair.set([activeId.getSnapshot() ?? "s1", "s2"]);
+        }
+      },
       attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
     };
 
@@ -2403,8 +2444,10 @@ describe("@shaulavo/workbench-terminal", () => {
         activeRoot = null;
       });
       splitId.set(undefined);
+      splitPair.set(undefined);
       activeId.set("s3");
       splitId.set("s2");
+      splitPair.set(["s3", "s2"]);
       activeId.set("s2");
       const remountedHost = mount(
         <TerminalPanel
@@ -2682,6 +2725,7 @@ describe("@shaulavo/workbench-terminal", () => {
       sessions,
       activeId,
       splitId,
+      splitPair: createSubscribable<readonly [string, string] | undefined>(["s1", "s2"]),
       createSession: async () => "s3",
       closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
@@ -2735,6 +2779,348 @@ describe("@shaulavo/workbench-terminal", () => {
       });
       expect(written).toEqual(["s1:|", "s2:|"]);
     } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it("enforces strict write-provenance reply routing, CAN boundary on replay-complete, queued generations, and reentrant writes", async () => {
+    type DataEvent = { readonly bytes: Uint8Array; readonly origin: "input" | "reply" };
+    const dataListeners = new Set<(event: DataEvent) => void>();
+    const frameListeners = new Set<() => void>();
+    const writtenChunks: Array<string | Uint8Array> = [];
+    let pendingEscPrefix = "";
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    let onWriteHook: ((text: string) => void) | undefined;
+    const createSpy = vi.spyOn(Terminal, "create").mockImplementation(async () => {
+      const mock = createMockPanelTerminal(frameListeners, () => {}) as unknown as {
+        write: (data: string | Uint8Array) => void;
+        onData: (cb: (event: DataEvent) => void) => { dispose: () => void };
+      };
+      mock.onData = (cb) => {
+        dataListeners.add(cb);
+        return { dispose: () => dataListeners.delete(cb) };
+      };
+      mock.write = (data) => {
+        writtenChunks.push(data);
+        const text = typeof data === "string" ? data : dec.decode(data);
+        if (text.includes("\x18")) {
+          // ECMA-48 CAN aborts any in-progress sequence and returns VT parser to Ground state.
+          pendingEscPrefix = "";
+          return;
+        }
+        const combined = pendingEscPrefix + text;
+        if (combined.endsWith("\x1b[6")) {
+          pendingEscPrefix = "\x1b[6";
+          return;
+        }
+        pendingEscPrefix = "";
+        if (combined.includes("\x1b[c")) {
+          for (const cb of dataListeners) cb({ bytes: enc.encode("\x1b[?62;c"), origin: "reply" });
+        }
+        if (combined.includes("\x1b[6n")) {
+          for (const cb of dataListeners) cb({ bytes: enc.encode("\x1b[1;1R"), origin: "reply" });
+        }
+        onWriteHook?.(text);
+      };
+      return mock as unknown as Terminal;
+    });
+
+    const attachGate = Promise.withResolvers<void>();
+    const gen1Replies: string[] = [];
+    const gen2Replies: string[] = [];
+    const attachmentWrites: string[] = [];
+    let emitStream: ((event: TerminalStreamEvent) => void) | undefined;
+
+    const adapter: TerminalAdapter = {
+      sessions: createSubscribable<readonly TerminalSessionInfo[]>([
+        { id: "s1", title: "sh", status: "running" },
+      ]),
+      activeId: createSubscribable<string | undefined>("s1"),
+      splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
+      createSession: async () => "s1",
+      closeSession: async () => {},
+      selectSession: () => {},
+      renameSession: () => {},
+      toggleSplit: () => {},
+      async attach(_id, { onEvent }) {
+        emitStream = onEvent;
+        // Queue two ready generations + replay + split sequence + live queries BEFORE attach resolves!
+        onEvent({ type: "ready" });
+        onEvent({ type: "replay", data: "\x1b[c\x1b[6" });
+        onEvent({ type: "replay-complete" });
+        onEvent({ type: "output", data: "n", sendReply: (b) => gen1Replies.push(dec.decode(b)) });
+        onEvent({ type: "output", data: "\x1b[c", sendReply: (b) => gen1Replies.push(dec.decode(b)) });
+        onEvent({ type: "output", data: "\x1b[c", sendReply: null });
+        onEvent({ type: "ready" });
+        onEvent({ type: "replay-complete" });
+        onEvent({ type: "output", data: "\x1b[6n", sendReply: (b) => gen2Replies.push(dec.decode(b)) });
+        await attachGate.promise;
+        return {
+          write: (text) => attachmentWrites.push(text),
+          writeBytes: (bytes) => attachmentWrites.push(dec.decode(bytes)),
+          resize: () => {},
+          detach: () => {},
+        };
+      },
+    };
+
+    try {
+      mount(
+        <TerminalView adapter={adapter} sessionId="s1" loadRuntime={async () => ({}) as GhosttyRuntime} />,
+      );
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      attachGate.resolve();
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Pre-paint:
+      // 1. Replay "\x1b[c" produced 0 replies; split replay "\x1b[6" + CAN + output "n" produced 0 replies.
+      // 2. Live gen1 "\x1b[c" invoked gen1Replies; observer sendReply:null produced 0 replies.
+      // 3. Live gen2 "\x1b[6n" invoked gen2Replies (each queued event kept its own bound sendReply).
+      expect(gen1Replies).toEqual(["\x1b[?62;c"]);
+      expect(gen2Replies).toEqual(["\x1b[1;1R"]);
+      expect(writtenChunks.some((c) => c instanceof Uint8Array && c.length === 1 && c[0] === 0x18)).toBe(
+        true,
+      );
+
+      // User keypress before first paint is still blocked.
+      for (const cb of dataListeners) cb({ bytes: enc.encode("x"), origin: "input" });
+      expect(attachmentWrites).toEqual([]);
+
+      // Default single-viewer output (sendReply omitted) routes pre-paint replies to attachment.
+      emitStream?.({ type: "output", data: "\x1b[c" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c"]);
+
+      // Reentrant write: inner replay inside a live sendReply callback suppresses inner reply without corrupting outer.
+      const reentrantReplies: string[] = [];
+      onWriteHook = (text) => {
+        if (text === "OUTER") {
+          emitStream?.({ type: "replay", data: "\x1b[6n" });
+        }
+      };
+      emitStream?.({
+        type: "output",
+        data: "OUTER",
+        sendReply: (b) => reentrantReplies.push(dec.decode(b)),
+      });
+      onWriteHook = undefined;
+      expect(reentrantReplies).toEqual([]);
+
+      // After first paint (ready phase): observer sendReply:null STILL suppresses replies, while user input passes.
+      act(() => {
+        for (const onFrame of frameListeners) onFrame();
+      });
+      emitStream?.({ type: "output", data: "\x1b[c", sendReply: null });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c"]);
+      for (const cb of dataListeners) cb({ bytes: enc.encode("ls\r"), origin: "input" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
+
+      // Interrupted replay across disconnect + reconnect cancels Ghostty's partial CSI and never fires a DSR reply.
+      emitStream?.({ type: "ready" });
+      emitStream?.({ type: "replay", data: "\x1b[6" });
+      emitStream?.({ type: "disconnected", willReconnect: true });
+      // Output delivered while disconnected must NOT emit a DA reply to the attachment.
+      emitStream?.({ type: "output", data: "\x1b[c" });
+      emitStream?.({ type: "ready" });
+      emitStream?.({ type: "replay-complete" });
+      emitStream?.({ type: "output", data: "n" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
+
+      // Query split across disconnect + reconnect (disconnected partial CSI -> ready -> replay-complete -> "c") must NOT reply.
+      emitStream?.({ type: "disconnected", willReconnect: true });
+      emitStream?.({ type: "output", data: "\x1b[" });
+      emitStream?.({ type: "ready" });
+      emitStream?.({ type: "replay-complete" });
+      emitStream?.({ type: "output", data: "c" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r"]);
+
+      // Live query after reconnect resumes sending replies to the attachment.
+      emitStream?.({ type: "output", data: "\x1b[c" });
+      expect(attachmentWrites).toEqual(["\x1b[?62;c", "ls\r", "\x1b[?62;c"]);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it("normalizes whitespace-only accessibilityLabel to Terminal input at create and on prop updates", async () => {
+    const textarea = document.createElement("textarea");
+    let capturedLabel: string | undefined;
+    const createSpy = vi.spyOn(Terminal, "create").mockImplementation(async (options) => {
+      capturedLabel = options?.accessibleLabel;
+      return Object.assign(
+        createMockPanelTerminal(new Set(), () => {}),
+        {
+          textarea,
+          element: document.createElement("div"),
+          lifecycle: "open",
+          pendingWriteBytes: 0,
+          inputModes: {},
+          connectInput: () => {
+            const abort = new AbortController();
+            return { signal: abort.signal, dispose: () => abort.abort() };
+          },
+          sendGeneratedInput: () => {},
+        },
+      ) as unknown as Terminal;
+    });
+    const adapter: TerminalAdapter = {
+      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+      activeId: createSubscribable<string | undefined>("s1"),
+      splitId: createSubscribable<string | undefined>(undefined),
+      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
+      createSession: async () => "s1",
+      closeSession: async () => {},
+      selectSession: () => {},
+      renameSession: () => {},
+      toggleSplit: () => {},
+      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
+    };
+
+    try {
+      mount(
+        <TerminalView
+          adapter={adapter}
+          sessionId="s1"
+          accessibilityLabel="   "
+          loadRuntime={async () => ({}) as GhosttyRuntime}
+        />,
+      );
+      await act(flushMicrotasks);
+      expect(capturedLabel).toBe("Terminal input");
+      expect(textarea.getAttribute("aria-label")).toBe("Terminal input");
+
+      await act(async () => {
+        activeRoot?.render(
+          <WorkbenchPortalProvider>
+            <TerminalView
+              adapter={adapter}
+              sessionId="s1"
+              accessibilityLabel="  Build shell  "
+              loadRuntime={async () => ({}) as GhosttyRuntime}
+            />
+          </WorkbenchPortalProvider>,
+        );
+      });
+      expect(textarea.getAttribute("aria-label")).toBe("Build shell");
+
+      await act(async () => {
+        activeRoot?.render(
+          <WorkbenchPortalProvider>
+            <TerminalView
+              adapter={adapter}
+              sessionId="s1"
+              accessibilityLabel="   "
+              loadRuntime={async () => ({}) as GhosttyRuntime}
+            />
+          </WorkbenchPortalProvider>,
+        );
+      });
+      expect(textarea.getAttribute("aria-label")).toBe("Terminal input");
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it("leaves zero remaining adapter subscriptions when TerminalPanel unmounts and derives context menu hints dynamically", async () => {
+    const createSpy = vi.spyOn(Terminal, "create").mockImplementation(
+      async () =>
+        ({
+          ...createMockPanelTerminal(new Set(), () => {}),
+          element: document.createElement("div"),
+          lifecycle: "open",
+          pendingWriteBytes: 0,
+          inputModes: {},
+          connectInput: () => {
+            const abort = new AbortController();
+            return { signal: abort.signal, dispose: () => abort.abort() };
+          },
+          sendGeneratedInput: () => {},
+        }) as unknown as Terminal,
+    );
+    const activeSubs = { sessions: 0, activeId: 0, splitId: 0, splitPair: 0 };
+    const track = <T,>(key: keyof typeof activeSubs, initial: T): Subscribable<T> => {
+      const inner = createSubscribable(initial);
+      return {
+        getSnapshot: () => inner.getSnapshot(),
+        subscribe(listener) {
+          activeSubs[key] += 1;
+          const stop = inner.subscribe(listener);
+          return () => {
+            activeSubs[key] -= 1;
+            stop();
+          };
+        },
+      };
+    };
+
+    const dispatcher = createBrowserDispatcher({ keymap: [] });
+    const parent = dispatcher.createNode({ context: "Workbench" });
+    const hotkeys = createDefaultHotkeyAdapter({
+      platform: "linux",
+      terminalParentScope: { dispatcher, parent },
+      resolveOverrides: (id) => {
+        if (id === "terminal.copy") return ["Control+Shift+C"];
+        if (id === "terminal.clear") return ["Control+L"];
+        return []; // terminal.paste intentionally unbound
+      },
+    });
+    expect(hotkeys.getTerminalParentScope?.()).toEqual({ dispatcher, parent });
+
+    const adapter: TerminalAdapter = {
+      sessions: track("sessions", [{ id: "s1", title: "sh", status: "running" as const }]),
+      activeId: track("activeId", "s1" as string | undefined),
+      splitId: track("splitId", undefined as string | undefined),
+      splitPair: track("splitPair", undefined as readonly [string, string] | undefined),
+      createSession: async () => "s1",
+      closeSession: async () => {},
+      selectSession: () => {},
+      renameSession: () => {},
+      toggleSplit: () => {},
+      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
+    };
+
+    try {
+      const host = mount(
+        <TerminalPanel
+          adapter={adapter}
+          hotkeys={hotkeys}
+          loadRuntime={async () => ({}) as GhosttyRuntime}
+        />,
+      );
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      const termEl = host.querySelector<HTMLElement>('[data-wb-terminal][data-session-id="s1"]')!;
+      act(() => {
+        termEl.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
+        );
+      });
+
+      const copyItem = document.body.querySelector('[data-testid="wb-term-ctx-copy"]');
+      const pasteItem = document.body.querySelector('[data-testid="wb-term-ctx-paste"]');
+      const clearItem = document.body.querySelector('[data-testid="wb-term-ctx-clear"]');
+      expect(copyItem?.textContent).not.toContain("⌘C");
+      expect(copyItem?.textContent).toContain("Ctrl+Shift+C");
+      expect(pasteItem?.textContent).not.toContain("⌘V");
+      expect(pasteItem?.querySelector("kbd")).toBeNull();
+      expect(clearItem?.textContent).toContain("Ctrl+L");
+
+      act(() => {
+        activeRoot?.unmount();
+        activeRoot = null;
+      });
+      expect(activeSubs).toEqual({ sessions: 0, activeId: 0, splitId: 0, splitPair: 0 });
+    } finally {
+      dispatcher.dispose();
       createSpy.mockRestore();
     }
   });

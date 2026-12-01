@@ -28,16 +28,22 @@ import {
   createEditorViewSession,
   type EditorBufferSession,
   type EditorTextBuffer,
-} from "@singapore-editor/core/document";
-import type { Editor, EditorOptions, EditorScrollPosition, EditorState } from "@singapore-editor/core/editor";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
-import type { EditorTheme } from "@singapore-editor/core/rendering";
-import type { FoldGutterIcon } from "@singapore-editor/gutters/fold-gutter";
+} from "@singapore-editor/core";
+import type {
+  Editor,
+  EditorOptions,
+  EditorPlugin,
+  EditorScrollPosition,
+  EditorState,
+} from "@singapore-editor/dom";
+import type { EditorTheme } from "@singapore-editor/core";
+import type { FoldGutterIcon } from "@singapore-editor/gutters";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@singapore-editor/react";
 import { bindLspDocumentPaths } from "./lsp/document-path";
 import {
   getDocumentDraft,
+  isDraftEntryDirty,
   loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
@@ -147,6 +153,7 @@ interface DraftViewSnapshot {
   readonly analysisAllowed: boolean;
   readonly largeFileMiB: number;
   readonly dirty: boolean;
+  readonly hasBuffer: boolean;
   readonly resolvingConflict: boolean;
   readonly missing: boolean;
   readonly conflict: DocumentConflict | undefined;
@@ -210,6 +217,7 @@ function sameDraftViewSnapshot(prev: DraftViewSnapshot | null, next: DraftViewSn
     prev.analysisAllowed === next.analysisAllowed &&
     prev.largeFileMiB === next.largeFileMiB &&
     prev.dirty === next.dirty &&
+    prev.hasBuffer === next.hasBuffer &&
     prev.resolvingConflict === next.resolvingConflict &&
     prev.missing === next.missing &&
     prev.conflict === next.conflict &&
@@ -242,7 +250,8 @@ function useDraftViewSnapshot(
       readOnly: Boolean(entry.readOnly),
       analysisAllowed: tier.analysisAllowed,
       largeFileMiB: tier.analysisAllowed ? 0 : Math.round(entry.byteLength / (1024 * 1024)),
-      dirty: entry.buffer.isDirty(),
+      dirty: isDraftEntryDirty(entry),
+      hasBuffer: entry.hasBuffer,
       resolvingConflict: entry.resolvingConflict,
       missing: entry.missing,
       conflict: entry.conflict,
@@ -650,7 +659,7 @@ function AdapterCodeEditor({
   }, [documentId, draftDirty]);
 
   // Each mounted pane owns its own EditorViewSession over the shared EditorTextBuffer.
-  const buffer = draft && !draft.missing ? draft.buffer : null;
+  const buffer = draft && draft.hasBuffer ? draft.buffer : null;
   const paneSession = useMemo<EditorBufferSession | null>(() => {
     if (!buffer) return null;
     return createEditorBufferSession(buffer, createEditorViewSession(buffer));
@@ -671,10 +680,12 @@ function AdapterCodeEditor({
   }, [paneSession, path, documentId, analysisAllowed, resolvedLanguageId, initialScrollPosition]);
 
   const effectiveReadOnly = readOnly || Boolean(draft?.readOnly);
-  const canKeepMine = !effectiveReadOnly && !draft?.missing;
+  const canKeepMine = !effectiveReadOnly && Boolean(draft?.hasBuffer);
   const resolvingCurrentConflict = Boolean(draft?.resolvingConflict);
+  const missingWithoutDraft = Boolean(draft?.missing && !draft.hasBuffer);
+  const missingWithDraft = Boolean(draft?.missing && draft.hasBuffer);
   let status: "loading" | "ready" | "missing" | "error" = "loading";
-  if (draft?.missing) {
+  if (missingWithoutDraft) {
     status = "missing";
   } else if (draft) {
     status = "ready";
@@ -685,7 +696,7 @@ function AdapterCodeEditor({
   async function handleSave(): Promise<void> {
     if (effectiveReadOnly) return;
     const result = await persistDocumentDraft(adapter, documentId);
-    if (result.status === "saved") onSave?.(documentId);
+    if (result.status === "saved" && result.durable !== false) onSave?.(result.documentId ?? documentId);
     if (result.status === "conflict") onWriteConflict?.(documentId, result.outcome);
   }
 
@@ -699,12 +710,33 @@ function AdapterCodeEditor({
   async function handleResolveConflict(choice: "keep-mine" | "take-theirs"): Promise<void> {
     if (!conflict || (choice === "keep-mine" && !canKeepMine)) return;
     const result = await resolveDocumentConflict(adapter, documentId, conflict, choice);
-    if (result.status === "saved") onSave?.(documentId);
+    if (result.status === "saved" && result.durable !== false) onSave?.(result.documentId ?? documentId);
     if (result.status === "conflict") onWriteConflict?.(documentId, result.outcome);
   }
 
   const bannerSlot = (
     <>
+      {missingWithDraft && !conflict ? (
+        <div
+          className="wb-editor-banner wb-editor-missing-draft-bar"
+          role="status"
+          data-testid="wb-editor-missing-draft-bar"
+        >
+          <span>File removed from disk — save to recreate.</span>
+          <div className="wb-editor-banner-actions">
+            <button
+              type="button"
+              className="wb-button wb-button-primary"
+              disabled={effectiveReadOnly}
+              data-testid="wb-editor-missing-save"
+              onClick={() => void handleSave()}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {conflict ? (
         <div
           className="wb-editor-banner wb-editor-conflict-bar"

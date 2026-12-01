@@ -8,7 +8,7 @@ import {
   type LanguageServerPlugin,
   type LspConnectionProvider,
   type LspReconnectOptions,
-} from "@singapore-editor/lsp-plugin";
+} from "@singapore-editor/lsp/editor";
 import { createPathAwareLspPlugin } from "./document-path";
 
 /**
@@ -34,7 +34,7 @@ export interface WorkbenchLspPluginOptions {
 }
 
 /**
- * Bridges a `SingaporeLspAdapter` onto `@singapore-editor/lsp-plugin`'s adapter plugin,
+ * Bridges a `SingaporeLspAdapter` onto `@singapore-editor/lsp/editor`'s adapter plugin,
  * forwarding connection pooling, reconnect backoff, document sync, connection callbacks, and
  * definition navigation through `adapter.openLocation` with explicit focus policy.
  */

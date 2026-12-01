@@ -27,55 +27,58 @@ test("both consumers of a derived store render after a synchronous read", async 
   expect(values).toEqual(["6", "6"]);
 });
 
-test("nested theme observations follow the cascade, reparenting, and stylesheets", async ({ page }) => {
+test("scoped theme observations react to [data-wb-theme-scope] attributes and ignore unmarked style churn", async ({
+  page,
+}) => {
   await page.evaluate(async (url) => {
     const { observeWorkbenchTheme, resolveColorScheme }: typeof import("../src/theme-probes") = await import(
       url
     );
-    const first = document.body.appendChild(document.createElement("div"));
-    first.id = "first-theme-ancestor";
-    first.style.colorScheme = "dark";
-    const second = document.body.appendChild(document.createElement("div"));
-    second.id = "second-theme-ancestor";
-    second.dataset.wbColorScheme = "dark";
-    second.dataset.theme = "light";
-
-    const scope = first.appendChild(document.createElement("div"));
+    const unmarked = document.body.appendChild(document.createElement("div"));
+    unmarked.id = "unmarked-ancestor";
+    const scope = unmarked.appendChild(document.createElement("div"));
+    scope.id = "scoped-theme-host";
     scope.dataset.wbThemeScope = "";
+    scope.dataset.wbColorScheme = "dark";
     const output = scope.appendChild(document.createElement("output"));
     output.id = "nested-theme-result";
-    const showScheme = () => (output.value = resolveColorScheme(output));
-    observeWorkbenchTheme(output, showScheme);
+    const count = document.body.appendChild(document.createElement("output"));
+    count.id = "nested-theme-count";
+    let calls = 0;
+    const showScheme = () => {
+      output.value = resolveColorScheme(output);
+    };
+    observeWorkbenchTheme(output, () => {
+      calls += 1;
+      count.value = String(calls);
+      showScheme();
+    });
+    count.value = "0";
     showScheme();
   }, probes);
 
   const output = page.locator("#nested-theme-result");
+  const count = page.locator("#nested-theme-count");
   await expect(output).toHaveText("dark");
-  await page.locator("#first-theme-ancestor").evaluate((el) => {
-    el.style.colorScheme = "light";
-  });
-  await expect(output).toHaveText("light");
-  await output.evaluate((el) => {
-    document.getElementById("second-theme-ancestor")?.append(el.parentNode!);
-  });
-  await expect(output).toHaveText("dark");
-  await page.addStyleTag({ content: "#second-theme-ancestor { color-scheme: light; }" });
-  await expect(output).toHaveText("light");
+  await expect(count).toHaveText("0");
 
-  await page.locator("#second-theme-ancestor").evaluate((el) => el.classList.add("dark"));
-  await expect(output).toHaveCSS("color-scheme", "light");
-  await expect(output).toHaveText("light");
-
-  await page.evaluate(() => {
-    const wrapper = document.body.appendChild(document.createElement("div"));
-    wrapper.id = "custom-scheme-sheet";
-    wrapper.appendChild(document.createElement("style")).textContent =
-      '#second-theme-ancestor[data-color-mode="night"] { color-scheme: dark; }';
+  // Inline style changes on unmarked ancestors and on [data-wb-theme-scope] must NOT fire theme notifications.
+  await page.evaluate(async () => {
+    const unmarked = document.getElementById("unmarked-ancestor")!;
+    const scope = document.getElementById("scoped-theme-host")!;
+    unmarked.style.setProperty("--explorer-col", "320px");
+    scope.style.setProperty("--explorer-col", "320px");
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
   });
-  await page.locator("#second-theme-ancestor").evaluate((el) => el.setAttribute("data-color-mode", "night"));
-  await expect(output).toHaveText("dark");
-  await page.locator("#custom-scheme-sheet").evaluate((el) => el.remove());
+  await expect(count).toHaveText("0");
+
+  // Changing data-wb-color-scheme on the marked scope notifies descendants inside that scope.
+  await page.locator("#scoped-theme-host").evaluate((el) => {
+    el.dataset.wbColorScheme = "light";
+  });
   await expect(output).toHaveText("light");
+  await expect(count).toHaveText("1");
 });
 
 test("theme observation uses the embedded document and its media queries", async ({ page }) => {
@@ -110,19 +113,22 @@ test("theme callbacks settle when they reflect the current scheme onto their hos
       url
     );
     const host = document.body.appendChild(document.createElement("div"));
-    host.style.colorScheme = "light";
+    host.dataset.wbThemeScope = "";
+    host.dataset.wbColorScheme = "light";
     let notifications = 0;
     const stop = observeWorkbenchTheme(host, () => {
       notifications += 1;
       if (notifications >= 6) stop();
       host.dataset.observedScheme = resolveColorScheme(host);
     });
-    host.style.colorScheme = "dark";
+    host.dataset.wbColorScheme = "dark";
+    await new Promise(requestAnimationFrame);
     await new Promise(requestAnimationFrame);
     stop();
+    host.remove();
     return { notifications, scheme: host.dataset.observedScheme };
   }, probes);
-  expect(result).toEqual({ notifications: 2, scheme: "dark" });
+  expect(result).toEqual({ notifications: 1, scheme: "dark" });
 });
 
 test("terminal colors resolve CSS aliases, wide gamut and missing tokens", async ({ page }) => {
@@ -218,6 +224,8 @@ test("a mounted Ghostty terminal applies a wide-gamut token from an intervening 
     const host = element.parentElement!;
     host.style.setProperty("--custom-terminal-background", "color(display-p3 0.22 0.4 0.6)");
     host.style.setProperty("--wb-term-bg", "var(--custom-terminal-background)");
+    element.closest("[data-wb-theme-scope]")?.classList.add("wb-wide-gamut-probe");
+    await new Promise(requestAnimationFrame);
     await new Promise(requestAnimationFrame);
   });
   if (touch) await page.getByTestId("mobile-pane-editor").tap();

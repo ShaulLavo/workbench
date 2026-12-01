@@ -1,4 +1,4 @@
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
+import type { EditorPlugin } from "@singapore-editor/dom";
 
 type ResolveDocumentPath = (documentId: string) => string | undefined;
 type PathAwarePluginFactory = (resolvePath?: ResolveDocumentPath) => EditorPlugin;
