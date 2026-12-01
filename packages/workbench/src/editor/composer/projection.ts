@@ -8,9 +8,14 @@ import type {
 } from "@singapore-editor/core/extensions";
 import type { InlineReplacementSpec } from "@singapore-editor/core/rendering";
 import { createMarkdownPreviewPlugin } from "@singapore-editor/markdown";
-import { findMentionRanges } from "./mentions";
+import { findMentionRanges, type ComposerMentionRange } from "./mentions";
 
 const EMPTY_REPLACEMENT_SPECS: readonly InlineReplacementSpec[] = [];
+const LINE_BREAK_RE = /[\r\n]/;
+
+function isRenderableInlineMention(mention: ComposerMentionRange): boolean {
+  return !LINE_BREAK_RE.test(mention.raw) && !LINE_BREAK_RE.test(mention.label);
+}
 
 type HeadingMap = NonNullable<ReturnType<NonNullable<EditorViewContribution["captureDocumentHeadings"]>>>;
 type HeadingEntry = HeadingMap extends ReadonlyMap<number, infer Value> ? Value : never;
@@ -31,7 +36,7 @@ export function buildMentionReplacementSpecs(
   text: string,
   knownPaths: ReadonlySet<string> | undefined,
 ): InlineReplacementSpec[] {
-  const mentions = findMentionRanges(text, knownPaths);
+  const mentions = findMentionRanges(text, knownPaths).filter(isRenderableInlineMention);
   if (mentions.length === 0) return [];
   return mentions.map((mention): InlineReplacementSpec => ({
     id: `mention:${mention.start}:${mention.end}`,

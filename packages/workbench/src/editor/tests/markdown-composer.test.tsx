@@ -125,7 +125,11 @@ vi.mock("@singapore-editor/react", () => ({
 }));
 
 import { MarkdownComposer, type MarkdownComposerHandle } from "../composer/markdown-composer";
-import { excludeOverlappingMarkdownGroups, isComposerEditorKeyTarget } from "../composer/projection";
+import {
+  buildMentionReplacementSpecs,
+  excludeOverlappingMarkdownGroups,
+  isComposerEditorKeyTarget,
+} from "../composer/projection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1069,5 +1073,45 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(filtered).toHaveLength(count / 2);
     expect(filtered[0]?.id).toBe("s-1");
     expect(filtered.at(-1)?.id).toBe(`s-${count - 1}`);
+  });
+
+  it("ignores unrenderable multiline bracket mentions so Markdown formatting inside them is not suppressed", () => {
+    const text = "Start @[\n# Heading\n]";
+    const headingLineStart = text.indexOf("# Heading");
+    const headingLineEnd = headingLineStart + "# Heading".length;
+    // tree-sitter-md Kind constants: Heading=2, HeadingMark=32.
+    const records = new Uint32Array([
+      headingLineStart,
+      headingLineEnd,
+      2,
+      1,
+      headingLineStart,
+      headingLineStart + 1,
+      32,
+      1,
+    ]);
+    const textSnapshot = createStringTextSnapshot(text);
+
+    // Without mentionItems, findMentionRanges matches @[\n# Heading\n], but Singapore cannot render multiline replacements.
+    expect(buildMentionReplacementSpecs(text, undefined)).toEqual([]);
+
+    mount(<MarkdownComposer defaultValue={text} presentation="visual" />);
+    const editorRec = fakeEditors[0]!;
+    let mdProvider: EditorInlineReplacementProvider | null = null;
+    editorRec.plugins[2]!.activate({
+      ...createTestPluginContext(),
+      registerInlineReplacementProvider(provider) {
+        mdProvider = provider;
+        return { dispose() {} };
+      },
+    });
+    const mdSpecs = mdProvider!({
+      textSnapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: records },
+      selections: [],
+    });
+    expect(mdSpecs.some((spec) => spec.kind === "heading-marker-1")).toBe(true);
   });
 });

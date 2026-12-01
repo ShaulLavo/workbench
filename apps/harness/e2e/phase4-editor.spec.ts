@@ -576,6 +576,12 @@ for (const host of [
       );
       await expect(appChip).toBeVisible();
       await expect(headingRow).toHaveAttribute("aria-label", "First line second @App.tsx");
+
+      // Multiline bracket mention syntax does not suppress Markdown heading projection.
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("Start @[\n# Heading\n]");
+      await expect(headingRow).toBeVisible();
+      await expect(headingRow).toHaveText("Heading");
     }
 
     expect(errors).toEqual([]);
