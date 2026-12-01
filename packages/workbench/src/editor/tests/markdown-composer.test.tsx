@@ -319,15 +319,8 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(mentionProvider).not.toBeNull();
 
     // Wrap snapshot.readRange to count full-text scans.
-    let readCalls = 0;
-    const baseSnap = createStringTextSnapshot("Check @src/a.ts and @src/b.ts");
-    const countedSnap = {
-      ...baseSnap,
-      readRange(start: number, end: number) {
-        readCalls += 1;
-        return baseSnap.readRange(start, end);
-      },
-    };
+    const countedSnap = createStringTextSnapshot("Check @src/a.ts and @src/b.ts");
+    const readRangeSpy = vi.spyOn(countedSnap, "readRange");
 
     const specs1 = mentionProvider!({
       textSnapshot: countedSnap,
@@ -337,7 +330,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     });
     expect(specs1).toHaveLength(1);
     expect(specs1[0]?.key).toContain("src/a.ts");
-    expect(readCalls).toBe(1);
+    expect(readRangeSpy).toHaveBeenCalledTimes(1);
 
     // Repeated calls on the same snapshot (syntax captures / inline suggestion ticks) hit O(1) cache.
     const specs2 = mentionProvider!({
@@ -347,7 +340,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       selections: [],
     });
     expect(specs2).toBe(specs1);
-    expect(readCalls).toBe(1);
+    expect(readRangeSpy).toHaveBeenCalledTimes(1);
 
     // Re-rendering with a fresh but set-equal mentionItems array neither churns plugins nor invalidates cache.
     act(() => {
@@ -367,9 +360,9 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       selections: [],
     });
     expect(specs3).toBe(specs1);
-    expect(readCalls).toBe(1);
+    expect(readRangeSpy).toHaveBeenCalledTimes(1);
 
-    // Adding src/b.ts invalidates the mention provider in place and includes both chips.
+    // Adding src/b.ts invalidates the mention provider in place and reuses the cached snapshot read.
     act(() => {
       activeRoot?.render(
         <MarkdownComposer
@@ -390,7 +383,15 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       selections: [],
     });
     expect(specsBoth).toHaveLength(2);
-    expect(readCalls).toBe(2);
+    expect(readRangeSpy).toHaveBeenCalledTimes(1);
+
+    // Cursor trigger scan on the exact same snapshot shares the cached scan with zero extra reads.
+    editorRec.snapshot = countedSnap;
+    act(() => {
+      editorRec.cursor = { row: 0, column: 15 };
+      editorRec.emitChange();
+    });
+    expect(readRangeSpy).toHaveBeenCalledTimes(1);
 
     // Passing explicit empty mentionItems={[]} un-chips @src/a.ts instead of falling back to heuristic matching.
     act(() => {
@@ -1745,6 +1746,12 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     });
     expect(editorRec.text).toBe("**@src/App.tsx**");
 
+    // A trailing syntax/selection tick at the post-insert caret must not reopen the popup before Enter submits.
+    act(() => {
+      editorRec.emitChange();
+    });
+    expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).toBeNull();
+
     // Submit extracts the mention cleanly from bold prose.
     const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
     act(() => {
@@ -1788,5 +1795,83 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(submitted).toEqual([{ text: "Review **@src/App.tsx**.", mentions: ["src/App.tsx"] }]);
+  });
+
+  it("handles container fences, ATX heading interruption, backtick filenames, linear unmatched runs, and indented submit parity", () => {
+    const known = new Set(["src/App.tsx", "src/file`name.ts", "src/a`1.ts", "src/b`2.ts"]);
+
+    // Quoted and list-contained fences exclude mentions and triggers inside the fence,
+    // and close cleanly when the container ends.
+    for (const fenced of [
+      "> ~~~ts\n> @src/App.tsx\n> ~~~",
+      "- ~~~ts\n  @src/App.tsx\n  ~~~",
+      "1. ```ts\n   @src/App.tsx\n   ```",
+      "> - ~~~ts\n>   @src/App.tsx\n>   ~~~",
+    ]) {
+      expect(findMentionRanges(fenced, known)).toEqual([]);
+      const atEnd = fenced.indexOf("@src/App.tsx") + "@src/App.tsx".length;
+      expect(findTriggerAtCursor(fenced, atEnd)).toBeNull();
+    }
+
+    const afterQuoteFence = "> ~~~ts\n> @src/App.tsx\n@src/App.tsx";
+    expect(findMentionRanges(afterQuoteFence, known).map((m) => m.start)).toEqual([
+      afterQuoteFence.lastIndexOf("@src/App.tsx"),
+    ]);
+
+    const afterListFence = "- ~~~ts\n  @src/App.tsx\n@src/App.tsx";
+    expect(findMentionRanges(afterListFence, known).map((m) => m.start)).toEqual([
+      afterListFence.lastIndexOf("@src/App.tsx"),
+    ]);
+
+    // ATX heading interrupts the preceding paragraph so a stray backtick cannot swallow the heading mention,
+    // while inline code inside the heading remains excluded.
+    const strayBeforeHeading = "Unclosed `tick\n# Heading @src/App.tsx and `@src/App.tsx`";
+    const headingMatches = findMentionRanges(strayBeforeHeading, known);
+    expect(headingMatches.map((m) => m.path)).toEqual(["src/App.tsx"]);
+    expect(headingMatches[0]?.start).toBe(strayBeforeHeading.indexOf("@src/App.tsx"));
+
+    // CommonMark code span closing immediately after a literal backslash still closes properly.
+    expect(findMentionRanges("See `foo\\` and @src/App.tsx", known).map((m) => m.path)).toEqual([
+      "src/App.tsx",
+    ]);
+
+    // Literal backtick filenames bracket and escape backticks so single and adjacent mentions round-trip.
+    const singleBacktick = formatMentionToken("src/file`name.ts");
+    expect(singleBacktick).toBe("@[src/file\\`name.ts]");
+    expect(findMentionRanges(`Inspect ${singleBacktick}`, known).map((m) => m.path)).toEqual([
+      "src/file`name.ts",
+    ]);
+    expect(findMentionRanges(`Inspect ${singleBacktick}`).map((m) => m.path)).toEqual(["src/file`name.ts"]);
+
+    const adjacentBackticks = `${formatMentionToken("src/a`1.ts")} ${formatMentionToken("src/b`2.ts")}`;
+    expect(findMentionRanges(adjacentBackticks, known).map((m) => m.path)).toEqual([
+      "src/a`1.ts",
+      "src/b`2.ts",
+    ]);
+    expect(findMentionRanges(adjacentBackticks).map((m) => m.path)).toEqual(["src/a`1.ts", "src/b`2.ts"]);
+    expect(buildMentionReplacementSpecs(adjacentBackticks, known).map((s) => s.text)).toEqual([
+      "@a`1.ts",
+      "@b`2.ts",
+    ]);
+
+    // Distinct unmatched backtick runs (lengths 1..512) complete cleanly in linear time with zero false spans.
+    const distinctUnmatched = Array.from({ length: 512 }, (_, idx) => "`".repeat(idx + 1)).join("a");
+    expect(computeMarkdownCodeIntervals(distinctUnmatched)).toEqual([]);
+
+    // Submitting a prompt starting with 4 spaces before ``` preserves indentation and keeps mentions aligned.
+    const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
+    const indentedPrompt = "\n\n    ```\n@src/App.tsx  ";
+    const host = mount(
+      <MarkdownComposer
+        defaultValue={indentedPrompt}
+        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        onSubmit={(payload) => submitted.push(payload)}
+      />,
+    );
+    const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
+    act(() => {
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submitted).toEqual([{ text: "    ```\n@src/App.tsx", mentions: ["src/App.tsx"] }]);
   });
 });

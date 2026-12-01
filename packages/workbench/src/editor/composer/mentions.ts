@@ -39,6 +39,16 @@ export interface MarkdownCodeInterval {
   readonly unclosed?: boolean;
 }
 
+export interface SnapshotTextLike {
+  readonly length: number;
+  readRange(start: number, end: number): string;
+}
+
+export interface CachedMarkdownDocument {
+  readonly text: string;
+  readonly codeIntervals: readonly MarkdownCodeInterval[];
+}
+
 export interface MentionInlineReplacementPluginOptions {
   readonly getKnownPaths?: () => ReadonlySet<string> | undefined;
   readonly getKnownPathsVersion?: () => number;
@@ -50,7 +60,7 @@ export interface MentionInlineReplacementPlugin extends EditorPlugin {
   refresh(): void;
 }
 
-const NEEDS_BRACKET_RE = /[\s)\]},;!?\\[\]]|[.,;:!?*_~]$/;
+const NEEDS_BRACKET_RE = /[\s)\]},;!?\\[\]`]|[.,;:!?*_~]$/;
 const MARKDOWN_INLINE_MARKER_RE = /[*_~]/;
 const MENTION_LEAD_BOUNDARY_RE = /[\s([{]/;
 const PLAIN_TOKEN_STOP_RE = /[\s)\]},;!?`]/;
@@ -58,12 +68,32 @@ const TRAILING_STRIP_CHAR_RE = /[.,;:!?)\]}*_~]/;
 const HEURISTIC_PATH_RE = /^[^./][^/]*\.[A-Za-z][A-Za-z0-9_-]{0,9}$/;
 const LINE_BREAK_RE = /[\r\n]/;
 const EMPTY_REPLACEMENT_SPECS: readonly InlineReplacementSpec[] = [];
+const snapshotDocumentCache = new WeakMap<object, CachedMarkdownDocument>();
+
+interface ContainerLine {
+  readonly lineStart: number;
+  readonly lineEnd: number;
+  readonly nextLineStart: number;
+  readonly quoteDepth: number;
+  readonly listIndent: number;
+  readonly hasListMarker: boolean;
+  readonly contentStart: number;
+}
 
 interface OpeningFence {
   readonly start: number;
   readonly afterLine: number;
   readonly char: "`" | "~";
   readonly length: number;
+  readonly quoteDepth: number;
+  readonly listIndent: number;
+}
+
+interface BacktickRun {
+  readonly start: number;
+  readonly end: number;
+  readonly length: number;
+  readonly escaped: boolean;
 }
 
 function lineEndIndex(text: string, lineStart: number): number {
@@ -71,50 +101,169 @@ function lineEndIndex(text: string, lineStart: number): number {
   return nl >= 0 ? nl : text.length;
 }
 
-function matchOpeningFence(text: string, lineStart: number): OpeningFence | null {
-  const lineEnd = lineEndIndex(text, lineStart);
-  let pos = lineStart;
+function isBlankSlice(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const ch = text[i];
+    if (ch !== " " && ch !== "\t" && ch !== "\r") return false;
+  }
+  return true;
+}
+
+function skipUpToThreeSpaces(text: string, start: number, end: number): { pos: number; spaces: number } {
+  let pos = start;
   let spaces = 0;
-  while (pos < lineEnd && text[pos] === " " && spaces < 3) {
+  while (pos < end && text[pos] === " " && spaces < 3) {
     pos += 1;
     spaces += 1;
   }
-  const ch = text[pos];
-  if (ch !== "`" && ch !== "~") return null;
-  let runEnd = pos;
-  while (runEnd < lineEnd && text[runEnd] === ch) {
-    runEnd += 1;
-  }
-  const length = runEnd - pos;
-  if (length < 3) return null;
-  if (ch === "`" && text.slice(runEnd, lineEnd).includes("`")) return null;
-  const afterLine = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-  return { start: lineStart, afterLine, char: ch, length };
+  return { pos, spaces };
 }
 
-function isClosingFence(
+function advanceColumns(
   text: string,
-  lineStart: number,
-  lineEnd: number,
+  start: number,
+  end: number,
+  targetCols: number,
+): { pos: number; cols: number } {
+  let pos = start;
+  let cols = 0;
+  while (pos < end && cols < targetCols) {
+    const ch = text[pos];
+    if (ch === " ") {
+      cols += 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === "\t") {
+      cols += 4 - (cols % 4);
+      pos += 1;
+      continue;
+    }
+    break;
+  }
+  return { pos, cols };
+}
+
+function matchListMarkerEnd(text: string, start: number, end: number): number {
+  const ch = text[start];
+  if (ch === "-" || ch === "*" || ch === "+") {
+    const next = start + 1;
+    if (next === end || text[next] === " " || text[next] === "\t" || text[next] === "\r") {
+      return next;
+    }
+    return -1;
+  }
+  let pos = start;
+  while (pos < end && pos - start < 9) {
+    const code = text.charCodeAt(pos);
+    if (code < 48 || code > 57) break;
+    pos += 1;
+  }
+  if (pos === start || pos >= end) return -1;
+  const delim = text[pos];
+  if (delim !== "." && delim !== ")") return -1;
+  const after = pos + 1;
+  if (after === end || text[after] === " " || text[after] === "\t" || text[after] === "\r") {
+    return after;
+  }
+  return -1;
+}
+
+function peelBlockquotes(
+  text: string,
+  start: number,
+  end: number,
+  maxQuotes: number,
+): { pos: number; count: number } {
+  let pos = start;
+  let count = 0;
+  while (count < maxQuotes && pos < end) {
+    const lead = skipUpToThreeSpaces(text, pos, end);
+    if (text[lead.pos] !== ">") break;
+    count += 1;
+    pos = lead.pos + 1;
+    if (pos < end && text[pos] === " ") pos += 1;
+  }
+  return { pos, count };
+}
+
+function parseContainerLine(text: string, lineStart: number): ContainerLine {
+  const lineEnd = lineEndIndex(text, lineStart);
+  const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
+  const quotes = peelBlockquotes(text, lineStart, lineEnd, Number.MAX_SAFE_INTEGER);
+  let pos = quotes.pos;
+  let listIndent = 0;
+  let hasListMarker = false;
+
+  while (pos < lineEnd) {
+    const lead = skipUpToThreeSpaces(text, pos, lineEnd);
+    const markerEnd = matchListMarkerEnd(text, lead.pos, lineEnd);
+    if (markerEnd < 0) break;
+    hasListMarker = true;
+    const afterSpace = markerEnd < lineEnd && text[markerEnd] === " " ? markerEnd + 1 : markerEnd;
+    listIndent += afterSpace - pos;
+    pos = afterSpace;
+  }
+
+  return {
+    lineStart,
+    lineEnd,
+    nextLineStart,
+    quoteDepth: quotes.count,
+    listIndent,
+    hasListMarker,
+    contentStart: pos,
+  };
+}
+
+function matchOpeningFence(text: string, line: ContainerLine): OpeningFence | null {
+  const lead = skipUpToThreeSpaces(text, line.contentStart, line.lineEnd);
+  const ch = text[lead.pos];
+  if (ch !== "`" && ch !== "~") return null;
+  let runEnd = lead.pos;
+  while (runEnd < line.lineEnd && text[runEnd] === ch) {
+    runEnd += 1;
+  }
+  const length = runEnd - lead.pos;
+  if (length < 3) return null;
+  if (ch === "`" && text.slice(runEnd, line.lineEnd).includes("`")) return null;
+  return {
+    start: line.lineStart,
+    afterLine: line.nextLineStart,
+    char: ch,
+    length,
+    quoteDepth: line.quoteDepth,
+    listIndent: line.listIndent,
+  };
+}
+
+function isClosingFenceSlice(
+  text: string,
+  start: number,
+  end: number,
   char: "`" | "~",
   minLength: number,
 ): boolean {
-  let pos = lineStart;
-  let spaces = 0;
-  while (pos < lineEnd && text[pos] === " " && spaces < 3) {
-    pos += 1;
-    spaces += 1;
-  }
-  let runEnd = pos;
-  while (runEnd < lineEnd && text[runEnd] === char) {
+  const lead = skipUpToThreeSpaces(text, start, end);
+  let runEnd = lead.pos;
+  while (runEnd < end && text[runEnd] === char) {
     runEnd += 1;
   }
-  if (runEnd - pos < minLength) return false;
-  for (let i = runEnd; i < lineEnd; i += 1) {
-    const rest = text[i];
-    if (rest !== " " && rest !== "\t" && rest !== "\r") return false;
-  }
-  return true;
+  if (runEnd - lead.pos < minLength) return false;
+  return isBlankSlice(text, runEnd, end);
+}
+
+function resolveFenceInnerStart(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+  fence: OpeningFence,
+): number {
+  const quotes = peelBlockquotes(text, lineStart, lineEnd, fence.quoteDepth);
+  if (quotes.count < fence.quoteDepth) return -1;
+  if (fence.listIndent === 0 || isBlankSlice(text, quotes.pos, lineEnd)) return quotes.pos;
+  const indented = advanceColumns(text, quotes.pos, lineEnd, fence.listIndent);
+  return indented.cols < fence.listIndent ? -1 : indented.pos;
 }
 
 function consumeFencedBlock(text: string, fence: OpeningFence): MarkdownCodeInterval {
@@ -122,7 +271,11 @@ function consumeFencedBlock(text: string, fence: OpeningFence): MarkdownCodeInte
   while (lineStart < text.length) {
     const lineEnd = lineEndIndex(text, lineStart);
     const nextLineStart = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-    if (isClosingFence(text, lineStart, lineEnd, fence.char, fence.length)) {
+    const innerStart = resolveFenceInnerStart(text, lineStart, lineEnd, fence);
+    if (innerStart < 0) {
+      return { start: fence.start, end: lineStart };
+    }
+    if (isClosingFenceSlice(text, innerStart, lineEnd, fence.char, fence.length)) {
       return { start: fence.start, end: nextLineStart };
     }
     lineStart = nextLineStart;
@@ -130,106 +283,173 @@ function consumeFencedBlock(text: string, fence: OpeningFence): MarkdownCodeInte
   return { start: fence.start, end: text.length, unclosed: true };
 }
 
-function countBacktickRun(text: string, start: number): number {
-  let end = start;
-  while (end < text.length && text[end] === "`") {
-    end += 1;
+function isAtxHeading(text: string, start: number, end: number): boolean {
+  const lead = skipUpToThreeSpaces(text, start, end);
+  let hashes = lead.pos;
+  while (hashes < end && text[hashes] === "#") {
+    hashes += 1;
   }
-  return end;
+  const count = hashes - lead.pos;
+  if (count < 1 || count > 6) return false;
+  if (hashes === end) return true;
+  const after = text[hashes];
+  return after === " " || after === "\t" || after === "\r";
 }
 
-function isBlankLine(text: string, lineStart: number, lineEnd: number): boolean {
-  for (let i = lineStart; i < lineEnd; i += 1) {
+function collectBacktickRuns(text: string, start: number, end: number): readonly BacktickRun[] {
+  const runs: BacktickRun[] = [];
+  let i = start;
+  let trailingBackslashes = 0;
+
+  while (i < end) {
     const ch = text[i];
-    if (ch !== " " && ch !== "\t" && ch !== "\r") return false;
-  }
-  return true;
-}
-
-function findInlineParagraphEnd(text: string, from: number): number {
-  let lineStart = lineEndIndex(text, from);
-  while (lineStart < text.length) {
-    lineStart += 1;
-    const lineEnd = lineEndIndex(text, lineStart);
-    if (isBlankLine(text, lineStart, lineEnd) || matchOpeningFence(text, lineStart)) {
-      return lineStart;
+    if (ch === "\\") {
+      trailingBackslashes += 1;
+      i += 1;
+      continue;
     }
-    lineStart = lineEnd;
+    if (ch !== "`") {
+      trailingBackslashes = 0;
+      i += 1;
+      continue;
+    }
+    let runEnd = i;
+    while (runEnd < end && text[runEnd] === "`") {
+      runEnd += 1;
+    }
+    runs.push({
+      start: i,
+      end: runEnd,
+      length: runEnd - i,
+      escaped: (trailingBackslashes & 1) === 1,
+    });
+    trailingBackslashes = 0;
+    i = runEnd;
   }
-  return text.length;
+  return runs;
 }
 
-function findClosingBackticks(text: string, searchStart: number, count: number, limit: number): number {
-  let pos = searchStart;
-  while (pos < limit) {
-    const nextTick = text.indexOf("`", pos);
-    if (nextTick < 0 || nextTick >= limit) return -1;
-    const runEnd = countBacktickRun(text, nextTick);
-    if (runEnd - nextTick === count) return runEnd;
-    pos = runEnd;
+function collectInlineBacktickSpans(
+  text: string,
+  start: number,
+  end: number,
+  out: MarkdownCodeInterval[],
+): void {
+  if (end <= start) return;
+  const runs = collectBacktickRuns(text, start, end);
+  if (runs.length < 2) return;
+
+  const runsByLength = new Map<number, number[]>();
+  for (let idx = 0; idx < runs.length; idx += 1) {
+    const len = runs[idx]!.length;
+    const bucket = runsByLength.get(len);
+    if (bucket) {
+      bucket.push(idx);
+    } else {
+      runsByLength.set(len, [idx]);
+    }
   }
-  return -1;
+
+  const cursorByLength = new Map<number, number>();
+  let activeEnd = -1;
+  for (let idx = 0; idx < runs.length; idx += 1) {
+    const run = runs[idx]!;
+    if (run.escaped || run.start < activeEnd) continue;
+    const bucket = runsByLength.get(run.length);
+    if (!bucket) continue;
+    let cursor = cursorByLength.get(run.length) ?? 0;
+    while (cursor < bucket.length && bucket[cursor]! <= idx) {
+      cursor += 1;
+    }
+    cursorByLength.set(run.length, cursor);
+    if (cursor >= bucket.length) continue;
+    const closeRun = runs[bucket[cursor]!]!;
+    out.push({ start: run.start, end: closeRun.end });
+    activeEnd = closeRun.end;
+    cursorByLength.set(run.length, cursor + 1);
+  }
+}
+
+function flushInlineParagraph(
+  text: string,
+  paraStart: number,
+  end: number,
+  intervals: MarkdownCodeInterval[],
+): void {
+  if (paraStart < 0) return;
+  collectInlineBacktickSpans(text, paraStart, end, intervals);
 }
 
 /**
- * Scans Markdown fenced code blocks (backtick and tilde) and balanced inline code spans (including
- * multiline inline code spans) in O(N) once per snapshot so mention scanning and trigger detection
- * share one document-wide code-exclusion map.
+ * Scans Markdown fenced code blocks (backtick and tilde, including blockquote/list container
+ * fences) and balanced inline code spans (including multiline inline code spans within a block)
+ * in strict O(N) time so mention scanning and trigger detection share one document-wide map.
  */
 export function computeMarkdownCodeIntervals(text: string): readonly MarkdownCodeInterval[] {
   const intervals: MarkdownCodeInterval[] = [];
-  const noMatchBefore = new Map<number, number>();
-  let cachedParagraphEnd = -1;
-  let i = 0;
-  let atLineStart = true;
+  let lineStart = 0;
+  let paraStart = -1;
+  let paraQuoteDepth = -1;
 
-  while (i < text.length) {
-    if (atLineStart) {
-      const fence = matchOpeningFence(text, i);
-      if (fence) {
-        const block = consumeFencedBlock(text, fence);
-        intervals.push(block);
-        i = block.end;
-        atLineStart = true;
-        continue;
-      }
-    }
-    const ch = text[i];
-    if (ch === "\n") {
-      i += 1;
-      atLineStart = true;
+  while (lineStart < text.length) {
+    const line = parseContainerLine(text, lineStart);
+    const fence = matchOpeningFence(text, line);
+    if (fence) {
+      flushInlineParagraph(text, paraStart, line.lineStart, intervals);
+      paraStart = -1;
+      const block = consumeFencedBlock(text, fence);
+      intervals.push(block);
+      lineStart = block.end;
       continue;
     }
-    if (ch === "\\" && i + 1 < text.length && text[i + 1] !== "\n") {
-      i += 2;
-      atLineStart = false;
+    if (isBlankSlice(text, line.contentStart, line.lineEnd)) {
+      flushInlineParagraph(text, paraStart, line.lineStart, intervals);
+      paraStart = -1;
+      lineStart = line.nextLineStart;
       continue;
     }
-    if (ch === "`") {
-      const runEnd = countBacktickRun(text, i);
-      const count = runEnd - i;
-      if (i >= cachedParagraphEnd) {
-        cachedParagraphEnd = findInlineParagraphEnd(text, i);
-      }
-      const prevMiss = noMatchBefore.get(count) ?? -1;
-      const closeEnd =
-        prevMiss >= cachedParagraphEnd ? -1 : findClosingBackticks(text, runEnd, count, cachedParagraphEnd);
-      if (closeEnd > 0) {
-        intervals.push({ start: i, end: closeEnd });
-        i = closeEnd;
-        atLineStart = false;
-        continue;
-      }
-      noMatchBefore.set(count, cachedParagraphEnd);
-      i = runEnd;
-      atLineStart = false;
+    if (isAtxHeading(text, line.contentStart, line.lineEnd)) {
+      flushInlineParagraph(text, paraStart, line.lineStart, intervals);
+      paraStart = -1;
+      collectInlineBacktickSpans(text, line.contentStart, line.lineEnd, intervals);
+      lineStart = line.nextLineStart;
       continue;
     }
-    i += 1;
-    atLineStart = false;
+    if (paraStart >= 0 && (line.quoteDepth !== paraQuoteDepth || line.hasListMarker)) {
+      collectInlineBacktickSpans(text, paraStart, line.lineStart, intervals);
+      paraStart = -1;
+    }
+    if (paraStart < 0) {
+      paraStart = line.lineStart;
+      paraQuoteDepth = line.quoteDepth;
+    }
+    lineStart = line.nextLineStart;
   }
 
+  flushInlineParagraph(text, paraStart, text.length, intervals);
   return intervals;
+}
+
+/**
+ * Reads and caches `(text, codeIntervals)` once per immutable snapshot so cursor triggers,
+ * inline mention chips, and known-path refreshes share a single scan.
+ */
+export function getCachedMarkdownDocument(snapshot: SnapshotTextLike): CachedMarkdownDocument {
+  const existing = snapshotDocumentCache.get(snapshot);
+  if (existing) return existing;
+  const text = snapshot.readRange(0, snapshot.length);
+  const entry: CachedMarkdownDocument = {
+    text,
+    codeIntervals: computeMarkdownCodeIntervals(text),
+  };
+  snapshotDocumentCache.set(snapshot, entry);
+  return entry;
+}
+
+function isOffsetInsideInterval(interval: MarkdownCodeInterval, offset: number, forCursor: boolean): boolean {
+  if (!forCursor) return interval.start <= offset && offset < interval.end;
+  if (interval.unclosed) return interval.start < offset && offset <= interval.end;
+  return interval.start < offset && offset < interval.end;
 }
 
 function findIntervalContaining(
@@ -251,27 +471,20 @@ function findIntervalContaining(
   const endIdx = Math.min(intervals.length - 1, lo);
   for (let idx = startIdx; idx <= endIdx; idx += 1) {
     const interval = intervals[idx]!;
-    if (forCursor) {
-      const inside = interval.unclosed
-        ? interval.start < offset && offset <= interval.end
-        : interval.start < offset && offset < interval.end;
-      if (inside) return interval;
-      continue;
-    }
-    if (interval.start <= offset && offset < interval.end) return interval;
+    if (isOffsetInsideInterval(interval, offset, forCursor)) return interval;
   }
   return null;
 }
 
 /**
  * Formats a workspace file path into its canonical `@`-mention text token.
- * Paths containing spaces, commas, brackets, backslashes, or trailing delimiters/punctuation use
- * reversible `@[...]` escaping (`\\` and `\]`) so round-trips stay lossless.
+ * Paths containing spaces, commas, brackets, backslashes, backticks, or trailing delimiters/punctuation
+ * use reversible `@[...]` escaping (`\\`, `\]`, `` \` ``) so round-trips stay lossless.
  */
 export function formatMentionToken(filePath: string): string {
   if (filePath.length === 0) return "";
   if (!NEEDS_BRACKET_RE.test(filePath)) return `@${filePath}`;
-  const escaped = filePath.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+  const escaped = filePath.replace(/\\/g, "\\\\").replace(/\]/g, "\\]").replace(/`/g, "\\`");
   return `@[${escaped}]`;
 }
 
@@ -294,6 +507,18 @@ export function isMentionLeadBoundary(text: string, atIndex: number): boolean {
   return MENTION_LEAD_BOUNDARY_RE.test(text[idx] ?? "");
 }
 
+function finalizeBracketMention(
+  text: string,
+  start: number,
+  end: number,
+  decoded: string,
+  knownPaths?: ReadonlySet<string>,
+): ComposerMentionRange | null {
+  if (!decoded) return null;
+  if (knownPaths && !knownPaths.has(decoded)) return null;
+  return { start, end, raw: text.slice(start, end), path: decoded, label: `@${basenameLabel(decoded)}` };
+}
+
 function matchBracketMention(
   text: string,
   start: number,
@@ -310,13 +535,34 @@ function matchBracketMention(
       continue;
     }
     if (ch === "]") {
-      if (!decoded) return null;
-      if (knownPaths && !knownPaths.has(decoded)) return null;
-      const end = i + 1;
-      return { start, end, raw: text.slice(start, end), path: decoded, label: `@${basenameLabel(decoded)}` };
+      return finalizeBracketMention(text, start, i + 1, decoded, knownPaths);
     }
     decoded += ch;
     i += 1;
+  }
+  return null;
+}
+
+function resolveKnownPlainMention(
+  text: string,
+  start: number,
+  rawEnd: number,
+  knownPaths: ReadonlySet<string>,
+): ComposerMentionRange | null {
+  let end = rawEnd;
+  while (end > start + 1) {
+    const candidate = text.slice(start + 1, end);
+    if (knownPaths.has(candidate)) {
+      return {
+        start,
+        end,
+        raw: text.slice(start, end),
+        path: candidate,
+        label: `@${basenameLabel(candidate)}`,
+      };
+    }
+    if (!TRAILING_STRIP_CHAR_RE.test(text[end - 1] ?? "")) break;
+    end -= 1;
   }
   return null;
 }
@@ -327,27 +573,8 @@ function resolvePlainMention(
   rawEnd: number,
   knownPaths?: ReadonlySet<string>,
 ): ComposerMentionRange | null {
-  const rawPath = text.slice(start + 1, rawEnd);
-  if (!rawPath) return null;
-
-  if (knownPaths) {
-    let end = rawEnd;
-    while (end > start + 1) {
-      const candidate = text.slice(start + 1, end);
-      if (knownPaths.has(candidate)) {
-        return {
-          start,
-          end,
-          raw: text.slice(start, end),
-          path: candidate,
-          label: `@${basenameLabel(candidate)}`,
-        };
-      }
-      if (!TRAILING_STRIP_CHAR_RE.test(text[end - 1] ?? "")) break;
-      end -= 1;
-    }
-    return null;
-  }
+  if (rawEnd <= start + 1) return null;
+  if (knownPaths) return resolveKnownPlainMention(text, start, rawEnd, knownPaths);
 
   let end = rawEnd;
   while (end > start + 1 && TRAILING_STRIP_CHAR_RE.test(text[end - 1] ?? "")) {
@@ -363,6 +590,21 @@ function resolvePlainMention(
     path: candidate,
     label: `@${basenameLabel(candidate)}`,
   };
+}
+
+function matchMentionAt(
+  text: string,
+  start: number,
+  knownPaths?: ReadonlySet<string>,
+): ComposerMentionRange | null {
+  if (text[start + 1] === "[") {
+    return matchBracketMention(text, start, knownPaths);
+  }
+  let rawEnd = start + 1;
+  while (rawEnd < text.length && !PLAIN_TOKEN_STOP_RE.test(text[rawEnd] ?? "")) {
+    rawEnd += 1;
+  }
+  return resolvePlainMention(text, start, rawEnd, knownPaths);
 }
 
 /**
@@ -396,25 +638,10 @@ export function findMentionRanges(
       continue;
     }
 
-    if (text[i + 1] === "[") {
-      const bracketMatch = matchBracketMention(text, i, knownPaths);
-      if (bracketMatch) {
-        out.push(bracketMatch);
-        i = bracketMatch.end;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-
-    let rawEnd = i + 1;
-    while (rawEnd < text.length && !PLAIN_TOKEN_STOP_RE.test(text[rawEnd] ?? "")) {
-      rawEnd += 1;
-    }
-    const plainMatch = resolvePlainMention(text, i, rawEnd, knownPaths);
-    if (plainMatch) {
-      out.push(plainMatch);
-      i = plainMatch.end;
+    const match = matchMentionAt(text, i, knownPaths);
+    if (match) {
+      out.push(match);
+      i = match.end;
       continue;
     }
     i += 1;
@@ -535,8 +762,8 @@ export function createMentionInlineReplacementPlugin(
           ) {
             return cacheSpecs;
           }
-          const text = textSnapshot.readRange(0, textSnapshot.length);
-          const specs = buildMentionReplacementSpecs(text, options?.getKnownPaths?.());
+          const doc = getCachedMarkdownDocument(textSnapshot);
+          const specs = buildMentionReplacementSpecs(doc.text, options?.getKnownPaths?.(), doc.codeIntervals);
           cacheSnapshot = textSnapshot;
           cacheVersion = version;
           cacheEnabled = true;

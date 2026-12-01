@@ -615,6 +615,21 @@ for (const host of [
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("composer-text-probe")).toHaveText('"**@src/App.tsx**"');
       await expect(appChip).toHaveCount(1);
+
+      // Quoted tilde fence suppresses mention chip and submit mention extraction.
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("> ~~~ts\n> @src/App.tsx\n> ~~~");
+      await expect(appChip).toHaveCount(0);
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText("[]");
+
+      // 4-space indented backticks do not become an unclosed fence on submit; chip and payload agree.
+      await page.keyboard.insertText("    ```\n@src/App.tsx ");
+      await expect(appChip).toHaveCount(1);
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText(
+        "    ```\n@src/App.tsx [src/App.tsx]",
+      );
     }
 
     expect(errors).toEqual([]);

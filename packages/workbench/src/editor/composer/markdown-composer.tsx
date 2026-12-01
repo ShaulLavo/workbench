@@ -25,15 +25,14 @@ import { createMarkdownPlugin, reconfigureMarkdownPlugin } from "@singapore-edit
 import { useEditor } from "@singapore-editor/react";
 import { buildWorkbenchEditorTheme } from "../utils/theme";
 import {
-  computeMarkdownCodeIntervals,
   createMentionInlineReplacementPlugin,
   findMentionRanges,
   findTriggerAtCursor,
   formatMentionToken,
+  getCachedMarkdownDocument,
   type ComposerMentionItem,
   type ComposerSlashCommand,
   type ComposerTriggerMatch,
-  type MarkdownCodeInterval,
 } from "./mentions";
 
 /**
@@ -153,6 +152,11 @@ function areKnownPathsEqual(
   return true;
 }
 
+function normalizeSubmittedPrompt(text: string): string {
+  if (!text.trim()) return "";
+  return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+}
+
 function parseDroppedPaths(dataTransfer: DataTransfer): readonly string[] {
   const custom = dataTransfer.getData("application/x-workbench-paths");
   if (custom) {
@@ -213,11 +217,6 @@ export function MarkdownComposer({
   const popupListRef = useRef<HTMLDivElement | null>(null);
   const activeTriggerRef = useRef<ComposerTriggerMatch | null>(null);
   const lastObservedSnapshotRef = useRef<unknown>(undefined);
-  const triggerScanCacheRef = useRef<{
-    readonly snapshot: unknown;
-    readonly text: string;
-    readonly codeIntervals: readonly MarkdownCodeInterval[];
-  } | null>(null);
   const dismissedTriggerRef = useRef<{
     readonly snapshot: unknown;
     readonly row: number;
@@ -373,12 +372,7 @@ export function MarkdownComposer({
         return;
       }
       dismissedTriggerRef.current = null;
-      let cached = triggerScanCacheRef.current;
-      if (!cached || cached.snapshot !== snap) {
-        const text = snap.readRange(0, snap.length);
-        cached = { snapshot: snap, text, codeIntervals: computeMarkdownCodeIntervals(text) };
-        triggerScanCacheRef.current = cached;
-      }
+      const cached = getCachedMarkdownDocument(snap);
       const line = snap.lineRange(state.cursor.row);
       const cursorOffset = line.start + state.cursor.column;
       const nextTrigger = findTriggerAtCursor(cached.text, cursorOffset, cached.codeIntervals);
@@ -450,10 +444,8 @@ export function MarkdownComposer({
         { selection: { anchor: length + insertion.length } },
       );
     }
-    dismissedTriggerRef.current = null;
-    activeTriggerRef.current = null;
+    dismissTriggerAtCurrentPosition();
     setIsEmpty(false);
-    setTrigger(null);
     commands.focus();
   }
 
@@ -482,10 +474,13 @@ export function MarkdownComposer({
   function submitCurrentPrompt(): void {
     if (disabled) return;
     const current = controller.materializeFullText();
-    const trimmed = current.trim();
-    if (!trimmed) return;
-    const mentions = findMentionRanges(trimmed, knownPaths).map((m) => m.path);
-    onSubmit?.({ text: trimmed, mentions });
+    const normalized = normalizeSubmittedPrompt(current);
+    if (!normalized) return;
+    const snap = controller.getTextSnapshot();
+    const cached = snap ? getCachedMarkdownDocument(snap) : null;
+    const codeIntervals = cached && cached.text === normalized ? cached.codeIntervals : undefined;
+    const mentions = findMentionRanges(normalized, knownPaths, codeIntervals).map((m) => m.path);
+    onSubmit?.({ text: normalized, mentions });
     commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
     dismissedTriggerRef.current = null;
     activeTriggerRef.current = null;
