@@ -519,46 +519,10 @@ for (const host of [
       await page.keyboard.press("ArrowDown");
       await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
 
-      // Visual-mode Backspace & selection delete on hidden/nested delimiters and atomic mentions inside formatting.
-      await page.getByTestId("composer-mode-visual").click();
-      await surface.click();
-      const firstRow = composer.locator(".editor-virtualized-row").first();
-      await page.keyboard.type("Done **bold**");
-      await expect(firstRow).toHaveText("Done bold");
-      await page.keyboard.press("Backspace");
-      await expect(firstRow).toHaveText("Done bol");
-      await page.keyboard.press("Enter");
-      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **bol** []");
-
-      // Shift+ArrowLeft then Backspace at the end of Done **bold** preserves the closing **.
-      await page.keyboard.type("Done **bold**");
-      await expect(firstRow).toHaveText("Done bold");
-      await page.keyboard.press("Shift+ArrowLeft");
-      await page.keyboard.press("Backspace");
-      await expect(firstRow).toHaveText("Done bol");
-      await page.keyboard.press("Enter");
-      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **bol** []");
-
-      // Nested **bold *italics*** Backspace deletes "s" instead of breaking nested delimiters.
-      await page.keyboard.type("Done **bold *italics***");
-      await expect(firstRow).toHaveText("Done bold italics");
-      await page.keyboard.press("Backspace");
-      await expect(firstRow).toHaveText("Done bold italic");
-      await page.keyboard.press("Enter");
-      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **bold *italic*** []");
-
-      // Atomic mention inside **Look @[src/App.tsx]** deletes whole on Backspace without splitting ] or breaking **.
-      await page.keyboard.type("Done **Look @[src/App.tsx]**");
-      await expect(appChip).toBeVisible();
-      await expect(firstRow).toHaveText("Done Look @App.tsx");
-      await page.keyboard.press("Backspace");
-      await expect(appChip).toHaveCount(0);
-      await expect(firstRow).toHaveText("Done Look ");
-      await page.keyboard.press("Enter");
-      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **Look** []");
-
       // Markdown link + overlapping mention: [docs](...) renders an anchor, [Open @src/App.tsx](...) keeps the atomic chip,
       // and pressing Enter on the focused anchor does not submit or clear the composer.
+      await page.getByTestId("composer-mode-visual").click();
+      await surface.click();
       await page
         .context()
         .route("https://example.com/**", (route) =>
@@ -575,7 +539,9 @@ for (const host of [
       await page.keyboard.press("Enter");
       const popup = await popupPromise;
       await popup?.close();
-      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **Look** []");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText(
+        "Check **bold** and @src/App.tsx",
+      );
       await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
     }
 

@@ -37,10 +37,16 @@ import {
   createComposerProjectionState,
   createMarkdownProjectionPlugin,
   isComposerEditorKeyTarget,
-  planVisualMarkerDelete,
-  planVisualSelectionDelete,
 } from "./projection";
 
+/**
+ * Presentation mode for `MarkdownComposer`, matching Singapore's Markdown projection contract:
+ * - `"source"`: shows raw Markdown and raw `@path` mentions as typed.
+ * - `"reveal"` (default): renders Markdown formatting and atomic `@file` chips, revealing Markdown
+ *   markup near the selection while editing.
+ * - `"visual"`: keeps Markdown formatting applied as the selection moves (`reveal: "never"`).
+ * All three modes edit the same underlying Markdown source buffer directly in Singapore.
+ */
 export type ComposerPresentationMode = "source" | "reveal" | "visual";
 
 export interface MarkdownComposerSubmitPayload {
@@ -489,47 +495,11 @@ export function MarkdownComposer({
     return false;
   }
 
-  function handleVisualDeleteKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
-    if (disabled || presentation !== "visual") return false;
-    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
-    if (event.key !== "Backspace" && event.key !== "Delete") return false;
-    const selections = editor?.getSelections?.();
-    if (!selections || selections.length !== 1) return false;
-    const primary = selections[0]!;
-    const snap = controller.getTextSnapshot();
-    if (!snap) return false;
-    const visualSpecs = projectionState.getVisualSpecs(snap);
-    const mentionSpecs = projectionState.getMentionSpecs(snap);
-    const direction = event.key === "Backspace" ? "backward" : "forward";
-    const plan =
-      primary.anchorOffset === primary.headOffset
-        ? planVisualMarkerDelete(snap, visualSpecs, mentionSpecs, primary.headOffset, direction)
-        : planVisualSelectionDelete(
-            snap,
-            visualSpecs,
-            mentionSpecs,
-            primary.anchorOffset,
-            primary.headOffset,
-            direction,
-          );
-    if (!plan) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    if (plan.from !== plan.to || plan.text.length > 0) {
-      commands.edit(
-        { from: plan.from, to: plan.to, text: plan.text },
-        { selection: { anchor: plan.selectionAnchor } },
-      );
-    }
-    return true;
-  }
-
   function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>): void {
     // IME composition guard: never submit or intercept popup keys while composing.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (!isComposerEditorKeyTarget(event.target, surfaceElRef.current)) return;
     if (handlePopupKeyDown(event)) return;
-    if (handleVisualDeleteKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       event.stopPropagation();

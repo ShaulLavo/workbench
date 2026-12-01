@@ -25,7 +25,6 @@ interface FakeEditorRecord {
   emitChange(): void;
   setText(next: string, cursor?: { row: number; column: number }): void;
   readonly editor: {
-    getSelections: () => readonly { readonly anchorOffset: number; readonly headOffset: number }[];
     setInlineReplacementProvider: (
       provider: EditorInlineReplacementProvider | null,
       options?: { readonly trigger?: string },
@@ -39,15 +38,6 @@ const controllerToRecord = new WeakMap<object, FakeEditorRecord>();
 function cursorAtEnd(text: string): { row: number; column: number } {
   const lines = text.split("\n");
   return { row: lines.length - 1, column: (lines.at(-1) ?? "").length };
-}
-
-function offsetForCursor(text: string, cursor: { readonly row: number; readonly column: number }): number {
-  const lines = text.split("\n");
-  let offset = 0;
-  for (let row = 0; row < cursor.row && row < lines.length; row += 1) {
-    offset += (lines[row] ?? "").length + 1;
-  }
-  return Math.min(text.length, offset + cursor.column);
 }
 
 vi.mock("@singapore-editor/react", () => ({
@@ -84,10 +74,6 @@ vi.mock("@singapore-editor/react", () => ({
           this.emitChange();
         },
         editor: {
-          getSelections() {
-            const offset = offsetForCursor(created.text, created.cursor);
-            return [{ anchorOffset: offset, headOffset: offset }];
-          },
           setInlineReplacementProvider(provider) {
             created.setProviderCalls += 1;
             created.provider = provider;
@@ -139,11 +125,6 @@ vi.mock("@singapore-editor/react", () => ({
 }));
 
 import { MarkdownComposer, type MarkdownComposerHandle } from "../composer/markdown-composer";
-import {
-  buildMentionReplacementSpecs,
-  planVisualMarkerDelete,
-  planVisualSelectionDelete,
-} from "../composer/projection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -704,7 +685,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(submitted).toEqual([{ text: "Read [docs](https://example.com)", mentions: [] }]);
   });
 
-  it("keeps @file mention chips intact when overlapping Markdown links and avoids deleting hidden delimiters on visual Backspace", () => {
+  it("keeps @file mention chips intact when overlapping Markdown links in both reveal and visual modes", () => {
     const text = "See [docs](https://example.com) and [Open @src/App.tsx](https://example.com)";
     const docsLinkStart = text.indexOf("[docs]");
     const docsLinkEnd = text.indexOf(" and ");
@@ -733,222 +714,43 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const pieceSnapshot = buffer.getSnapshot();
     const textSnapshot = createStringTextSnapshot(text);
 
-    mount(
-      <MarkdownComposer
-        defaultValue={text}
-        presentation="reveal"
-        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
-      />,
-    );
-    const editorRec = fakeEditors[0]!;
-    let mdProvider: EditorInlineReplacementProvider | null = null;
-    editorRec.plugins[2]!.activate({
-      ...createTestPluginContext(),
-      registerInlineReplacementProvider(provider) {
-        mdProvider = provider;
-        return { dispose() {} };
-      },
-    });
-    const ctx = {
-      textSnapshot,
-      languageId: "markdown",
-      captures: [],
-      records: { languageId: "markdown", data: linkRecords },
-      selections: [],
-    };
-    const mdSpecs = mdProvider!(ctx);
-    const mentionSpecs = editorRec.provider!(ctx);
-    const combined = createInlineMap(pieceSnapshot, mentionSpecs.concat(mdSpecs));
-    const rendered = inlineRowForBufferRow(combined, 0, text).text;
-    // Non-overlapping [docs](...) renders as "docs", while overlapping [Open @src/App.tsx](...) keeps @App.tsx chip.
-    expect(rendered).toBe("See docs and [Open @App.tsx](https://example.com)");
-
-    // Visual mode Backspace at the end of "Done **bold**" removes "d", not an invisible "*".
-    const boldSample = "Done **bold**";
-    const boldStart = boldSample.indexOf("**bold**");
-    const boldRecords = new Uint32Array([boldStart, boldSample.length, 13, 0]);
-    act(() => {
-      activeRoot?.render(<MarkdownComposer defaultValue={boldSample} presentation="visual" />);
-    });
-    act(() => {
-      editorRec.setText(boldSample);
-    });
-    let visualProvider: EditorInlineReplacementProvider | null = null;
-    editorRec.plugins[2]!.activate({
-      ...createTestPluginContext(),
-      registerInlineReplacementProvider(provider) {
-        visualProvider = provider;
-        return { dispose() {} };
-      },
-    });
-    visualProvider!({
-      textSnapshot: editorRec.snapshot,
-      languageId: "markdown",
-      captures: [],
-      records: { languageId: "markdown", data: boldRecords },
-      selections: [],
-    });
-
-    const surface = activeHost!.querySelector<HTMLDivElement>(".wb-composer-surface")!;
-    act(() => {
-      surface.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }),
+    for (const mode of ["reveal", "visual"] as const) {
+      mount(
+        <MarkdownComposer
+          defaultValue={text}
+          presentation={mode}
+          mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        />,
       );
-    });
-    expect(editorRec.text).toBe("Done **bol**");
-  });
-
-  it("handles nested visual delimiters, atomic mentions inside formatting, and non-collapsed visual selections without corrupting markup", () => {
-    // 1. Nested **bold *italics***: Backspace at the end deletes "s", leaving **bold *italic***.
-    const nested = "Done **bold *italics***";
-    const nestedSnap = createStringTextSnapshot(nested);
-    const nestedSpecs = [
-      {
-        id: "m1",
-        startIndex: 5,
-        endIndex: 7,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-      {
-        id: "m2",
-        startIndex: 21,
-        endIndex: 23,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-      {
-        id: "m3",
-        startIndex: 12,
-        endIndex: 13,
-        text: "",
-        kind: "marker",
-        groupId: "em",
-        reveal: "never" as const,
-      },
-      {
-        id: "m4",
-        startIndex: 20,
-        endIndex: 21,
-        text: "",
-        kind: "marker",
-        groupId: "em",
-        reveal: "never" as const,
-      },
-    ];
-    const nestedPlan = planVisualMarkerDelete(nestedSnap, nestedSpecs, [], nested.length, "backward");
-    expect(nestedPlan).toEqual({ from: 19, to: 20, text: "", selectionAnchor: 19 });
-    expect(nested.slice(0, nestedPlan!.from) + nestedPlan!.text + nested.slice(nestedPlan!.to)).toBe(
-      "Done **bold *italic***",
-    );
-
-    // 2. Atomic mention inside **Look @[src/App.tsx]**: Backspace at end removes the entire mention atomically.
-    const withMention = "Done **Look @[src/App.tsx]**";
-    const mentionSnap = createStringTextSnapshot(withMention);
-    const mentionSpecs = buildMentionReplacementSpecs(withMention, new Set(["src/App.tsx"]));
-    const boldMentionSpecs = [
-      {
-        id: "m1",
-        startIndex: 5,
-        endIndex: 7,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-      {
-        id: "m2",
-        startIndex: 26,
-        endIndex: 28,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-    ];
-    const mentionPlan = planVisualMarkerDelete(
-      mentionSnap,
-      boldMentionSpecs,
-      mentionSpecs,
-      withMention.length,
-      "backward",
-    );
-    expect(mentionPlan).toEqual({ from: 11, to: 28, text: "** ", selectionAnchor: 14 });
-    expect(
-      withMention.slice(0, mentionPlan!.from) + mentionPlan!.text + withMention.slice(mentionPlan!.to),
-    ).toBe("Done **Look** ");
-
-    // 3. Single visible character inside **a**: Backspace cleans up the emptied **...** pair too.
-    const soleChar = "Done **a**";
-    const soleSnap = createStringTextSnapshot(soleChar);
-    const soleBoldSpecs = [
-      {
-        id: "m1",
-        startIndex: 5,
-        endIndex: 7,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-      {
-        id: "m2",
-        startIndex: 8,
-        endIndex: 10,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-    ];
-    const solePlan = planVisualMarkerDelete(soleSnap, soleBoldSpecs, [], soleChar.length, "backward");
-    expect(solePlan).toEqual({ from: 5, to: 10, text: "", selectionAnchor: 5 });
-    expect(soleChar.slice(0, solePlan!.from) + soleChar.slice(solePlan!.to)).toBe("Done ");
-
-    // 4. Non-collapsed Shift+ArrowLeft selection at end of Done **bold** preserves the closing **.
-    const boldText = "Done **bold**";
-    const boldSnap = createStringTextSnapshot(boldText);
-    const boldSpecs = [
-      {
-        id: "m1",
-        startIndex: 5,
-        endIndex: 7,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-      {
-        id: "m2",
-        startIndex: 11,
-        endIndex: 13,
-        text: "",
-        kind: "marker",
-        groupId: "strong",
-        reveal: "never" as const,
-      },
-    ];
-    const selPlan = planVisualSelectionDelete(boldSnap, boldSpecs, [], 13, 10, "backward");
-    expect(selPlan).toEqual({ from: 10, to: 11, text: "", selectionAnchor: 10 });
-    expect(boldText.slice(0, selPlan!.from) + selPlan!.text + boldText.slice(selPlan!.to)).toBe(
-      "Done **bol**",
-    );
-
-    // 4b. Selection wholly inside a hidden closing marker ([12, 13)) never produces an inverted range.
-    const hiddenOnlyPlan = planVisualSelectionDelete(boldSnap, boldSpecs, [], 13, 12, "backward");
-    expect(hiddenOnlyPlan).toEqual({ from: 10, to: 11, text: "", selectionAnchor: 10 });
-
-    // 5. Cross-boundary selection across Done **bold** tail preserves closing ** cleanly.
-    const crossText = "Done **bold** tail";
-    const crossSnap = createStringTextSnapshot(crossText);
-    const crossPlan = planVisualSelectionDelete(crossSnap, boldSpecs, [], 9, 16);
-    expect(crossPlan).toEqual({ from: 9, to: 16, text: "**", selectionAnchor: 9 });
-    expect(crossText.slice(0, crossPlan!.from) + crossPlan!.text + crossText.slice(crossPlan!.to)).toBe(
-      "Done **bo**il",
-    );
+      const editorRec = fakeEditors[0]!;
+      let mdProvider: EditorInlineReplacementProvider | null = null;
+      editorRec.plugins[2]!.activate({
+        ...createTestPluginContext(),
+        registerInlineReplacementProvider(provider) {
+          mdProvider = provider;
+          return { dispose() {} };
+        },
+      });
+      const ctx = {
+        textSnapshot,
+        languageId: "markdown",
+        captures: [],
+        records: { languageId: "markdown", data: linkRecords },
+        selections: [],
+      };
+      const mdSpecs = mdProvider!(ctx);
+      const mentionSpecs = editorRec.provider!(ctx);
+      const combined = createInlineMap(pieceSnapshot, mentionSpecs.concat(mdSpecs));
+      const rendered = inlineRowForBufferRow(combined, 0, text).text;
+      // Non-overlapping [docs](...) renders as "docs", while overlapping [Open @src/App.tsx](...) keeps @App.tsx chip.
+      expect(rendered).toBe("See docs and [Open @App.tsx](https://example.com)");
+      act(() => {
+        activeRoot?.unmount();
+      });
+      activeRoot = null;
+      activeHost?.remove();
+      activeHost = null;
+      fakeEditors.length = 0;
+    }
   });
 });
