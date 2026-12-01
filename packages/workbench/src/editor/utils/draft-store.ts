@@ -2,7 +2,6 @@ import {
   createAnchorSelection,
   createEditorTextBuffer,
   createSelectionSet,
-  getDocumentMutationLeaseState,
   type DocumentTextSnapshot,
   type EditorTextBuffer,
   type EditorTextBufferChange,
@@ -442,9 +441,6 @@ export function loadDocumentDraft(
 }
 
 function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
-  if (getDocumentMutationLeaseState(entry.buffer).isLeased) {
-    throw new Error("The document is being updated. Try again.");
-  }
   entry.replacingFromDisk = true;
   try {
     const snapshot = entry.buffer.getSnapshot();
