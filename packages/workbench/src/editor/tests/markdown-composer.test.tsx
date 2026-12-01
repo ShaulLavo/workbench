@@ -18,6 +18,9 @@ interface FakeEditorRecord {
   cursor: { row: number; column: number };
   materializeCalls: number;
   setProviderCalls: number;
+  mountRefCalls: number;
+  unmountRefCalls: number;
+  mountRef: (element: HTMLElement | null) => void;
   provider: EditorInlineReplacementProvider | null;
   plugins: readonly EditorPlugin[];
   onChange?: (state: { cursor: { row: number; column: number }; selectionCount: number }) => void;
@@ -60,6 +63,15 @@ vi.mock("@singapore-editor/react", () => ({
         cursor: cursorAtEnd(initial),
         materializeCalls: 0,
         setProviderCalls: 0,
+        mountRefCalls: 0,
+        unmountRefCalls: 0,
+        mountRef(element: HTMLElement | null) {
+          if (element) {
+            created.mountRefCalls += 1;
+          } else {
+            created.unmountRefCalls += 1;
+          }
+        },
         provider: null,
         plugins: options.plugins ?? [],
         onChange: options.onChange,
@@ -87,7 +99,7 @@ vi.mock("@singapore-editor/react", () => ({
     record.plugins = options.plugins ?? [];
 
     const controller = {
-      ref: () => {},
+      ref: record.mountRef,
       getState: () => ({ cursor: record.cursor, selectionCount: 1 }),
       getTextSnapshot: () => record.snapshot,
       materializeFullText: () => {
@@ -690,7 +702,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(submitted).toEqual([{ text: "Read [docs](https://example.com)", mentions: [] }]);
   });
 
-  it("dismisses an open mention popup when Escape is pressed on a focused popup option", () => {
+  it("dismisses an open mention popup on Escape from a focused option and keeps it closed across same-snapshot syntax ticks", () => {
     const host = mount(
       <MarkdownComposer defaultValue="Check @app" mentionItems={[{ id: "app", path: "src/App.tsx" }]} />,
     );
@@ -708,6 +720,34 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     });
     expect(escapeEvent.defaultPrevented).toBe(true);
     expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).toBeNull();
+
+    // A delayed syntax or focus tick on the same snapshot + cursor must NOT reopen the dismissed popup.
+    act(() => {
+      editorRec.emitChange();
+    });
+    expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).toBeNull();
+
+    // Subsequent text edits clear the dismissal and reopen the popup normally.
+    act(() => {
+      editorRec.setText("Check @ap");
+    });
+    expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).not.toBeNull();
+  });
+
+  it("keeps the surface ref stable across ordinary rerenders without detaching Singapore", () => {
+    const ref = createRef<MarkdownComposerHandle>();
+    mount(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="First" />);
+    const editorRec = fakeEditors[0]!;
+    expect(editorRec.mountRefCalls).toBe(1);
+    expect(editorRec.unmountRefCalls).toBe(0);
+    expect(ref.current?.getText()).toBe("Keep this draft");
+
+    act(() => {
+      activeRoot?.render(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="Second" />);
+    });
+    expect(editorRec.mountRefCalls).toBe(1);
+    expect(editorRec.unmountRefCalls).toBe(0);
+    expect(ref.current?.getText()).toBe("Keep this draft");
   });
 
   it("validates keyboard targets against the surface owner document realm for same-origin iframe mounts", () => {
@@ -918,6 +958,43 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     setAttrSpy.mockClear();
     contribution.update(viewSnapshot, "layout");
     expect(setAttrSpy).not.toHaveBeenCalled();
+
+    // When a heading row is edited into plain text, explicit presentation disposal removes the stale row entry
+    // even if its AbortSignal is not aborted.
+    const plainText = "Plain line\n## Plain heading";
+    const plainSnap = createStringTextSnapshot(plainText);
+    const plainLine1Start = plainText.indexOf("##");
+    mdProvider!({
+      textSnapshot: plainSnap,
+      languageId: "markdown",
+      captures: [],
+      records: {
+        languageId: "markdown",
+        data: new Uint32Array([
+          plainLine1Start,
+          plainText.length,
+          2,
+          2,
+          plainLine1Start,
+          plainLine1Start + 2,
+          32,
+          2,
+        ]),
+      },
+      selections: [],
+    });
+    contribution.update(
+      {
+        textSnapshot: plainSnap,
+        visibleRows: [
+          { index: 0, bufferRow: 0, primaryText: true, firstWrapSegment: true },
+          { index: 1, bufferRow: 1, primaryText: true, firstWrapSegment: true },
+        ],
+      },
+      "content",
+    );
+    expect(row0El.getAttribute("role")).toBeNull();
+    expect(row0El.getAttribute("aria-label")).toBeNull();
     contribution.dispose();
   });
 

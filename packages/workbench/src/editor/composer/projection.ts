@@ -329,9 +329,19 @@ function trackHeadingRowElements(
       if (!presentation) return null;
       const realElement = presentation.element;
       elements.set(rowIndex, realElement);
-      presentation.signal.addEventListener("abort", () => elements.delete(rowIndex), { once: true });
+      const release = (): void => {
+        if (elements.get(rowIndex) === realElement) elements.delete(rowIndex);
+      };
+      presentation.signal.addEventListener("abort", release, { once: true });
       const proxiedElement = createHeadingElementProxy(realElement, () => activeOverrides.get(rowIndex));
-      return { ...presentation, element: proxiedElement };
+      return {
+        ...presentation,
+        element: proxiedElement,
+        dispose() {
+          release();
+          presentation.dispose();
+        },
+      };
     },
   };
 }

@@ -173,6 +173,11 @@ export function MarkdownComposer({
   const [dragOver, setDragOver] = useState(false);
 
   const surfaceElRef = useRef<HTMLDivElement | null>(null);
+  const dismissedTriggerRef = useRef<{
+    readonly snapshot: unknown;
+    readonly row: number;
+    readonly column: number;
+  } | null>(null);
   const historyIndexRef = useRef(-1);
   const draftBeforeHistoryRef = useRef("");
   const hasOnChangeRef = useRef(onChange !== undefined);
@@ -277,10 +282,21 @@ export function MarkdownComposer({
         emitChange(controller.materializeFullText());
       }
       if (!snap || state.cursor.row < 0 || state.cursor.row >= snap.lineCount) {
+        dismissedTriggerRef.current = null;
         setTrigger(null);
         setHighlightedIndex(0);
         return;
       }
+      const dismissed = dismissedTriggerRef.current;
+      if (
+        dismissed &&
+        dismissed.snapshot === snap &&
+        dismissed.row === state.cursor.row &&
+        dismissed.column === state.cursor.column
+      ) {
+        return;
+      }
+      dismissedTriggerRef.current = null;
       const line = snap.lineRange(state.cursor.row);
       const lineText = snap.readRange(line.start, line.end);
       const lineTrigger = findTriggerAtCursor(lineText, state.cursor.column);
@@ -363,6 +379,7 @@ export function MarkdownComposer({
         { selection: { anchor: length + insertion.length } },
       );
     }
+    dismissedTriggerRef.current = null;
     setIsEmpty(false);
     setTrigger(null);
     commands.focus();
@@ -376,6 +393,7 @@ export function MarkdownComposer({
         { selection: { anchor: trigger.start + replacement.length } },
       );
     }
+    dismissedTriggerRef.current = null;
     setTrigger(null);
     onSelectCommand?.(command);
     commands.focus();
@@ -389,6 +407,7 @@ export function MarkdownComposer({
     const mentions = findMentionRanges(trimmed, knownPaths).map((m) => m.path);
     onSubmit?.({ text: trimmed, mentions });
     commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
+    dismissedTriggerRef.current = null;
     setIsEmpty(true);
     setTrigger(null);
     historyIndexRef.current = -1;
@@ -405,12 +424,14 @@ export function MarkdownComposer({
       focus: () => commands.focus(),
       clear: () => {
         commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
+        dismissedTriggerRef.current = null;
         setIsEmpty(true);
         setTrigger(null);
       },
       getText: () => controller.materializeFullText(),
       setText: (next: string) => {
         commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS);
+        dismissedTriggerRef.current = null;
         setIsEmpty(next.length === 0);
       },
       insertMention: (filePath: string) => insertMentionAction(filePath),
@@ -495,6 +516,10 @@ export function MarkdownComposer({
     if (popupOpen && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      const snap = controller.getTextSnapshot();
+      const state = controller.getState();
+      dismissedTriggerRef.current =
+        snap && state ? { snapshot: snap, row: state.cursor.row, column: state.cursor.column } : null;
       setTrigger(null);
       commands.focus();
       return;
@@ -532,11 +557,6 @@ export function MarkdownComposer({
     }
     onDropPaths?.(paths);
   }
-
-  const attachSurfaceRef = (element: HTMLDivElement | null) => {
-    surfaceElRef.current = element;
-    return editorMountRef(element);
-  };
 
   return (
     <div
@@ -597,8 +617,8 @@ export function MarkdownComposer({
         </div>
       ) : null}
 
-      <div className="wb-composer-editor-wrap" style={{ maxHeight: `${maxHeightPx}px` }}>
-        <div ref={attachSurfaceRef} className="wb-composer-surface" data-testid="wb-composer-surface" />
+      <div ref={surfaceElRef} className="wb-composer-editor-wrap" style={{ maxHeight: `${maxHeightPx}px` }}>
+        <div ref={editorMountRef} className="wb-composer-surface" data-testid="wb-composer-surface" />
         {isEmpty ? (
           <div className="wb-composer-placeholder" aria-hidden="true" data-testid="wb-composer-placeholder">
             {placeholder}
