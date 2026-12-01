@@ -242,7 +242,7 @@ function verifyDistExternalImports(pkgRoot: string): void {
     ["editor/index.js", ["react", "@singapore-editor/core/editor"]],
     ["editor/groups/index.js", ["react", "@dnd-kit/core", "@dnd-kit/sortable"]],
     ["editor/lsp/index.js", ["react"]],
-    ["editor/composer/index.js", ["react", "@singapore-editor/markdown"]],
+    ["editor/composer/index.js", ["react", "@singapore-editor/highlighting", "@singapore-editor/markdown"]],
     ["editor/diff/index.js", ["react", "@singapore-editor/diff"]],
   ] as const) {
     const specs = collectTransitiveSpecs(entry);

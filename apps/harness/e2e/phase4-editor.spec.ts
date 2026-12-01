@@ -455,6 +455,68 @@ for (const host of [
     );
     await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
 
+    if (testInfo.project.name !== "webkit-touch") {
+      // Presentation mode switching: reveal -> visual -> source -> reveal toggles Markdown projection and @file chips.
+      const surface = composer.getByTestId("wb-composer-surface");
+      await surface.click();
+      await page.keyboard.type("# Heading");
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("Check **bold** and @app");
+      await expect(page.getByTestId("wb-composer-mention-menu")).toBeVisible();
+      await page.keyboard.press("Enter");
+
+      const headingRow = composer.locator('[role="heading"][aria-level="1"]');
+      const appChip = composer.locator('[data-wb-mention-chip="src/App.tsx"]');
+
+      // In reveal mode with caret at end of line 2: # and ** are hidden, chip is rendered.
+      await expect(composer).toHaveAttribute("data-presentation", "reveal");
+      await expect(headingRow).toBeVisible({ timeout: 10000 });
+      await expect(headingRow).toHaveText("Heading");
+      await expect(surface).not.toContainText("**bold**");
+      await expect(surface).toContainText("bold");
+      await expect(appChip).toBeVisible();
+
+      // Move caret inside **bold** (ArrowLeft past trailing space, atomic chip, " and ", and "**" + "d").
+      for (let i = 0; i < 8; i += 1) {
+        await page.keyboard.press("ArrowLeft");
+      }
+      await expect(surface).toContainText("**bold**");
+      await expect(appChip).toBeVisible();
+
+      // Switch to visual mode: Markdown markers stay hidden even while caret is inside bold, chip stays visible.
+      await page.getByTestId("composer-mode-visual").click();
+      await expect(composer).toHaveAttribute("data-presentation", "visual");
+      await expect(surface).not.toContainText("**bold**");
+      await expect(headingRow).toHaveText("Heading");
+      await expect(appChip).toBeVisible();
+
+      // Switch to source mode: raw Markdown + raw @src/App.tsx text appear, heading role and chip disappear.
+      await page.getByTestId("composer-mode-source").click();
+      await expect(composer).toHaveAttribute("data-presentation", "source");
+      await expect(headingRow).toHaveCount(0);
+      await expect(appChip).toHaveCount(0);
+      await expect(surface).toContainText("# Heading");
+      await expect(surface).toContainText("**bold**");
+      await expect(surface).toContainText("@src/App.tsx");
+
+      // Switch back to reveal mode: Markdown projection and @file chip both return.
+      await page.getByTestId("composer-mode-reveal").click();
+      await expect(composer).toHaveAttribute("data-presentation", "reveal");
+      await expect(headingRow).toBeVisible();
+      await expect(appChip).toBeVisible();
+
+      // Submit and verify prompt history ArrowUp recalls the submitted Markdown prompt intact.
+      await surface.click();
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText(
+        "Check **bold** and @src/App.tsx",
+      );
+      await expect(page.getByTestId("composer-submit-probe")).toContainText("[src/App.tsx]");
+      await page.keyboard.press("ArrowUp");
+      await expect(page.getByTestId("composer-text-probe")).toContainText("# Heading");
+      await expect(appChip).toBeVisible();
+    }
+
     expect(errors).toEqual([]);
   });
 }

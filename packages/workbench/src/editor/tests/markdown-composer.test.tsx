@@ -1,16 +1,25 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createStringTextSnapshot } from "@singapore-editor/core/document";
-import type { EditorInlineReplacementProvider } from "@singapore-editor/core/extensions";
+import { createEditorTextBuffer, createStringTextSnapshot } from "@singapore-editor/core/document";
+import type {
+  EditorInlineReplacementProvider,
+  EditorInlineReplacementProviderOptions,
+  EditorPlugin,
+} from "@singapore-editor/core/extensions";
+import { createInlineMap, inlineRowForBufferRow, revealInlineMap } from "@singapore-editor/core/rendering";
+import { createTestPluginContext } from "@singapore-editor/core/testing";
+import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 interface FakeEditorRecord {
   documentId: string;
+  languageId: string | null;
   text: string;
   cursor: { row: number; column: number };
   materializeCalls: number;
   setProviderCalls: number;
   provider: EditorInlineReplacementProvider | null;
+  plugins: readonly EditorPlugin[];
   onChange?: (state: { cursor: { row: number; column: number }; selectionCount: number }) => void;
   snapshot: ReturnType<typeof createStringTextSnapshot>;
   emitChange(): void;
@@ -33,7 +42,12 @@ function cursorAtEnd(text: string): { row: number; column: number } {
 
 vi.mock("@singapore-editor/react", () => ({
   useEditor(options: {
-    readonly document: { readonly documentId: string; readonly defaultText?: string };
+    readonly document: {
+      readonly documentId: string;
+      readonly defaultText?: string;
+      readonly languageId?: string | null;
+    };
+    readonly plugins?: readonly EditorPlugin[];
     readonly onChange?: (state: { cursor: { row: number; column: number }; selectionCount: number }) => void;
   }) {
     let record = fakeEditors.find((entry) => entry.documentId === options.document.documentId);
@@ -41,11 +55,13 @@ vi.mock("@singapore-editor/react", () => ({
       const initial = options.document.defaultText ?? "";
       const created: FakeEditorRecord = {
         documentId: options.document.documentId,
+        languageId: options.document.languageId ?? null,
         text: initial,
         cursor: cursorAtEnd(initial),
         materializeCalls: 0,
         setProviderCalls: 0,
         provider: null,
+        plugins: options.plugins ?? [],
         onChange: options.onChange,
         snapshot: createStringTextSnapshot(initial),
         emitChange() {
@@ -68,9 +84,11 @@ vi.mock("@singapore-editor/react", () => ({
       record = created;
     }
     record.onChange = options.onChange;
+    record.plugins = options.plugins ?? [];
 
     const controller = {
       ref: () => {},
+      getState: () => ({ cursor: record.cursor, selectionCount: 1 }),
       getTextSnapshot: () => record.snapshot,
       materializeFullText: () => {
         record.materializeCalls += 1;
@@ -87,8 +105,13 @@ vi.mock("@singapore-editor/react", () => ({
           const prefix = next.slice(0, anchor);
           record.setText(next, cursorAtEnd(prefix));
         },
-        setText(next: string) {
+        setText(next: string, opts?: { readonly languageId?: string | null }) {
+          record.languageId = opts?.languageId ?? null;
           record.setText(next);
+        },
+        setSelection(anchor: number) {
+          const prefix = record.text.slice(0, Math.max(0, Math.min(anchor, record.text.length)));
+          record.cursor = cursorAtEnd(prefix);
         },
       },
     };
@@ -319,5 +342,313 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       surface.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
     expect(editorRec.materializeCalls).toBe(0);
+  });
+
+  it("wires Markdown syntax highlighting (shared service or default fallback) and keeps it stable across presentation switches", () => {
+    const syntaxProvider = {
+      name: "stub-syntax",
+      supports: () => true,
+      createSession: () => ({ update() {}, dispose() {} }),
+    };
+    const highlighterProvider = {
+      name: "stub-highlighter",
+      supports: () => true,
+      createSession: () => ({ update() {}, dispose() {} }),
+    };
+    const disposeSpy = vi.fn();
+    const syntaxProviderSpy = vi.fn(() => syntaxProvider);
+    const highlighterProviderSpy = vi.fn(() => highlighterProvider);
+    const usesHighlighterSpy = vi.fn(() => true);
+    const sharedService = {
+      syntaxProvider: syntaxProviderSpy,
+      highlighterProvider: highlighterProviderSpy,
+      usesHighlighter: usesHighlighterSpy,
+      dispose: disposeSpy,
+    } as unknown as HighlightingService;
+    const sharedTheme: HighlightingThemeSource = {
+      current: () => ({ format: "vscode", id: "composer-test" }),
+    };
+
+    mount(
+      <MarkdownComposer
+        defaultValue="# Title\n**bold** @src/App.tsx"
+        presentation="reveal"
+        highlightingService={sharedService}
+        highlightingTheme={sharedTheme}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    expect(editorRec.plugins.map((plugin) => plugin.name)).toEqual([
+      "workbench.composer.syntax",
+      "markdown.authoring",
+      "markdown-preview",
+    ]);
+
+    const syntaxPlugin = editorRec.plugins[0]!;
+    const authoringPlugin = editorRec.plugins[1]!;
+
+    // Activating the syntax plugin borrows the shared service and registers both structure + imported colors.
+    let registeredSyntax = 0;
+    let registeredHighlighters = 0;
+    const syntaxContext = {
+      ...createTestPluginContext(),
+      registerSyntaxProvider: () => {
+        registeredSyntax += 1;
+        return { dispose() {} };
+      },
+      registerHighlighter: () => {
+        registeredHighlighters += 1;
+        return { dispose() {} };
+      },
+    };
+    const activation = syntaxPlugin.activate(syntaxContext);
+    expect(syntaxProviderSpy).toHaveBeenCalledTimes(1);
+    expect(usesHighlighterSpy).toHaveBeenCalledWith(sharedTheme);
+    expect(highlighterProviderSpy).toHaveBeenCalledWith(sharedTheme);
+    expect(registeredSyntax).toBe(1);
+    expect(registeredHighlighters).toBe(1);
+    if (activation && "dispose" in activation) {
+      activation.dispose();
+    }
+    expect(disposeSpy).not.toHaveBeenCalled();
+
+    // Switching across reveal -> visual -> source keeps syntax + authoring plugin identities intact.
+    act(() => {
+      activeRoot?.render(
+        <MarkdownComposer
+          defaultValue="# Title\n**bold** @src/App.tsx"
+          presentation="visual"
+          highlightingService={sharedService}
+          highlightingTheme={sharedTheme}
+        />,
+      );
+    });
+    expect(editorRec.plugins[0]).toBe(syntaxPlugin);
+    expect(editorRec.plugins[1]).toBe(authoringPlugin);
+    expect(editorRec.plugins[2]?.name).toBe("workbench.composer.markdown-visual");
+
+    act(() => {
+      activeRoot?.render(
+        <MarkdownComposer
+          defaultValue="# Title\n**bold** @src/App.tsx"
+          presentation="source"
+          highlightingService={sharedService}
+          highlightingTheme={sharedTheme}
+        />,
+      );
+    });
+    expect(editorRec.plugins).toEqual([syntaxPlugin, authoringPlugin]);
+  });
+
+  it("toggles Markdown projection and @file mention chips across reveal, visual, and source modes", () => {
+    const sample = "# Heading\nCheck **bold** and @src/App.tsx";
+    const boldStart = sample.indexOf("**bold**");
+    const boldEnd = boldStart + "**bold**".length;
+    // tree-sitter-md Kind constants: Heading=2, Strong=13, HeadingMark=32.
+    const markdownRecords = new Uint32Array([0, 9, 2, 1, 0, 1, 32, 1, boldStart, boldEnd, 13, 0]);
+    const buffer = createEditorTextBuffer(sample);
+    const pieceSnapshot = buffer.getSnapshot();
+    const textSnapshot = createStringTextSnapshot(sample);
+
+    function activateProjection(plugin: EditorPlugin) {
+      let registeredProvider: EditorInlineReplacementProvider | null = null;
+      let registeredOptions: EditorInlineReplacementProviderOptions | undefined;
+      let viewContributions = 0;
+      const context = {
+        ...createTestPluginContext(),
+        registerInlineReplacementProvider(
+          provider: EditorInlineReplacementProvider,
+          options?: EditorInlineReplacementProviderOptions,
+        ) {
+          registeredProvider = provider;
+          registeredOptions = options;
+          return { dispose() {} };
+        },
+        registerViewContribution() {
+          viewContributions += 1;
+          return { dispose() {} };
+        },
+      };
+      plugin.activate(context);
+      return {
+        provider: registeredProvider as EditorInlineReplacementProvider | null,
+        options: registeredOptions,
+        viewContributions,
+      };
+    }
+
+    const replacementContext = {
+      textSnapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: markdownRecords },
+      selections: [],
+    };
+
+    // 1. Default "reveal" mode: Markdown markers hide when untouched, reveal when touched, and @file chips stay active.
+    mount(
+      <MarkdownComposer
+        defaultValue={sample}
+        presentation="reveal"
+        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    expect(editorRec.setProviderCalls).toBe(1);
+    expect(editorRec.provider).not.toBeNull();
+
+    const revealProjection = activateProjection(editorRec.plugins[2]!);
+    expect(revealProjection.options).toEqual({ trigger: "edit", requiresSyntax: true });
+    expect(revealProjection.viewContributions).toBe(1);
+
+    const revealMdSpecs = revealProjection.provider!(replacementContext);
+    const mentionSpecs = editorRec.provider!(replacementContext);
+    expect(revealMdSpecs.length).toBeGreaterThan(0);
+    expect(revealMdSpecs.every((spec) => spec.reveal !== "never")).toBe(true);
+    expect(mentionSpecs).toHaveLength(1);
+
+    const revealMap = createInlineMap(pieceSnapshot, mentionSpecs.concat(revealMdSpecs));
+    const untouchedReveal = revealInlineMap(revealMap, [{ start: sample.length, end: sample.length }]);
+    expect(inlineRowForBufferRow(untouchedReveal, 0, "# Heading").text).toBe("Heading");
+    expect(inlineRowForBufferRow(untouchedReveal, 1, "Check **bold** and @src/App.tsx").text).toBe(
+      "Check bold and @App.tsx",
+    );
+
+    const caretInsideBold = boldStart + 3;
+    const touchedReveal = revealInlineMap(revealMap, [{ start: caretInsideBold, end: caretInsideBold }]);
+    expect(inlineRowForBufferRow(touchedReveal, 1, "Check **bold** and @src/App.tsx").text).toBe(
+      "Check **bold** and @App.tsx",
+    );
+
+    // 2. "visual" mode: Markdown markers stay hidden even under the caret, and mention provider does not churn.
+    act(() => {
+      activeRoot?.render(
+        <MarkdownComposer
+          defaultValue={sample}
+          presentation="visual"
+          mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        />,
+      );
+    });
+    expect(editorRec.setProviderCalls).toBe(1);
+    expect(editorRec.provider).not.toBeNull();
+
+    const visualProjection = activateProjection(editorRec.plugins[2]!);
+    expect(visualProjection.options).toEqual({ trigger: "edit", requiresSyntax: true });
+    expect(visualProjection.viewContributions).toBe(1);
+
+    const visualMdSpecs = visualProjection.provider!(replacementContext);
+    expect(visualMdSpecs.length).toBe(revealMdSpecs.length);
+    expect(visualMdSpecs.every((spec) => spec.reveal === "never")).toBe(true);
+
+    const visualMap = createInlineMap(pieceSnapshot, mentionSpecs.concat(visualMdSpecs));
+    const touchedVisual = revealInlineMap(visualMap, [
+      { start: 3, end: 3 },
+      { start: caretInsideBold, end: caretInsideBold },
+    ]);
+    expect(inlineRowForBufferRow(touchedVisual, 0, "# Heading").text).toBe("Heading");
+    expect(inlineRowForBufferRow(touchedVisual, 1, "Check **bold** and @src/App.tsx").text).toBe(
+      "Check bold and @App.tsx",
+    );
+
+    // 3. "source" mode: removes Markdown projection plugin AND unregisters @file mention chips.
+    act(() => {
+      activeRoot?.render(
+        <MarkdownComposer
+          defaultValue={sample}
+          presentation="source"
+          mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        />,
+      );
+    });
+    expect(editorRec.plugins).toHaveLength(2);
+    expect(editorRec.provider).toBeNull();
+
+    // 4. Switching back to "reveal" restores both Markdown projection and @file mention chips.
+    act(() => {
+      activeRoot?.render(
+        <MarkdownComposer
+          defaultValue={sample}
+          presentation="reveal"
+          mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        />,
+      );
+    });
+    expect(editorRec.plugins).toHaveLength(3);
+    expect(editorRec.plugins[2]?.name).toBe("markdown-preview");
+    expect(editorRec.provider).not.toBeNull();
+  });
+
+  it("mounts cleanly in source mode with no mention chips while preserving @mention insertion, /slash, history, and submit", () => {
+    const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
+    const selectedCommands: string[] = [];
+    const host = mount(
+      <MarkdownComposer
+        defaultValue=""
+        presentation="source"
+        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+        slashCommands={[{ id: "fix", name: "fix", description: "Fix issue", insertText: "/fix " }]}
+        promptHistory={["older prompt", "latest prompt"]}
+        onSubmit={(payload) => submitted.push(payload)}
+        onSelectCommand={(cmd) => selectedCommands.push(cmd.name)}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    expect(editorRec.setProviderCalls).toBe(0);
+    expect(editorRec.provider).toBeNull();
+    expect(editorRec.plugins).toHaveLength(2);
+
+    const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
+
+    // Prompt history ArrowUp / ArrowDown works in source mode and preserves languageId="markdown".
+    act(() => {
+      surface.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(editorRec.text).toBe("latest prompt");
+    expect(editorRec.languageId).toBe("markdown");
+    act(() => {
+      surface.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(editorRec.text).toBe("");
+    expect(editorRec.languageId).toBe("markdown");
+
+    // Mention popup, slash popup, and submit still work cleanly in source mode.
+    act(() => {
+      editorRec.setText("Inspect @app");
+    });
+    const mentionOpt = host.querySelector<HTMLButtonElement>(
+      '[data-testid="wb-composer-mention-option-app"]',
+    );
+    expect(mentionOpt).not.toBeNull();
+    act(() => {
+      mentionOpt!.click();
+    });
+    expect(editorRec.text).toBe("Inspect @src/App.tsx ");
+
+    act(() => {
+      editorRec.setText(`${editorRec.text}/fi`);
+    });
+    const slashOpt = host.querySelector<HTMLButtonElement>('[data-testid="wb-composer-slash-option-fix"]');
+    expect(slashOpt).not.toBeNull();
+    act(() => {
+      slashOpt!.click();
+    });
+    expect(selectedCommands).toEqual(["fix"]);
+    expect(editorRec.text).toBe("Inspect @src/App.tsx /fix ");
+
+    act(() => {
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submitted).toEqual([
+      {
+        text: "Inspect @src/App.tsx /fix",
+        mentions: ["src/App.tsx"],
+      },
+    ]);
+    expect(editorRec.languageId).toBe("markdown");
   });
 });

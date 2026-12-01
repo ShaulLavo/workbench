@@ -34,7 +34,7 @@ import {
   type WorkbenchCommand,
   type WorkbenchPaneId,
 } from "@shaulavo/workbench/core";
-import { MarkdownComposer } from "@shaulavo/workbench/editor/composer";
+import { MarkdownComposer, type ComposerPresentationMode } from "@shaulavo/workbench/editor/composer";
 import { DiffEditorView } from "@shaulavo/workbench/editor/diff";
 import { EditorGroupLayout } from "@shaulavo/workbench/editor/groups";
 import { DiagnosticPeek, LspStatusBadge, type DiagnosticPeekModel } from "@shaulavo/workbench/editor/lsp";
@@ -223,6 +223,8 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
   const [composerText, setComposerText] = useState("");
   const [composerSubmitted, setComposerSubmitted] = useState("none");
   const [composerCommand, setComposerCommand] = useState("none");
+  const [composerPresentation, setComposerPresentation] = useState<ComposerPresentationMode>("reveal");
+  const [composerHistory, setComposerHistory] = useState<readonly string[]>([]);
   const [terminalTransparent, setTerminalTransparent] = useState(false);
   const [terminalPainted, setTerminalPainted] = useState(false);
   const [terminalBundle] = useState(() =>
@@ -673,13 +675,32 @@ export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
         ) : null}
 
         <div className="harness-composer-card">
+          <div className="harness-toolbar-group" role="group" aria-label="Composer presentation mode">
+            {(["reveal", "visual", "source"] as const).map((modeOption) => (
+              <button
+                key={modeOption}
+                type="button"
+                className="harness-btn"
+                data-testid={`composer-mode-${modeOption}`}
+                data-active={composerPresentation === modeOption}
+                onClick={() => setComposerPresentation(modeOption)}
+              >
+                {modeOption}
+              </button>
+            ))}
+          </div>
           <MarkdownComposer
             ariaLabel="Message"
+            presentation={composerPresentation}
             mentionItems={editorBundle.mentionItems}
             slashCommands={editorBundle.slashCommands}
+            promptHistory={composerHistory}
             onChange={(next) => setComposerText(next)}
             onSelectCommand={(cmd) => setComposerCommand(cmd.name)}
-            onSubmit={(payload) => setComposerSubmitted(`${payload.text} [${payload.mentions.join(" | ")}]`)}
+            onSubmit={(payload) => {
+              setComposerSubmitted(`${payload.text} [${payload.mentions.join(" | ")}]`);
+              setComposerHistory((prev) => prev.concat([payload.text]));
+            }}
           />
           <div className="harness-well">
             <span data-testid="composer-text-probe">{JSON.stringify(composerText)}</span> ·{" "}

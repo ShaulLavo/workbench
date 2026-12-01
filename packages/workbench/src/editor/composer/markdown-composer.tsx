@@ -14,8 +14,13 @@ import {
 import { observeWorkbenchTheme, type ThemeVersionSource } from "../../tokens/index";
 import { cx } from "../../ui/index";
 import type { Editor } from "@singapore-editor/core/editor";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
+import type { EditorPlugin, EditorPluginContext } from "@singapore-editor/core/extensions";
 import type { EditorTheme, InlineReplacementSpec } from "@singapore-editor/core/rendering";
+import {
+  createHighlightingPlugin,
+  type HighlightingService,
+  type HighlightingThemeSource,
+} from "@singapore-editor/highlighting";
 import { createMarkdownAuthoringPlugin, createMarkdownPreviewPlugin } from "@singapore-editor/markdown";
 import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@singapore-editor/react";
 import { buildWorkbenchEditorTheme } from "../utils/theme";
@@ -52,6 +57,9 @@ export interface MarkdownComposerProps {
   readonly maxHeightPx?: number;
   readonly presentation?: ComposerPresentationMode;
   readonly themeVersion?: ThemeVersionSource;
+  /** Optional shared Singapore highlighting service so callers can reuse one Tree-sitter worker. */
+  readonly highlightingService?: HighlightingService | null;
+  readonly highlightingTheme?: HighlightingThemeSource;
   /**
    * Optional workspace file list for `@file` mention chips and popup suggestions.
    * When omitted (`undefined`), heuristic path matching is used; when provided as an array
@@ -79,6 +87,7 @@ const COMPOSER_SURROUND_PAIRS = [
 const EMPTY_MENTION_ITEMS: readonly ComposerMentionItem[] = [];
 const EMPTY_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [];
 const EMPTY_HISTORY: readonly string[] = [];
+const MARKDOWN_SET_TEXT_OPTIONS = { languageId: "markdown" } as const;
 
 const selectEditorInstance = (snapshot: ReactEditorStoreSnapshot): Editor | null => snapshot.editor;
 
@@ -93,6 +102,34 @@ function areKnownPathsEqual(
     if (!right.has(item)) return false;
   }
   return true;
+}
+
+function markReplacementNeverReveal(spec: InlineReplacementSpec): InlineReplacementSpec {
+  if (spec.reveal === "never") return spec;
+  return { ...spec, reveal: "never" };
+}
+
+function createVisualPluginContext(context: EditorPluginContext): EditorPluginContext {
+  return {
+    ...context,
+    registerInlineReplacementProvider(provider, options) {
+      return context.registerInlineReplacementProvider(
+        (replacementContext) => provider(replacementContext).map(markReplacementNeverReveal),
+        options,
+      );
+    },
+  };
+}
+
+function createMarkdownProjectionPlugin(mode: "reveal" | "visual"): EditorPlugin {
+  const preview = createMarkdownPreviewPlugin({ languageIds: ["markdown"] });
+  if (mode === "reveal") return preview;
+  return {
+    name: "workbench.composer.markdown-visual",
+    activate(context) {
+      return preview.activate(createVisualPluginContext(context));
+    },
+  };
 }
 
 function buildMentionReplacementSpecs(
@@ -161,6 +198,8 @@ export function MarkdownComposer({
   maxHeightPx = 180,
   presentation = "reveal",
   themeVersion,
+  highlightingService,
+  highlightingTheme,
   mentionItems,
   slashCommands = EMPTY_SLASH_COMMANDS,
   promptHistory = EMPTY_HISTORY,
@@ -230,13 +269,25 @@ export function MarkdownComposer({
     return observeWorkbenchTheme(hostEl, sync, { themeVersion });
   }, [hostEl, themeVersion]);
 
-  const plugins = useMemo<readonly EditorPlugin[]>(() => {
-    const base: EditorPlugin[] = [createMarkdownAuthoringPlugin()];
-    if (presentation !== "source") {
-      base.push(createMarkdownPreviewPlugin({ languageIds: ["markdown"] }));
-    }
-    return base;
-  }, [presentation]);
+  const syntaxPlugin = useMemo<EditorPlugin>(
+    () =>
+      createHighlightingPlugin({
+        name: "workbench.composer.syntax",
+        service: highlightingService ?? undefined,
+        theme: highlightingTheme,
+      }),
+    [highlightingService, highlightingTheme],
+  );
+  const authoringPlugin = useMemo<EditorPlugin>(() => createMarkdownAuthoringPlugin(), []);
+  const projectionPlugin = useMemo<EditorPlugin | null>(
+    () => (presentation === "source" ? null : createMarkdownProjectionPlugin(presentation)),
+    [presentation],
+  );
+  const plugins = useMemo<readonly EditorPlugin[]>(
+    () =>
+      projectionPlugin ? [syntaxPlugin, authoringPlugin, projectionPlugin] : [syntaxPlugin, authoringPlugin],
+    [syntaxPlugin, authoringPlugin, projectionPlugin],
+  );
 
   const documentSpec = useMemo(
     () => ({
@@ -298,9 +349,12 @@ export function MarkdownComposer({
   const { ref: editorMountRef, commands } = controller;
   const editor = useEditorSelector(controller, selectEditorInstance);
 
+  const renderMentionChips = presentation !== "source";
+
   // Single registration owner for mention chips, guarded by set-equal knownPathsVersion + O(1) snapshot cache.
+  // Disabled in "source" mode so raw Markdown and raw @path text are shown verbatim.
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || !renderMentionChips) return;
     editor.setInlineReplacementProvider(
       ({ textSnapshot }) => {
         const cache = mentionCacheRef.current;
@@ -319,7 +373,7 @@ export function MarkdownComposer({
     return () => {
       editor.setInlineReplacementProvider(null);
     };
-  }, [editor, knownPaths, knownPathsVersion]);
+  }, [editor, knownPaths, knownPathsVersion, renderMentionChips]);
 
   const filteredMentions = useMemo(() => {
     if (trigger?.kind !== "mention") return [];
@@ -396,7 +450,7 @@ export function MarkdownComposer({
     if (!trimmed) return;
     const mentions = findMentionRanges(trimmed, knownPaths).map((m) => m.path);
     onSubmit?.({ text: trimmed, mentions });
-    commands.setText("");
+    commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
     setIsEmpty(true);
     setTrigger(null);
     historyIndexRef.current = -1;
@@ -412,13 +466,13 @@ export function MarkdownComposer({
     () => ({
       focus: () => commands.focus(),
       clear: () => {
-        commands.setText("");
+        commands.setText("", MARKDOWN_SET_TEXT_OPTIONS);
         setIsEmpty(true);
         setTrigger(null);
       },
       getText: () => controller.materializeFullText(),
       setText: (next: string) => {
-        commands.setText(next);
+        commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS);
         setIsEmpty(next.length === 0);
       },
       insertMention: (filePath: string) => insertMentionAction(filePath),
@@ -477,7 +531,7 @@ export function MarkdownComposer({
         historyIndexRef.current -= 1;
       }
       const next = promptHistory[historyIndexRef.current] ?? "";
-      commands.setText(next);
+      commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS);
       commands.setSelection(next.length);
       setIsEmpty(next.length === 0);
       return true;
@@ -488,13 +542,13 @@ export function MarkdownComposer({
       if (historyIndexRef.current < promptHistory.length - 1) {
         historyIndexRef.current += 1;
         const next = promptHistory[historyIndexRef.current] ?? "";
-        commands.setText(next);
+        commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS);
         commands.setSelection(next.length);
         setIsEmpty(next.length === 0);
       } else {
         historyIndexRef.current = -1;
         const draft = draftBeforeHistoryRef.current;
-        commands.setText(draft);
+        commands.setText(draft, MARKDOWN_SET_TEXT_OPTIONS);
         commands.setSelection(draft.length);
         setIsEmpty(draft.length === 0);
       }
