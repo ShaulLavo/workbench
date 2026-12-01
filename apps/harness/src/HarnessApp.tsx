@@ -43,6 +43,7 @@ import { TerminalPanel } from "@shaulavo/workbench/terminal";
 import { observeWorkbenchTheme, readTerminalTokenColors } from "@shaulavo/workbench/tokens";
 import { FileTreeView } from "@shaulavo/workbench/tree";
 import type { Terminal } from "ghostty-webgpu";
+import { ComposerIframeFixture } from "./composer-iframe-fixture";
 import {
   createHarnessEditorBundle,
   createHarnessEditorLspProbe,
@@ -69,6 +70,7 @@ export interface HarnessAppProps {
 const harnessOptions = new URLSearchParams(window.location.search);
 const importedEditorThemeEnabled = harnessOptions.has("imported-editor-theme");
 const editorPersistenceEnabled = harnessOptions.has("editor-persistence");
+const composerIframeEnabled = harnessOptions.has("composer-iframe");
 
 function EditorLspObservations({
   probe,
@@ -168,7 +170,12 @@ function readRootTerminalBg(): string {
   return `rgb(${colors.background.r}, ${colors.background.g}, ${colors.background.b})`;
 }
 
-export function HarnessApp({ hostKind, initialMode }: HarnessAppProps) {
+export function HarnessApp(props: HarnessAppProps) {
+  if (composerIframeEnabled) return <ComposerIframeFixture />;
+  return <HarnessWorkspace {...props} />;
+}
+
+function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
   const [originalLayout] = useState(() => createInMemoryLayoutAdapter());
   const [layout, setLayout] = useState(originalLayout);
   const originalGeometry = useSubscribable(originalLayout.geometry);

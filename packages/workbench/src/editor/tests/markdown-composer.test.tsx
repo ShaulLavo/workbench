@@ -125,6 +125,7 @@ vi.mock("@singapore-editor/react", () => ({
 }));
 
 import { MarkdownComposer, type MarkdownComposerHandle } from "../composer/markdown-composer";
+import { isComposerEditorKeyTarget } from "../composer/projection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -683,6 +684,38 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     });
     expect(enterOnSurface.defaultPrevented).toBe(true);
     expect(submitted).toEqual([{ text: "Read [docs](https://example.com)", mentions: [] }]);
+  });
+
+  it("validates keyboard targets against the surface owner document realm for same-origin iframe mounts", () => {
+    class ForeignElement {
+      readonly nodeType = 1;
+      readonly tagName: string;
+      constructor(tagName: string) {
+        this.tagName = tagName;
+      }
+      closest(selector: string): ForeignElement | null {
+        if (this.tagName === "A" && selector.includes("a")) return this;
+        return null;
+      }
+    }
+
+    const inputEl = new ForeignElement("TEXTAREA");
+    const linkEl = new ForeignElement("A");
+    const outsideEl = new ForeignElement("DIV");
+    expect(inputEl instanceof Element).toBe(false);
+
+    const contained = new Set<unknown>([inputEl, linkEl]);
+    const foreignSurface = {
+      ownerDocument: { defaultView: { Element: ForeignElement } },
+      contains(node: unknown) {
+        return contained.has(node);
+      },
+    } as unknown as HTMLElement;
+
+    expect(isComposerEditorKeyTarget(inputEl as unknown as EventTarget, foreignSurface)).toBe(true);
+    expect(isComposerEditorKeyTarget(linkEl as unknown as EventTarget, foreignSurface)).toBe(false);
+    expect(isComposerEditorKeyTarget(outsideEl as unknown as EventTarget, foreignSurface)).toBe(false);
+    expect(isComposerEditorKeyTarget(null, foreignSurface)).toBe(false);
   });
 
   it("keeps @file mention chips intact when overlapping Markdown links in both reveal and visual modes", () => {

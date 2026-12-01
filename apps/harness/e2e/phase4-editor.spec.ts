@@ -440,12 +440,18 @@ for (const host of [
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("composer-command-probe")).toContainText("fix");
 
-    // IME composition Enter must NOT submit the prompt.
-    await composer.evaluate((el) => {
-      el.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
-      );
+    // IME composition Enter on the editor input must NOT submit or prevent default.
+    const imeDefaultPrevented = await messageInput.evaluate((el) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
     });
+    expect(imeDefaultPrevented).toBe(false);
     await expect(page.getByTestId("composer-submit-probe")).toContainText("submitted: none");
 
     // Submit prompt on Enter -> emits both tricky mention paths intact and clears composer.
@@ -534,11 +540,13 @@ for (const host of [
       const link = composer.locator("a.editor-markdown-link", { hasText: "docs" });
       await expect(link).toBeVisible({ timeout: 10000 });
       await expect(appChip).toBeVisible();
-      const popupPromise = page.waitForEvent("popup", { timeout: 2000 }).catch(() => null);
+      const popupPromise = page.waitForEvent("popup");
       await link.focus();
+      await expect(link).toBeFocused();
       await page.keyboard.press("Enter");
       const popup = await popupPromise;
-      await popup?.close();
+      await expect(popup).toHaveTitle("Docs");
+      await popup.close();
       await expect(page.getByTestId("composer-submit-probe")).toContainText(
         "Check **bold** and @src/App.tsx",
       );
@@ -548,6 +556,33 @@ for (const host of [
     expect(errors).toEqual([]);
   });
 }
+
+test("submits and recalls history in MarkdownComposer when mounted inside a same-origin iframe", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop keyboard shortcuts");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+
+  await page.goto("/?composer-iframe");
+  await expect(page.getByTestId("harness-ready")).toBeVisible();
+
+  const frame = page.frameLocator('[data-testid="composer-iframe"]');
+  const composer = frame.getByTestId("wb-markdown-composer");
+  const messageInput = composer.getByLabel("Iframe Message");
+  await expect(composer).toBeVisible();
+  await expect(messageInput).toBeAttached();
+
+  await composer.getByTestId("wb-composer-surface").click();
+  await expect(messageInput).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("iframe-submit-probe")).toHaveText("submitted: Hello from iframe []");
+  await expect(frame.getByTestId("wb-composer-placeholder")).toBeVisible();
+
+  await page.keyboard.press("ArrowUp");
+  await expect(composer.getByTestId("wb-composer-surface")).toContainText("previous iframe prompt");
+  expect(errors).toEqual([]);
+});
 
 test("mobile-touch-webkit never focuses Singapore editor on file-tab tap", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "webkit-touch", "Touch focus assertion runs on webkit-touch");

@@ -28,7 +28,7 @@ export function buildMentionReplacementSpecs(
     reveal: "never",
     atomic: true,
     render(container, displayText) {
-      const chip = document.createElement("span");
+      const chip = (container.ownerDocument ?? document).createElement("span");
       chip.className = "wb-composer-mention-chip-inner";
       chip.dataset.wbMentionChip = mention.path;
       chip.textContent = displayText;
@@ -137,12 +137,28 @@ export function createMarkdownProjectionPlugin(
   };
 }
 
+function asComposerElement(target: EventTarget | null, surface: HTMLElement | null): Element | null {
+  if (typeof target !== "object" || target === null) return null;
+  const ownerWindow = surface?.ownerDocument?.defaultView;
+  if (ownerWindow && typeof ownerWindow.Element === "function") {
+    return target instanceof ownerWindow.Element ? target : null;
+  }
+  if (typeof Element === "function" && target instanceof Element) return target;
+  if (!("nodeType" in target) || target.nodeType !== 1) return null;
+  if (!("closest" in target) || typeof target.closest !== "function") return null;
+  if (surface && (!("ownerDocument" in target) || target.ownerDocument !== surface.ownerDocument)) {
+    return null;
+  }
+  return target as Element;
+}
+
 /**
  * Returns true only when a key event originates inside the composer's editor surface and not on an
  * interactive embedded widget (such as a rendered Markdown link or popup option button).
  */
 export function isComposerEditorKeyTarget(target: EventTarget | null, surface: HTMLElement | null): boolean {
-  if (!(target instanceof Element)) return false;
-  if (surface && !surface.contains(target)) return false;
-  return target.closest("a, button, select, [role='link'], [role='button'], [role='option']") === null;
+  const element = asComposerElement(target, surface);
+  if (!element) return false;
+  if (surface && !surface.contains(element)) return false;
+  return element.closest("a, button, select, [role='link'], [role='button'], [role='option']") === null;
 }
