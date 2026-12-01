@@ -1361,4 +1361,50 @@ describe("@shaulavo/workbench-ui", () => {
     expect(host.querySelector("[data-wb-pane-switcher]")).toBeNull();
     expect(host.querySelector('[data-testid="pane-preview-iframe"]')).toBe(iframeBefore);
   });
+
+  it("keeps a tab selected when mobileActivePane uses a slot name and filters omitted optional panes in phone mode", () => {
+    const geometry = createSubscribable<GlobalPaneGeometry>(DEFAULT_PANE_GEOMETRY);
+    // Start with slot name "editor" while the registered tab uses custom id "code".
+    const mobileActivePane = createSubscribable<WorkbenchPaneId>("editor");
+    const layout: LayoutAdapter = {
+      geometry,
+      setGeometry: (next) => geometry.set(next),
+      commitGeometry: vi.fn(),
+      mobileActivePane,
+      setMobileActivePane: (pane) => mobileActivePane.set(pane),
+    };
+    const mobileTabs = [
+      { id: "files", slot: "explorer" as const, label: "Files" },
+      { id: "code", slot: "editor" as const, label: "Code" },
+      { id: "preview", slot: "preview" as const, label: "Preview" },
+    ];
+
+    const host = mount(
+      <DesktopSplitGrid
+        layout={layout}
+        mode="phone"
+        mobileTabs={mobileTabs}
+        explorer={<div>explorer</div>}
+        editor={<div>editor</div>}
+      />,
+    );
+
+    // Optional preview prop is omitted -> its tab is filtered out so aria-controls never dangles.
+    expect(host.querySelector('[data-testid="mobile-pane-preview"]')).toBeNull();
+    const codeTab = host.querySelector<HTMLButtonElement>('[data-testid="mobile-pane-code"]')!;
+    expect(codeTab.getAttribute("aria-selected")).toBe("true");
+    expect(codeTab.tabIndex).toBe(0);
+    expect(host.querySelector<HTMLElement>('[data-wb-pane="editor"]')?.hidden).toBe(false);
+
+    // Setting mobileActivePane to an omitted pane falls back to a mounted tab instead of blanking out.
+    act(() => {
+      layout.setMobileActivePane("preview");
+    });
+    const filesTab = host.querySelector<HTMLButtonElement>('[data-testid="mobile-pane-files"]')!;
+    expect(filesTab.getAttribute("aria-selected")).toBe("true");
+    expect(filesTab.tabIndex).toBe(0);
+    expect(host.querySelector<HTMLElement>('[data-wb-pane="explorer"]')?.hidden).toBe(false);
+    const controlsId = filesTab.getAttribute("aria-controls");
+    expect(controlsId && document.getElementById(controlsId)).not.toBeNull();
+  });
 });

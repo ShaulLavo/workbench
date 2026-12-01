@@ -229,12 +229,14 @@
     background: var(--wb-bg);
   }
 
-  .wb-split-grid[data-wb-mode="phone"] .wb-splitter,
-  .wb-split-grid[data-wb-mode="phone"] .wb-split-main[hidden] {
+  .wb-split-grid[data-wb-mode="phone"] > .wb-splitter,
+  .wb-split-grid[data-wb-mode="phone"] > .wb-split-main > .wb-splitter,
+  .wb-split-grid[data-wb-mode="phone"] > .wb-split-main[hidden] {
     display: none;
   }
 
-  .wb-split-grid[data-wb-mode="phone"] .wb-pane {
+  .wb-split-grid[data-wb-mode="phone"] > .wb-pane,
+  .wb-split-grid[data-wb-mode="phone"] > .wb-split-main > .wb-pane {
     flex: 1;
     width: auto;
     height: auto;

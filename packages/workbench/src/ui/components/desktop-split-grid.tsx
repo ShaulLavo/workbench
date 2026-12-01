@@ -66,21 +66,37 @@ function withPaneGeometry(
   }
 }
 
-function resolveActiveSlot(
-  activePane: WorkbenchPaneId,
+function filterMountedTabs(
   tabs: readonly DesktopMobilePaneTab[] | undefined,
-): DesktopSplitSlot {
-  const matched = tabs?.find((tab) => tab.id === activePane);
-  if (matched) return matched.slot;
-  if (
-    activePane === "explorer" ||
-    activePane === "editor" ||
-    activePane === "preview" ||
-    activePane === "terminal"
-  ) {
-    return activePane;
-  }
-  return tabs?.[0]?.slot ?? "editor";
+  hasExplorer: boolean,
+  hasPreview: boolean,
+  hasTerminal: boolean,
+): readonly DesktopMobilePaneTab[] {
+  if (!tabs) return [];
+  return tabs.filter((tab) => {
+    if (tab.slot === "explorer") return hasExplorer;
+    if (tab.slot === "preview") return hasPreview;
+    if (tab.slot === "terminal") return hasTerminal;
+    return true;
+  });
+}
+
+function resolveActiveSelection(
+  activePane: WorkbenchPaneId,
+  mountedTabs: readonly DesktopMobilePaneTab[],
+  hasExplorer: boolean,
+  hasPreview: boolean,
+  hasTerminal: boolean,
+): { readonly slot: DesktopSplitSlot; readonly tabId: WorkbenchPaneId | undefined } {
+  const byId = mountedTabs.find((tab) => tab.id === activePane);
+  if (byId) return { slot: byId.slot, tabId: byId.id };
+  const bySlot = mountedTabs.find((tab) => tab.slot === activePane);
+  if (bySlot) return { slot: bySlot.slot, tabId: bySlot.id };
+  if (mountedTabs[0]) return { slot: mountedTabs[0].slot, tabId: mountedTabs[0].id };
+  if (activePane === "explorer" && hasExplorer) return { slot: "explorer", tabId: undefined };
+  if (activePane === "preview" && hasPreview) return { slot: "preview", tabId: undefined };
+  if (activePane === "terminal" && hasTerminal) return { slot: "terminal", tabId: undefined };
+  return { slot: "editor", tabId: undefined };
 }
 
 function tabIdForSlot(
@@ -126,7 +142,17 @@ export function DesktopSplitGrid({
   }
   const drags = drafts.panes;
   const isPhone = mode === "phone";
-  const activeSlot = resolveActiveSlot(activeMobilePane, mobileTabs);
+  const hasExplorer = explorer !== undefined;
+  const hasPreview = preview !== undefined;
+  const hasTerminal = terminal !== undefined;
+  const mountedTabs = filterMountedTabs(mobileTabs, hasExplorer, hasPreview, hasTerminal);
+  const { slot: activeSlot, tabId: activeTabId } = resolveActiveSelection(
+    activeMobilePane,
+    mountedTabs,
+    hasExplorer,
+    hasPreview,
+    hasTerminal,
+  );
 
   const baseId = useId();
   const explorerId = `${baseId}-explorer`;
@@ -215,7 +241,7 @@ export function DesktopSplitGrid({
             <aside
               id={explorerId}
               role={isPhone ? "tabpanel" : undefined}
-              aria-labelledby={isPhone ? tabIdForSlot(baseId, "explorer", mobileTabs) : undefined}
+              aria-labelledby={isPhone ? tabIdForSlot(baseId, "explorer", mountedTabs) : undefined}
               data-wb-pane="explorer"
               data-open={effectiveGeometry.explorerOpen ? "true" : "false"}
               className="wb-pane wb-pane-explorer"
@@ -240,7 +266,7 @@ export function DesktopSplitGrid({
         <div
           id={editorId}
           role={isPhone ? "tabpanel" : undefined}
-          aria-labelledby={isPhone ? tabIdForSlot(baseId, "editor", mobileTabs) : undefined}
+          aria-labelledby={isPhone ? tabIdForSlot(baseId, "editor", mountedTabs) : undefined}
           data-wb-pane="editor"
           className="wb-pane wb-pane-editor"
           hidden={isPhone && activeSlot !== "editor"}
@@ -263,7 +289,7 @@ export function DesktopSplitGrid({
             <section
               id={previewId}
               role={isPhone ? "tabpanel" : undefined}
-              aria-labelledby={isPhone ? tabIdForSlot(baseId, "preview", mobileTabs) : undefined}
+              aria-labelledby={isPhone ? tabIdForSlot(baseId, "preview", mountedTabs) : undefined}
               data-wb-pane="preview"
               data-open={effectiveGeometry.previewOpen ? "true" : "false"}
               className="wb-pane wb-pane-preview"
@@ -291,7 +317,7 @@ export function DesktopSplitGrid({
           <section
             id={terminalId}
             role={isPhone ? "tabpanel" : undefined}
-            aria-labelledby={isPhone ? tabIdForSlot(baseId, "terminal", mobileTabs) : undefined}
+            aria-labelledby={isPhone ? tabIdForSlot(baseId, "terminal", mountedTabs) : undefined}
             data-wb-pane="terminal"
             data-open={effectiveGeometry.terminalOpen ? "true" : "false"}
             className="wb-pane wb-pane-terminal"
@@ -303,14 +329,14 @@ export function DesktopSplitGrid({
         </>
       ) : null}
 
-      {isPhone && mobileTabs && mobileTabs.length > 0 ? (
+      {isPhone && mountedTabs.length > 0 ? (
         <PaneSwitcherBar
           baseId={baseId}
-          tabs={mobileTabs}
-          activePane={activeMobilePane}
+          tabs={mountedTabs}
+          activePane={activeTabId ?? activeMobilePane}
           onSelectPane={(pane) => layout.setMobileActivePane(pane)}
           getPanelId={(tab) => {
-            const matched = mobileTabs.find((entry) => entry.id === tab.id);
+            const matched = mountedTabs.find((entry) => entry.id === tab.id);
             return matched ? slotIds[matched.slot] : undefined;
           }}
           hidden={keyboardOpen}
