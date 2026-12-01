@@ -14,6 +14,7 @@
     "@shaulavo/hotkeys": "catalog:",
     "@shaulavo/workbench": "workspace:*",
     "@singapore-editor/core": "catalog:",
+    "@singapore-editor/dom": "catalog:",
     "@singapore-editor/find": "catalog:",
     "@singapore-editor/gutters": "catalog:",
     "@singapore-editor/highlighting": "catalog:",

@@ -14,11 +14,12 @@ export default defineConfig({
       "@base-ui/react",
       "ghostty-webgpu",
       "@singapore-editor/core",
+      "@singapore-editor/dom",
       "@singapore-editor/react",
     ],
   },
   optimizeDeps: {
-    exclude: ["ghostty-webgpu"],
+    exclude: ["ghostty-webgpu", "@singapore-editor/tree-sitter", "@singapore-editor/tree-sitter-languages"],
   },
   build: {
     target: "esnext",

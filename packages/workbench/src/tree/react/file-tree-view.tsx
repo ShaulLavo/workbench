@@ -38,13 +38,15 @@ import {
 import { bindFileSystemAdapter, retryFileTreeSource, type BoundFileTreeAdapter } from "../adapter-bridge";
 import {
   canMoveInto,
+  computeRowSelectionEdge,
   FileTreeModel,
+  isTreeRowFocused,
+  isTreeRowSelected,
   navigateTree,
   targetDirectory,
   topLevelPaths,
   type TreeEntryRow,
   type TreeNavigationKey,
-  type TreeRow,
 } from "../tree-model";
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from "../paths";
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from "./tree-row";
@@ -202,24 +204,8 @@ function isFilterSeedKey(event: KeyboardEvent): boolean {
  * type-to-filter, sticky ancestors, IME-safe create/rename, multi-select pills, keyboard nav,
  * drag-and-drop with edge auto-scroll, touch long-press drag, and per-activation touch focus.
  */
-function collectVisibleEntryPaths(rows: readonly TreeRow[]): Set<string> {
-  const visible = new Set<string>();
-  for (const row of rows) {
-    if (row.type !== "entry") continue;
-    visible.add(row.path);
-    if (!row.segments) continue;
-    for (const seg of row.segments) visible.add(seg.path);
-  }
-  return visible;
-}
-
 function findModelRowIndex(model: FileTreeModel, targetPath: string): number {
-  const rows = model.getSnapshot().rows;
-  return rows.findIndex(
-    (row) =>
-      row.type === "entry" &&
-      (row.path === targetPath || (row.segments?.some((seg) => seg.path === targetPath) ?? false)),
-  );
+  return model.getSnapshot().projection.rowIndexByPath.get(targetPath) ?? -1;
 }
 
 function lazyDirStatus(
@@ -544,8 +530,7 @@ function WorkspaceFileTreeView({
   useImperativeHandle(ref, () => ({
     focus() {
       const snap = model.getSnapshot();
-      const target =
-        snap.focusedPath ?? snap.rows.find((row): row is TreeEntryRow => row.type === "entry")?.path;
+      const target = snap.focusedPath ?? snap.projection.entries[0]?.path;
       if (target) {
         model.setFocusedPath(target, "keyboard");
         requestRowFocus(target);
@@ -916,7 +901,7 @@ function WorkspaceFileTreeView({
 
   async function requestDeletePaths(focusedPath: string | undefined, fromMenu = false): Promise<void> {
     const current = model.getSnapshot();
-    const visible = collectVisibleEntryPaths(current.rows);
+    const visible = current.projection.rowIndexByPath;
     const useSelection =
       current.selected.size > 0 &&
       (!fromMenu || (focusedPath !== undefined && current.selected.has(focusedPath)));
@@ -960,9 +945,7 @@ function WorkspaceFileTreeView({
   function handleTreeKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.defaultPrevented) return;
     if (state.draft) {
-      const hasVisibleDraft = state.rows.some(
-        (row) => row.type === "draft" || (row.type === "entry" && row.editing),
-      );
+      const hasVisibleDraft = state.projection.draftRowIndex >= 0 || state.projection.editingRowIndex >= 0;
       if (hasVisibleDraft) return;
       model.setDraft(undefined);
     }
@@ -985,7 +968,7 @@ function WorkspaceFileTreeView({
     }
     if (isNavKey(event.key)) {
       event.preventDefault();
-      const action = navigateTree(state.rows, state.focusedPath, event.key);
+      const action = navigateTree(state.projection, state.focusedPath, event.key);
       if (action.expand) {
         model.setExpanded(action.expand, true);
         onExpandChange?.(action.expand, true);
@@ -1008,7 +991,11 @@ function WorkspaceFileTreeView({
       return;
     }
 
-    const focusedRow = state.rows.find((row): row is TreeEntryRow => row.type === "entry" && row.focused);
+    const focusedRowIndex =
+      state.focusedPath !== undefined ? state.projection.rowIndexByPath.get(state.focusedPath) : undefined;
+    const focusedCandidate =
+      focusedRowIndex !== undefined ? state.projection.rows[focusedRowIndex] : undefined;
+    const focusedRow = focusedCandidate?.type === "entry" ? focusedCandidate : undefined;
     if (
       !externalCommands?.has("toggleMark") &&
       event.key === " " &&
@@ -1240,21 +1227,28 @@ function WorkspaceFileTreeView({
     if (active.active) clearDragState();
   }
 
+  const projection = state.projection;
   const activeParentPath = state.focusedPath ? parentOf(state.focusedPath) : undefined;
-  const activeIndex = state.rows.findIndex((row) => row.type === "entry" && row.focused);
-  const firstEntryIndex = state.rows.findIndex((row) => row.type === "entry");
+  const activeIndex =
+    state.focusedPath !== undefined ? (projection.rowIndexByPath.get(state.focusedPath) ?? -1) : -1;
+  const firstEntryIndex = projection.firstEntryRowIndex;
   const tabStopIndex = activeIndex >= 0 ? activeIndex : firstEntryIndex;
 
   const parkedIndices = useMemo(() => {
-    const indices: number[] = [];
-    for (let i = 0; i < state.rows.length; i += 1) {
-      const row = state.rows[i];
-      if (row?.type === "draft") indices.push(i);
-      if (row?.type !== "entry") continue;
-      if (row.focused || i === tabStopIndex || row.editing || dragOwner === row.path) indices.push(i);
+    const dragIndex = dragOwner !== null ? (projection.rowIndexByPath.get(dragOwner) ?? -1) : -1;
+    const candidates = [
+      projection.draftRowIndex,
+      projection.editingRowIndex,
+      activeIndex,
+      tabStopIndex,
+      dragIndex,
+    ];
+    const unique = new Set<number>();
+    for (const idx of candidates) {
+      if (idx >= 0) unique.add(idx);
     }
-    return indices;
-  }, [state.rows, tabStopIndex, dragOwner]);
+    return Array.from(unique).sort((a, b) => a - b);
+  }, [projection, activeIndex, tabStopIndex, dragOwner]);
 
   const menuRow = contextMenu.row;
   const baseMenuItems: readonly ContextMenuItem[] =
@@ -1308,8 +1302,7 @@ function WorkspaceFileTreeView({
           className="wb-tree-filter-bar"
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
-            const target =
-              state.focusedPath ?? state.rows.find((row): row is TreeEntryRow => row.type === "entry")?.path;
+            const target = state.focusedPath ?? projection.entries[0]?.path;
             if (target) requestRowFocus(target);
           }}
         >
@@ -1320,7 +1313,7 @@ function WorkspaceFileTreeView({
             value={state.filter}
             onValueChange={(next) => model.setFilter(next)}
             onArrowDown={() => {
-              const firstEntry = state.rows.find((r): r is TreeEntryRow => r.type === "entry");
+              const firstEntry = projection.entries[0];
               if (firstEntry) {
                 model.select(firstEntry.path, "replace", "keyboard");
                 requestRowFocus(firstEntry.path);
@@ -1331,7 +1324,7 @@ function WorkspaceFileTreeView({
       ) : null}
 
       <FileTreeViewport
-        rows={state.rows}
+        projection={projection}
         parkedIndices={parkedIndices}
         activeIndex={scrollRequest.index >= 0 ? scrollRequest.index : activeIndex}
         scrollSeq={scrollRequest.seq}
@@ -1411,9 +1404,17 @@ function WorkspaceFileTreeView({
           const siblings = row.editing
             ? new Set(model.index.getChildren(parentOf(row.path)).map((entry) => entry.name))
             : NO_SIBLINGS;
+          const rowSelected = isTreeRowSelected(row, state.selected);
+          const rowFocused = isTreeRowFocused(row, state.focusedPath);
+          const rowSelectionEdge = rowSelected
+            ? computeRowSelectionEdge(projection.rows, index, state.selected)
+            : undefined;
           return (
             <FileTreeRow
               row={row}
+              selected={rowSelected}
+              focused={rowFocused}
+              selectionEdge={rowSelectionEdge}
               activeParentPath={activeParentPath}
               dropTargetDirectory={dropTarget?.directory}
               dropTargetSegment={dropTarget?.segmentPath}

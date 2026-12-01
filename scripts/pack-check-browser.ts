@@ -204,6 +204,7 @@ const adapter: TerminalAdapter = {
   sessions: { getSnapshot: () => sessions, subscribe: () => () => {} },
   activeId: { getSnapshot: () => "t1", subscribe: () => () => {} },
   splitId: { getSnapshot: () => undefined, subscribe: () => () => {} },
+  splitPair: { getSnapshot: () => undefined, subscribe: () => () => {} },
   createSession: async () => "t1",
   closeSession: async () => {},
   selectSession: () => {},

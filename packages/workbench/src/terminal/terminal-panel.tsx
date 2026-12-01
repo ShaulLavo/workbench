@@ -1,7 +1,6 @@
 import {
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type FocusEvent,
@@ -69,102 +68,6 @@ export interface TerminalPanelProps {
   readonly onClear?: (sessionId: string, terminal: Terminal, attachment: TerminalAttachment | null) => void;
   readonly onError?: (message: string, cause: unknown, sessionId: string) => void;
   readonly className?: string;
-}
-
-const EMPTY_SPLIT_ID = {
-  getSnapshot: (): string | undefined => undefined,
-  subscribe: () => () => {},
-};
-
-const EMPTY_SPLIT_PAIR = {
-  getSnapshot: (): readonly [string, string] | undefined => undefined,
-  subscribe: () => () => {},
-};
-
-interface PreservedSplitState {
-  pair: readonly [string, string] | undefined;
-  readonly listeners: Set<() => void>;
-  unsubAdapter: (() => void) | null;
-}
-
-const preservedSplitStores = new WeakMap<TerminalAdapter, PreservedSplitState>();
-
-function getOrCreatePreservedSplitState(adapter: TerminalAdapter): PreservedSplitState {
-  let state = preservedSplitStores.get(adapter);
-  if (!state) {
-    state = { pair: undefined, listeners: new Set(), unsubAdapter: null };
-    preservedSplitStores.set(adapter, state);
-  }
-  return state;
-}
-
-function notifyPreservedSplit(state: PreservedSplitState): void {
-  for (const listener of state.listeners) listener();
-}
-
-function setPreservedSplitPairValue(
-  state: PreservedSplitState,
-  nextPair: readonly [string, string] | undefined,
-): void {
-  if (state.pair?.[0] === nextPair?.[0] && state.pair?.[1] === nextPair?.[1]) return;
-  state.pair = nextPair;
-  notifyPreservedSplit(state);
-}
-
-function clearPreservedSplitPair(adapter: TerminalAdapter): void {
-  const state = preservedSplitStores.get(adapter);
-  if (!state) return;
-  setPreservedSplitPairValue(state, undefined);
-}
-
-function reconcilePreservedSplit(adapter: TerminalAdapter, state: PreservedSplitState): void {
-  const sessions = adapter.sessions.getSnapshot();
-  const active = adapter.activeId.getSnapshot();
-  const split = adapter.splitId?.getSnapshot();
-  if (!split) {
-    setPreservedSplitPairValue(state, undefined);
-    return;
-  }
-  if (active && active !== split) {
-    const hasBoth = sessions.some((s) => s.id === active) && sessions.some((s) => s.id === split);
-    setPreservedSplitPairValue(state, hasBoth ? [active, split] : undefined);
-    return;
-  }
-  const currentPair = state.pair;
-  const stillValid =
-    currentPair !== undefined &&
-    currentPair[1] === split &&
-    sessions.some((s) => s.id === currentPair[0]) &&
-    sessions.some((s) => s.id === currentPair[1]);
-  if (!stillValid) {
-    setPreservedSplitPairValue(state, undefined);
-  }
-}
-
-function ensurePreservedSplitWatcher(adapter: TerminalAdapter): PreservedSplitState | null {
-  if (adapter.splitPair || !adapter.splitId) return null;
-  const state = getOrCreatePreservedSplitState(adapter);
-  if (!state.unsubAdapter) {
-    const onAdapterChange = (): void => {
-      reconcilePreservedSplit(adapter, state);
-    };
-    const unsubActive = adapter.activeId.subscribe(onAdapterChange);
-    const unsubSplit = adapter.splitId.subscribe(onAdapterChange);
-    const unsubSessions = adapter.sessions.subscribe(onAdapterChange);
-    state.unsubAdapter = () => {
-      unsubActive();
-      unsubSplit();
-      unsubSessions();
-    };
-    reconcilePreservedSplit(adapter, state);
-  }
-  return state;
-}
-
-function preserveSplitPair(adapter: TerminalAdapter, pair: readonly [string, string]): void {
-  const state = ensurePreservedSplitWatcher(adapter);
-  if (!state) return;
-  setPreservedSplitPairValue(state, pair);
 }
 
 function SessionStatusDot({ status }: { readonly status: TerminalSessionInfo["status"] }) {
@@ -236,7 +139,6 @@ function resolveSplitSessions(
   activeId: string | undefined,
   splitId: string | undefined,
   splitPair: readonly [string, string] | undefined,
-  preservedSplitPair: readonly [string, string] | undefined,
 ): {
   readonly primary: TerminalSessionInfo | undefined;
   readonly secondary: TerminalSessionInfo | undefined;
@@ -246,10 +148,6 @@ function resolveSplitSessions(
   const activeSession = sessions.find((s) => s.id === activeId) ?? sessions[0];
   if (!splitId || !activeSession) {
     return { primary: activeSession, secondary: undefined };
-  }
-  if (splitId === activeSession.id && preservedSplitPair?.[1] === splitId) {
-    const preserved = resolvePairSessions(sessions, preservedSplitPair);
-    if (preserved) return preserved;
   }
   const splitSession = sessions.find((s) => s.id === splitId);
   if (!splitSession || splitSession.id === activeSession.id) {
@@ -332,26 +230,8 @@ export function TerminalPanel({
 }: TerminalPanelProps) {
   const sessions = useSubscribable(adapter.sessions);
   const activeId = useSubscribable(adapter.activeId);
-  const splitId = useSubscribable(adapter.splitId ?? EMPTY_SPLIT_ID);
-  const splitPair = useSubscribable(adapter.splitPair ?? EMPTY_SPLIT_PAIR);
-  const preservedSplitSource = useMemo<Subscribable<readonly [string, string] | undefined>>(() => {
-    if (adapter.splitPair) return EMPTY_SPLIT_PAIR;
-    const state = getOrCreatePreservedSplitState(adapter);
-    return {
-      getSnapshot: () => state.pair,
-      subscribe(listener) {
-        state.listeners.add(listener);
-        return () => {
-          state.listeners.delete(listener);
-        };
-      },
-    };
-  }, [adapter]);
-  const preservedSplitPair = useSubscribable(preservedSplitSource);
-
-  useEffect(() => {
-    ensurePreservedSplitWatcher(adapter);
-  }, [adapter]);
+  const splitId = useSubscribable(adapter.splitId);
+  const splitPair = useSubscribable(adapter.splitPair);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
   const [tabFocusTick, setTabFocusTick] = useState(0);
@@ -385,7 +265,6 @@ export function TerminalPanel({
     activeId,
     splitId,
     splitPair,
-    preservedSplitPair,
   );
   const retainedSessions = useRetainedSessions(
     adapter,
@@ -403,13 +282,6 @@ export function TerminalPanel({
 
   function selectSessionPreservingSplit(sessionId: string): void {
     setFocusedPaneId(sessionId);
-    if (!adapter.splitPair && primarySession && secondarySession) {
-      if (sessionId === secondarySession.id) {
-        preserveSplitPair(adapter, [primarySession.id, secondarySession.id]);
-      } else if (sessionId !== primarySession.id) {
-        clearPreservedSplitPair(adapter);
-      }
-    }
     adapter.selectSession(sessionId);
   }
 
@@ -460,7 +332,6 @@ export function TerminalPanel({
 
   function handleCreateSession(): void {
     pendingTabFocusRef.current = null;
-    clearPreservedSplitPair(adapter);
     focusSeqRef.current += 1;
     const reqSeq = focusSeqRef.current;
     if (collapsed) onToggleCollapsed?.();
@@ -852,7 +723,6 @@ export function TerminalPanel({
             disabled={splitCreatesSession ? false : sessions.length < 2}
             onClick={() => {
               pendingTabFocusRef.current = null;
-              clearPreservedSplitPair(adapter);
               adapter.toggleSplit(focusedSession?.id ?? primarySession?.id);
               if (collapsed) onToggleCollapsed?.();
               const target = adapter.splitId.getSnapshot() ?? adapter.activeId.getSnapshot();

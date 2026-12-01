@@ -1,6 +1,6 @@
 import type { Subscribable } from "../subscribable.js";
 
-export type WorkbenchPaneId = "explorer" | "editor" | "preview" | "terminal" | "chat" | "search";
+export type WorkbenchPaneId = string;
 
 export interface GlobalPaneGeometry {
   readonly explorerWidthPx: number;

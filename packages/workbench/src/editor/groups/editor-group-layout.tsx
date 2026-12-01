@@ -26,7 +26,7 @@ import { useSubscribable } from "../../core/react/index";
 import { FileTypeIcon } from "../../icons/react";
 import type { ThemeVersionSource } from "../../tokens/index";
 import { BarTab, BarTabStrip, cx } from "../../ui/index";
-import type { EditorPlugin } from "@singapore-editor/core/extensions";
+import type { EditorPlugin } from "@singapore-editor/dom";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "../code-editor";
 import type { GroupDropEdge } from "./model";

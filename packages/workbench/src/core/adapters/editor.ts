@@ -7,7 +7,15 @@ export type GroupId = string;
 export type SplitId = string;
 
 export type WriteOutcome =
-  | { readonly written: true; readonly nextRevision: string }
+  | {
+      readonly written: true;
+      readonly nextRevision: string;
+      /** False when live storage applied the write (advancing revision) but durable checkpointing failed. */
+      readonly durable?: boolean;
+      readonly durabilityError?: string;
+      /** New document ID when saving promoted a detached/unsaved draft to a real path. */
+      readonly savedDocumentId?: DocumentId;
+    }
   | {
       readonly written: false;
       readonly currentText: string | undefined;
@@ -26,12 +34,22 @@ export interface MoveLockHandle {
   release(moved: boolean): void;
 }
 
+export interface RecoveredDocumentDraft {
+  readonly text: string;
+  readonly baseRevision: string | undefined;
+  readonly conflictWithDisk?: boolean;
+}
+
 export interface LoadedDocument {
   readonly text: string;
-  readonly revision: string;
+  readonly revision: string | undefined;
   readonly languageId?: string;
   readonly byteLength: number;
   readonly readOnly?: boolean;
+  /** True when the document is absent on disk (for example, deleted or detached with a recovered draft). */
+  readonly missing?: boolean;
+  /** Optional locally recovered unsaved draft overlaid onto the loaded document. */
+  readonly recoveredDraft?: RecoveredDocumentDraft;
 }
 
 export interface EditorTabDescriptor {
@@ -103,6 +121,10 @@ export interface EditorDocumentAdapter {
     expectedRevision: string | undefined,
   ): Promise<WriteOutcome>;
   lockPaths?(roots: readonly string[]): Promise<MoveLockHandle>;
+  /** Called once a save succeeds durably so consumers can clear recovery checkpoints up to `savedBufferRevision`. */
+  onDurableSave?(documentId: DocumentId, savedBufferRevision: number): void;
+  /** Called when saving promotes a detached/unsaved document ID to `toDocumentId` (even if `durable === false`). */
+  onDocumentPromoted?(fromDocumentId: DocumentId, toDocumentId: DocumentId): void;
   /** Size threshold in bytes (default 2 MiB) above which syntax highlighting and LSP disable cleanly. */
   readonly maxAnalysisBytes?: number;
 }

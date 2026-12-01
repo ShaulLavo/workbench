@@ -1,18 +1,19 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { observeWorkbenchTheme, type ThemeVersionSource } from "../../tokens/index";
 import { cx } from "../../ui/index";
-import type { Editor } from "@singapore-editor/core/editor";
-import type { EditorTheme } from "@singapore-editor/core/rendering";
+import type { EditorTheme } from "@singapore-editor/core";
+import {
+  createDiffRegionStore,
+  createTextDiff,
+  type DiffFile,
+  type DiffRegionStore,
+} from "@singapore-editor/diff";
 import {
   createDiffEditorOptions,
   createDiffPlugin,
-  createDiffRegionStore,
-  createTextDiff,
-  joinRenderLines,
-  type DiffFile,
-  type DiffGutterSide,
-  type DiffRegionStore,
-} from "@singapore-editor/diff";
+  type DiffOptions,
+  type DiffPaneElements,
+} from "@singapore-editor/diff/editor";
 import { useEditor } from "@singapore-editor/react";
 import { languageIdForPath } from "../utils/language";
 import { buildWorkbenchEditorTheme } from "../utils/theme";
@@ -34,99 +35,92 @@ export interface DiffEditorViewProps {
   readonly className?: string;
 }
 
-interface DiffSidePaneProps {
+function renderSplitPanes({ original, modified }: DiffPaneElements): HTMLElement {
+  const wrapper = original.ownerDocument.createElement("div");
+  wrapper.className = "wb-diff-split";
+  original.classList.add("wb-diff-pane");
+  original.dataset.diffSide = "old";
+  original.dataset.testid = "wb-diff-pane-old";
+  modified.classList.add("wb-diff-pane");
+  modified.dataset.diffSide = "new";
+  modified.dataset.testid = "wb-diff-pane-new";
+  wrapper.append(original, modified);
+  return wrapper;
+}
+
+interface DiffSurfaceProps {
   readonly file: DiffFile;
-  readonly side: DiffGutterSide;
+  readonly mode: DiffViewMode;
   readonly regions: DiffRegionStore;
   readonly theme: EditorTheme;
   readonly fontSize: number;
   readonly lineHeight: number;
-  readonly onEditorRef?: (side: DiffGutterSide, editor: Editor | null) => void;
-  readonly onScrollTop?: (side: DiffGutterSide, top: number) => void;
 }
 
-function DiffSidePane({
-  file,
-  side,
-  regions,
-  theme,
-  fontSize,
-  lineHeight,
-  onEditorRef,
-  onScrollTop,
-}: DiffSidePaneProps) {
-  const plugin = useMemo(
-    () =>
-      createDiffPlugin({
-        mode: "document",
-        regions,
-        side,
-        syntaxHighlight: false,
-      }),
-    [regions, side],
+function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffSurfaceProps) {
+  const singaporeMode = mode === "split" ? "split" : "unified";
+
+  const diffOptions = useMemo<DiffOptions>(
+    () => ({
+      mode: singaporeMode,
+      source: { kind: "patch", file },
+      regions,
+      syntaxHighlight: false,
+      splitLayout: {
+        renderPanes: renderSplitPanes,
+        paneOptions: {
+          original: {
+            theme,
+            fontSize,
+            lineHeight,
+            inputLabel: `Diff old: ${file.path}`,
+          },
+          modified: {
+            theme,
+            fontSize,
+            lineHeight,
+          },
+        },
+      },
+    }),
+    [file, fontSize, lineHeight, regions, singaporeMode, theme],
   );
 
-  const [renderText, setRenderText] = useState("");
-  const [rowRevision, setRowRevision] = useState(0);
+  const [plugin] = useState(() => createDiffPlugin(diffOptions));
 
-  useLayoutEffect(() => {
-    const syncRows = (): void => {
-      const rows = side === "stacked" ? plugin.getStackedRows() : plugin.getRows();
-      setRenderText(joinRenderLines(rows));
-      setRowRevision((rev) => rev + 1);
-    };
-    plugin.setFile(file);
-    syncRows();
-    const sub = plugin.onDidChangeRows(syncRows);
-    return () => {
-      sub.dispose();
-    };
-  }, [file, plugin, side]);
+  useEffect(() => {
+    plugin.configure(diffOptions);
+    plugin.originalEditor?.setTheme(theme);
+  }, [diffOptions, plugin, theme]);
 
-  const diffOptions = useMemo(() => createDiffEditorOptions(), []);
+  const editorOptions = useMemo(() => createDiffEditorOptions(), []);
   const plugins = useMemo(() => [plugin], [plugin]);
   const documentSpec = useMemo(
     () => ({
-      documentId: `diff:${file.path}:${side}:${rowRevision}`,
-      text: renderText,
+      documentId: `diff:${file.path}`,
+      text: "",
       languageId: null,
     }),
-    [file.path, renderText, rowRevision, side],
+    [file.path],
   );
 
-  const emitEditorRef = useEffectEvent((targetSide: DiffGutterSide, editor: Editor | null) => {
-    onEditorRef?.(targetSide, editor);
-  });
-  const emitScrollTop = useEffectEvent((targetSide: DiffGutterSide, top: number) => {
-    onScrollTop?.(targetSide, top);
-  });
-
-  const controller = useEditor({
-    ...diffOptions,
+  const { ref: mountRef } = useEditor({
+    ...editorOptions,
     document: documentSpec,
     plugins,
     theme,
     fontSize,
     lineHeight,
-    inputLabel: `Diff ${side}: ${file.path}`,
+    inputLabel: `Diff ${mode}: ${file.path}`,
   });
 
-  const { ref: mountRef } = controller;
-
-  useEffect(() => {
-    const editor = controller.getEditor();
-    emitEditorRef(side, editor);
-    const scrollSub = editor?.onDidScroll((position) => {
-      emitScrollTop(side, position.top);
-    });
-    return () => {
-      scrollSub?.dispose();
-      emitEditorRef(side, null);
-    };
-  }, [controller, documentSpec, side]);
-
   return (
-    <div ref={mountRef} className="wb-diff-pane" data-diff-side={side} data-testid={`wb-diff-pane-${side}`} />
+    <div
+      ref={mountRef}
+      className={mode === "stacked" ? "wb-diff-pane" : "wb-diff-pane-host"}
+      data-diff-side={mode === "stacked" ? "stacked" : undefined}
+      data-testid={mode === "stacked" ? "wb-diff-pane-stacked" : "wb-diff-pane-host"}
+    />
   );
 }
 
@@ -152,9 +146,6 @@ export function DiffEditorView({
   const [localRegions] = useState<DiffRegionStore>(() => createDiffRegionStore());
   const regions = suppliedRegions ?? localRegions;
 
-  const editorsRef = useRef<Partial<Record<DiffGutterSide, Editor | null>>>({});
-  const syncingScrollRef = useRef(false);
-
   useEffect(() => {
     if (!hostEl) return;
     const sync = (): void => setTheme(buildWorkbenchEditorTheme(hostEl));
@@ -172,72 +163,6 @@ export function DiffEditorView({
     });
   }, [modifiedText, originalText, path, suppliedFile]);
 
-  function handleEditorRef(side: DiffGutterSide, editor: Editor | null): void {
-    editorsRef.current[side] = editor;
-  }
-
-  function handleScrollTop(side: DiffGutterSide, top: number): void {
-    if (mode !== "split" || syncingScrollRef.current) return;
-    const peerSide: DiffGutterSide = side === "old" ? "new" : "old";
-    const peer = editorsRef.current[peerSide];
-    if (!peer) return;
-    if (Math.abs(peer.getScrollPosition().top - top) < 0.5) return;
-    syncingScrollRef.current = true;
-    try {
-      peer.setScrollPosition({ top });
-      syncingScrollRef.current = false;
-    } catch (error) {
-      syncingScrollRef.current = false;
-      throw error;
-    }
-  }
-
-  function renderDiffContent() {
-    if (!diffFile) {
-      return (
-        <div className="wb-editor-state" data-testid="wb-diff-empty">
-          <strong>{emptyMessage}</strong>
-        </div>
-      );
-    }
-    if (mode === "stacked") {
-      return (
-        <DiffSidePane
-          file={diffFile}
-          side="stacked"
-          regions={regions}
-          theme={theme}
-          fontSize={fontSize}
-          lineHeight={lineHeight}
-        />
-      );
-    }
-    return (
-      <div className="wb-diff-split">
-        <DiffSidePane
-          file={diffFile}
-          side="old"
-          regions={regions}
-          theme={theme}
-          fontSize={fontSize}
-          lineHeight={lineHeight}
-          onEditorRef={handleEditorRef}
-          onScrollTop={handleScrollTop}
-        />
-        <DiffSidePane
-          file={diffFile}
-          side="new"
-          regions={regions}
-          theme={theme}
-          fontSize={fontSize}
-          lineHeight={lineHeight}
-          onEditorRef={handleEditorRef}
-          onScrollTop={handleScrollTop}
-        />
-      </div>
-    );
-  }
-
   return (
     <div
       ref={setHostEl}
@@ -246,7 +171,20 @@ export function DiffEditorView({
       data-testid="wb-diff-view"
       className={cx("editor-diff-view wb-diff-view", className)}
     >
-      {renderDiffContent()}
+      {diffFile ? (
+        <DiffSurface
+          file={diffFile}
+          mode={mode}
+          regions={regions}
+          theme={theme}
+          fontSize={fontSize}
+          lineHeight={lineHeight}
+        />
+      ) : (
+        <div className="wb-editor-state" data-testid="wb-diff-empty">
+          <strong>{emptyMessage}</strong>
+        </div>
+      )}
     </div>
   );
 }

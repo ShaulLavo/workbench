@@ -13,12 +13,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   bindFileSystemAdapter,
   canMoveInto,
+  computeRowSelectionEdge,
   computeStickyAncestors,
+  computeTreeProjection,
   computeVisibleRows,
   FileTreeIndex,
   FileTreeModel,
   navigateTree,
   prepareFileTreeInput,
+  rangeBetween,
   renameSelection,
   splitFilename,
   topLevelPaths,
@@ -988,14 +991,14 @@ describe("@shaulavo/workbench-tree engine", () => {
 
   it("computes sticky ancestors and boundary push-up offset smoothly", () => {
     const index = FileTreeIndex.fromPaths(["alpha/a1.ts", "alpha/a2.ts", "alpha/a3.ts", "beta/b1.ts"]);
-    const rows = computeVisibleRows(index, new Set(["alpha", "beta"]));
+    const projection = computeTreeProjection(index, new Set(["alpha", "beta"]));
     // Rows: 0:alpha, 1:alpha/a1.ts, 2:alpha/a2.ts, 3:alpha/a3.ts, 4:beta, 5:beta/b1.ts
-    const mid = computeStickyAncestors(rows, 26, 26, 3);
+    const mid = computeStickyAncestors(projection, 26, 26, 3);
     expect(mid.rows.map((r) => r.path)).toEqual(["alpha"]);
     expect(mid.pushUpPx).toBe(0);
 
     // At scrollTop = 90 (firstIndex = 3 -> alpha/a3.ts), boundaryIndex = 4 (beta) starts at 4*26 - 90 = 14px (< 26px).
-    const pushing = computeStickyAncestors(rows, 90, 26, 3);
+    const pushing = computeStickyAncestors(projection, 90, 26, 3);
     expect(pushing.rows.map((r) => r.path)).toEqual(["alpha"]);
     expect(pushing.pushUpPx).toBe(12);
   });
@@ -1007,12 +1010,16 @@ describe("@shaulavo/workbench-tree engine", () => {
     model.select("a.ts", "replace", "pointer");
     model.select("c.ts", "range", "pointer");
 
-    const entries = model.getSnapshot().rows as readonly TreeEntryRow[];
-    expect(entries.map((r) => r.selectionEdge)).toEqual(["start", "middle", "end", undefined]);
+    const snap = model.getSnapshot();
+    expect(
+      snap.projection.rows.map((_r, idx) =>
+        computeRowSelectionEdge(snap.projection.rows, idx, snap.selected),
+      ),
+    ).toEqual(["start", "middle", "end", undefined]);
 
-    expect(navigateTree(entries, "a.ts", "ArrowDown")).toEqual({ focus: "b.ts" });
-    expect(navigateTree(entries, "c.ts", "End")).toEqual({ focus: "d.ts" });
-    expect(navigateTree(entries, "c.ts", "Home")).toEqual({ focus: "a.ts" });
+    expect(navigateTree(snap.projection, "a.ts", "ArrowDown")).toEqual({ focus: "b.ts" });
+    expect(navigateTree(snap.projection, "c.ts", "End")).toEqual({ focus: "d.ts" });
+    expect(navigateTree(snap.projection, "c.ts", "Home")).toEqual({ focus: "a.ts" });
   });
 
   it("binds indexed adapter patches, triggers resync on revision gap, and binds lazy retry/invalidation", async () => {
@@ -1281,7 +1288,7 @@ describe("@shaulavo/workbench-tree engine", () => {
       initialExpanded: ["a", "a/b"],
     });
     model.select("a/b", "replace", "keyboard");
-    const action = navigateTree(model.getSnapshot().rows, "a/b", "ArrowLeft");
+    const action = navigateTree(model.getSnapshot().projection, "a/b", "ArrowLeft");
     expect(action).toEqual({ collapse: "a", focus: "a" });
     model.setExpanded("a", false);
     expect(model.getSnapshot().focusedPath).toBe("a");
@@ -1735,5 +1742,49 @@ describe("@shaulavo/workbench-tree engine", () => {
     });
     expect(explicitOrderIndex.hasPath("x.txt")).toBe(true);
     expect(explicitOrderIndex.hasPath("y.txt")).toBe(false);
+  });
+
+  it("reuses TreeProjection by reference across 50 focus/select interactions on a 5,000-node tree with O(1) lookups", () => {
+    const paths: string[] = [];
+    const expanded: string[] = [];
+    for (let dir = 0; dir < 50; dir += 1) {
+      const folder = `pkg-${String(dir).padStart(2, "0")}`;
+      expanded.push(folder);
+      for (let file = 0; file < 100; file += 1) {
+        paths.push(`${folder}/file-${String(file).padStart(3, "0")}.ts`);
+      }
+    }
+    const model = new FileTreeModel({ paths, initialExpanded: expanded });
+    const initialSnap = model.getSnapshot();
+    const initialProjection = initialSnap.projection;
+    expect(initialProjection.rows.length).toBe(5_050);
+
+    let current: string | undefined = initialProjection.entries[0]?.path;
+    for (let step = 0; step < 50; step += 1) {
+      const action = navigateTree(initialProjection, current, "ArrowDown");
+      expect(action.focus).toBeDefined();
+      current = action.focus;
+      model.setFocusedPath(current, "keyboard");
+      expect(model.getSnapshot().projection).toBe(initialProjection);
+      model.select(current!, step % 2 === 0 ? "replace" : "toggle", "keyboard");
+      expect(model.getSnapshot().projection).toBe(initialProjection);
+    }
+
+    // Sticky ancestors use O(maxCount) Map lookups instead of backward scans.
+    const lookupSpy = vi.spyOn(initialProjection.rowIndexByPath, "get");
+    const sticky = computeStickyAncestors(initialProjection, 2_600 * 26, 26, 3);
+    expect(sticky.rows).toHaveLength(1);
+    expect(lookupSpy.mock.calls.length).toBeLessThanOrEqual(3);
+    lookupSpy.mockRestore();
+
+    // rangeBetween preserves exact canonical row.path matching while navigateTree matches compacted segments.
+    const compacted = new FileTreeModel({
+      paths: ["a/b/c.ts", "d.ts"],
+      initialExpanded: ["a", "a/b"],
+    });
+    const compactedProj = compacted.getSnapshot().projection;
+    expect(navigateTree(compactedProj, "a", "ArrowDown")).toEqual({ focus: "a/b/c.ts" });
+    expect(rangeBetween(compactedProj, "a/b", "d.ts")).toEqual(["a/b", "a/b/c.ts", "d.ts"]);
+    expect(rangeBetween(compactedProj, "a", "d.ts")).toEqual(["d.ts"]);
   });
 });

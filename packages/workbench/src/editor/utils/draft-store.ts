@@ -2,12 +2,12 @@ import {
   createAnchorSelection,
   createEditorTextBuffer,
   createSelectionSet,
-  getDocumentMutationLeaseState,
   type DocumentTextSnapshot,
   type EditorTextBuffer,
   type EditorTextBufferChange,
   type TextEdit,
-} from "@singapore-editor/core/document";
+} from "@singapore-editor/core";
+import { getDocumentMutationLeaseState } from "@singapore-editor/core/internals";
 import type {
   DocumentConflict,
   DocumentId,
@@ -20,22 +20,57 @@ type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>;
 type ConflictChoice = "keep-mine" | "take-theirs";
 type DraftOperation = "save" | ConflictChoice;
 
-type DraftOperationResult =
-  | { readonly status: "saved" | "reloaded" | "skipped" | "failed" }
+export type DraftOperationResult =
+  | { readonly status: "saved"; readonly durable?: false; readonly documentId?: DocumentId }
+  | { readonly status: "reloaded" | "skipped" | "failed" }
   | { readonly status: "conflict"; readonly outcome: RefusedWrite };
 
-interface DraftOperationError {
+export interface DraftOperationError {
   readonly operation: DraftOperation;
   readonly message: string;
 }
 
+export interface DirtyDocumentSnapshot {
+  readonly documentId: DocumentId;
+  readonly text: string;
+  readonly baseRevision: string | undefined;
+  readonly baseText: string | undefined;
+  readonly bufferRevision: number;
+  readonly missing: boolean;
+  readonly unconfirmed: boolean;
+}
+
+export type ReconciledMoveState =
+  | { readonly kind: "unchanged"; readonly revision: string }
+  | { readonly kind: "conflict"; readonly diskText: string; readonly diskRevision: string }
+  | { readonly kind: "missing" }
+  | { readonly kind: "error"; readonly message: string };
+
+export interface CommitRenameResult {
+  readonly renamed: readonly { readonly from: DocumentId; readonly to: DocumentId }[];
+  readonly displaced: readonly { readonly from: DocumentId; readonly to: DocumentId }[];
+}
+
+export interface DocumentMoveLockHandle {
+  commitRename(
+    from: string,
+    to: string,
+    reconciledStates?: ReadonlyMap<DocumentId, ReconciledMoveState>,
+  ): CommitRenameResult;
+  release(): void;
+}
+
 export interface DocumentDraftEntry {
+  documentId: DocumentId;
   readonly buffer: EditorTextBuffer;
   revision: string | undefined;
+  diskBaselineText: string | undefined;
   languageId?: string;
   byteLength: number;
   readOnly?: boolean;
+  hasBuffer: boolean;
   missing: boolean;
+  unconfirmed: boolean;
   conflict: DocumentConflict | undefined;
   error: DraftOperationError | undefined;
   resolvingConflict: boolean;
@@ -51,12 +86,26 @@ interface PendingDraftLoad {
   stopWatching?: () => void;
 }
 
+interface ActivePathLock {
+  readonly roots: readonly string[];
+  readonly done: Promise<void>;
+  readonly resolve: () => void;
+}
+
+interface InFlightPathOp {
+  readonly getPath: () => string;
+  readonly done: Promise<void>;
+}
+
 interface AdapterDraftStore {
   readonly entries: Map<DocumentId, DocumentDraftEntry>;
   readonly detached: Map<DocumentId, DocumentDraftEntry>;
   readonly openTabs: Map<DocumentId, number>;
   readonly listenersByDoc: Map<DocumentId, Set<() => void>>;
   readonly loads: Map<DocumentId, PendingDraftLoad>;
+  readonly activeLocks: Set<ActivePathLock>;
+  readonly inFlightOps: Set<InFlightPathOp>;
+  displacedSeq: number;
 }
 
 interface ExpandedEditWindow {
@@ -77,6 +126,9 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
       openTabs: new Map(),
       listenersByDoc: new Map<DocumentId, Set<() => void>>(),
       loads: new Map(),
+      activeLocks: new Set(),
+      inFlightOps: new Set(),
+      displacedSeq: 0,
     };
     adapterDraftStores.set(adapter, store);
   }
@@ -86,9 +138,101 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
 function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
   const listeners = store.listenersByDoc.get(documentId);
   if (!listeners) return;
-  for (const listener of listeners) {
-    listener();
+  for (const listener of Array.from(listeners)) {
+    if (listeners.has(listener)) listener();
   }
+}
+
+function normalizeLockPath(path: string): string {
+  return path.replace(/^\/+|\/+$/g, "");
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const left = normalizeLockPath(a);
+  const right = normalizeLockPath(b);
+  if (left === right || left === "" || right === "") return true;
+  return left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+}
+
+function anyRootOverlaps(roots: readonly string[], target: string): boolean {
+  for (const root of roots) {
+    if (pathsOverlap(root, target)) return true;
+  }
+  return false;
+}
+
+function lockRootsOverlap(left: readonly string[], right: readonly string[]): boolean {
+  for (const root of left) {
+    if (anyRootOverlaps(right, root)) return true;
+  }
+  return false;
+}
+
+function isSameOrInsidePath(path: string, root: string): boolean {
+  if (path === root) return true;
+  if (root === "") return !path.startsWith("\0");
+  return path.startsWith(`${root}/`);
+}
+
+function remapMovedPath(path: string, from: string, to: string): string {
+  if (path === from) return to;
+  return `${to}${path.slice(from.length)}`;
+}
+
+function hasOverlappingLock(store: AdapterDraftStore, target: string): boolean {
+  for (const lock of store.activeLocks) {
+    if (anyRootOverlaps(lock.roots, target)) return true;
+  }
+  return false;
+}
+
+async function waitForOverlappingLocks(store: AdapterDraftStore, getPath: () => string): Promise<void> {
+  while (true) {
+    const target = getPath();
+    const blocking: Promise<void>[] = [];
+    for (const lock of store.activeLocks) {
+      if (anyRootOverlaps(lock.roots, target)) blocking.push(lock.done);
+    }
+    if (blocking.length === 0) return;
+    // oxlint-disable-next-line no-await-in-loop -- re-evaluate locks dynamically after each release
+    await Promise.all(blocking);
+  }
+}
+
+function runTrackedOp<T>(store: AdapterDraftStore, getPath: () => string, run: () => Promise<T>): Promise<T> {
+  const execute = (): Promise<T> => {
+    const { promise: done, resolve } = Promise.withResolvers<void>();
+    const op: InFlightPathOp = { getPath, done };
+    store.inFlightOps.add(op);
+    return Promise.resolve()
+      .then(run)
+      .finally(() => {
+        store.inFlightOps.delete(op);
+        resolve();
+      });
+  };
+  if (store.activeLocks.size === 0 || !hasOverlappingLock(store, getPath())) {
+    const { promise: done, resolve } = Promise.withResolvers<void>();
+    const op: InFlightPathOp = { getPath, done };
+    store.inFlightOps.add(op);
+    let pending: Promise<T>;
+    try {
+      pending = run();
+    } catch (error) {
+      store.inFlightOps.delete(op);
+      resolve();
+      return Promise.reject(error);
+    }
+    return pending.finally(() => {
+      store.inFlightOps.delete(op);
+      resolve();
+    });
+  }
+  return waitForOverlappingLocks(store, getPath).then(execute);
+}
+
+export function isDraftEntryDirty(entry: DocumentDraftEntry): boolean {
+  return entry.buffer.isDirty() || entry.unconfirmed;
 }
 
 function isHighSurrogate(code: number): boolean {
@@ -159,9 +303,7 @@ export function utf8ByteLengthOfSnapshot(snapshot: DocumentTextSnapshot): number
 
 /**
  * Computes exact incremental UTF-8 byte-length delta across a batch of edits without reading the
- * full document. First merges touching/overlapping edits into disjoint raw spans so surviving
- * outer boundaries are guaranteed intact in both snapshots, then expands each outer boundary by
- * 1 UTF-16 code unit when touching a pairing surrogate (`0xD800-0xDBFF` left, `0xDC00-0xDFFF` right).
+ * full document.
  */
 export function computeIncrementalUtf8Delta(
   before: DocumentTextSnapshot,
@@ -221,6 +363,26 @@ export function getDocumentDraft(
   return adapterDraftStores.get(adapter)?.entries.get(documentId);
 }
 
+/** Snapshots every dirty or unconfirmed draft for recovery persistence (pagehide, beforeunload, takeover). */
+export function getDirtyDocumentSnapshots(adapter: EditorDocumentAdapter): readonly DirtyDocumentSnapshot[] {
+  const store = adapterDraftStores.get(adapter);
+  if (!store) return [];
+  const snapshots: DirtyDocumentSnapshot[] = [];
+  for (const entry of store.entries.values()) {
+    if (!entry.hasBuffer || !isDraftEntryDirty(entry)) continue;
+    snapshots.push({
+      documentId: entry.documentId,
+      text: entry.buffer.materializeFullText(),
+      baseRevision: entry.revision,
+      baseText: entry.diskBaselineText,
+      bufferRevision: entry.buffer.getRevision(),
+      missing: entry.missing,
+      unconfirmed: entry.unconfirmed,
+    });
+  }
+  return snapshots;
+}
+
 function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): void {
   if (store.listenersByDoc.has(documentId)) return;
   const pending = store.loads.get(documentId);
@@ -229,7 +391,7 @@ function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): voi
 
   const entry = store.entries.get(documentId);
   const isOpen = store.openTabs.has(documentId);
-  if (entry && entry.pendingOperations === 0 && !entry.buffer.isDirty()) {
+  if (entry && entry.pendingOperations === 0 && !isDraftEntryDirty(entry)) {
     store.entries.delete(documentId);
     entry.stopWatching?.();
     entry.stopWatching = undefined;
@@ -283,15 +445,11 @@ export function subscribeDocumentDraft(
   };
 }
 
-function subscribeBuffer(
-  store: AdapterDraftStore,
-  documentId: DocumentId,
-  entry: DocumentDraftEntry,
-): () => void {
+function subscribeBuffer(store: AdapterDraftStore, entry: DocumentDraftEntry): () => void {
   return entry.buffer.subscribe((event: EditorTextBufferChange) => {
     if (entry.replacingFromDisk) return;
     if (event.change.kind === "save-checkpoint") {
-      notifyDoc(store, documentId);
+      notifyDoc(store, entry.documentId);
       return;
     }
     if (event.change.edits.length === 0) return;
@@ -300,7 +458,7 @@ function subscribeBuffer(
       event.change.textSnapshot,
       event.change.edits,
     );
-    notifyDoc(store, documentId);
+    notifyDoc(store, entry.documentId);
   });
 }
 
@@ -325,8 +483,19 @@ function watchDocumentConflicts(
 function updateDraftConflict(entry: DocumentDraftEntry, conflict: DocumentConflict): boolean {
   if (conflict.diskRevision === entry.revision) return false;
   if (entry.conflict && entry.conflict.diskRevision === conflict.diskRevision) return false;
-  entry.conflict = conflict;
+  entry.conflict = { ...conflict, documentId: entry.documentId };
   return true;
+}
+
+function bindEntryConflictWatcher(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  entry: DocumentDraftEntry,
+): void {
+  entry.stopWatching?.();
+  entry.stopWatching = watchDocumentConflicts(adapter, entry.documentId, (conflict) => {
+    if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId);
+  });
 }
 
 function createDocumentDraft(
@@ -334,15 +503,33 @@ function createDocumentDraft(
   documentId: DocumentId,
   doc: LoadedDocument | undefined,
 ): DocumentDraftEntry {
-  const buffer = createEditorTextBuffer(doc?.text ?? "");
+  const recovered = doc?.recoveredDraft;
+  const isMissingOnDisk = !doc || Boolean(doc.missing) || doc.revision === undefined;
+  const hasBuffer = Boolean(recovered) || !isMissingOnDisk;
+  const initialText = recovered ? recovered.text : (doc?.text ?? "");
+  const buffer = createEditorTextBuffer(initialText);
+
+  let initialConflict: DocumentConflict | undefined;
+  if (!isMissingOnDisk && recovered?.conflictWithDisk && doc) {
+    initialConflict = {
+      documentId,
+      diskText: doc.text,
+      diskRevision: doc.revision,
+    };
+  }
+
   const entry: DocumentDraftEntry = {
+    documentId,
     buffer,
-    revision: doc?.revision,
+    revision: isMissingOnDisk ? undefined : doc?.revision,
+    diskBaselineText: isMissingOnDisk ? undefined : doc?.text,
     languageId: doc?.languageId,
     byteLength: utf8ByteLengthOfSnapshot(buffer.getTextSnapshot()),
     readOnly: doc?.readOnly,
-    missing: !doc,
-    conflict: undefined,
+    hasBuffer,
+    missing: isMissingOnDisk,
+    unconfirmed: Boolean(recovered),
+    conflict: initialConflict,
     error: undefined,
     resolvingConflict: false,
     replacingFromDisk: false,
@@ -350,7 +537,7 @@ function createDocumentDraft(
     queue: Promise.resolve(),
     dispose: () => unsubscribeBuffer(),
   };
-  const unsubscribeBuffer = subscribeBuffer(store, documentId, entry);
+  const unsubscribeBuffer = subscribeBuffer(store, entry);
   return entry;
 }
 
@@ -363,9 +550,7 @@ export function seedDocumentDraft(
   const existing = store.entries.get(documentId);
   if (existing) return existing;
   const entry = createDocumentDraft(store, documentId, doc);
-  entry.stopWatching = watchDocumentConflicts(adapter, documentId, (conflict) => {
-    if (updateDraftConflict(entry, conflict)) notifyDoc(store, documentId);
-  });
+  bindEntryConflictWatcher(store, adapter, entry);
   store.entries.set(documentId, entry);
   notifyDoc(store, documentId);
   return entry;
@@ -378,10 +563,20 @@ function reuseDetachedDraft(
 ): DocumentDraftEntry {
   const detached = store.detached.get(documentId);
   store.detached.delete(documentId);
-  if (detached && detached.revision === doc?.revision) {
+  if (
+    detached &&
+    !doc?.recoveredDraft &&
+    !doc?.missing &&
+    doc?.revision !== undefined &&
+    detached.revision === doc.revision
+  ) {
+    detached.documentId = documentId;
     detached.conflict = undefined;
-    detached.languageId = doc?.languageId;
-    detached.readOnly = doc?.readOnly;
+    detached.languageId = doc.languageId;
+    detached.readOnly = doc.readOnly;
+    detached.missing = false;
+    detached.hasBuffer = true;
+    detached.diskBaselineText = doc.text;
     return detached;
   }
   detached?.dispose();
@@ -402,10 +597,14 @@ async function readDocumentDraft(
       pendingConflict = conflict;
       return;
     }
-    if (updateDraftConflict(entry, conflict)) notifyDoc(store, documentId);
+    if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId);
   });
   loading.stopWatching = stopWatching;
-  const doc = await adapter.loadDocument(documentId);
+  const doc = await runTrackedOp(
+    store,
+    () => documentId,
+    () => adapter.loadDocument(documentId),
+  );
   if (store.loads.get(documentId) !== loading) return undefined;
   const existing = store.entries.get(documentId);
   if (existing) return existing;
@@ -448,7 +647,8 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
   entry.replacingFromDisk = true;
   try {
     const snapshot = entry.buffer.getSnapshot();
-    const text = doc?.text ?? "";
+    const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined;
+    const text = isMissing ? "" : doc.text;
     if (snapshot.length > 0 || text.length > 0) {
       const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
       entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
@@ -456,11 +656,14 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
         origin: "external",
       });
     }
-    entry.revision = doc?.revision;
+    entry.revision = isMissing ? undefined : doc.revision;
+    entry.diskBaselineText = isMissing ? undefined : doc.text;
     entry.languageId = doc?.languageId;
     entry.byteLength = utf8ByteLengthOfSnapshot(entry.buffer.getTextSnapshot());
     entry.readOnly = doc?.readOnly;
-    entry.missing = !doc;
+    entry.missing = isMissing;
+    entry.hasBuffer = !isMissing;
+    entry.unconfirmed = false;
     entry.buffer.markClean();
     entry.buffer.clearHistory();
   } finally {
@@ -470,7 +673,6 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
 
 function enqueueOperation(
   store: AdapterDraftStore,
-  documentId: DocumentId,
   entry: DocumentDraftEntry,
   operation: DraftOperation,
   run: () => Promise<DraftOperationResult>,
@@ -489,8 +691,8 @@ function enqueueOperation(
     } finally {
       entry.pendingOperations -= 1;
       if (operation !== "save") entry.resolvingConflict = false;
-      notifyDoc(store, documentId);
-      pruneClosedDraft(store, documentId);
+      notifyDoc(store, entry.documentId);
+      pruneClosedDraft(store, entry.documentId);
     }
   });
   entry.queue = result.then(
@@ -500,14 +702,13 @@ function enqueueOperation(
   return result;
 }
 
-function recordConflict(
-  documentId: DocumentId,
-  entry: DocumentDraftEntry,
-  outcome: RefusedWrite,
-): DraftOperationResult {
+function recordConflict(entry: DocumentDraftEntry, outcome: RefusedWrite): DraftOperationResult {
+  if (outcome.currentRevision !== undefined) {
+    entry.missing = false;
+  }
   if (!entry.conflict || entry.conflict.diskRevision !== outcome.currentRevision) {
     entry.conflict = {
-      documentId,
+      documentId: entry.documentId,
       diskText: outcome.currentText,
       diskRevision: outcome.currentRevision,
     };
@@ -515,59 +716,121 @@ function recordConflict(
   return { status: "conflict", outcome };
 }
 
-async function persistSnapshot(
+function promoteEntryDocumentId(
+  store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
-  documentId: DocumentId,
   entry: DocumentDraftEntry,
-  expectedRevision: string | undefined,
-): Promise<DraftOperationResult> {
-  const previousConflict = entry.conflict;
-  entry.buffer.breakTypingRun();
-  const checkpoint = entry.buffer.captureSaveCheckpoint();
-  const outcome = await adapter.saveDocument(
-    documentId,
-    entry.buffer.materializeFullText(),
-    expectedRevision,
-  );
-  if (!outcome.written) {
-    if (entry.conflict && entry.conflict !== previousConflict) return { status: "conflict", outcome };
-    return recordConflict(documentId, entry, outcome);
+  nextDocumentId: DocumentId,
+): void {
+  const prevId = entry.documentId;
+  if (prevId === nextDocumentId) return;
+  if (store.entries.get(prevId) === entry) {
+    store.entries.delete(prevId);
   }
+  entry.documentId = nextDocumentId;
+  store.entries.set(nextDocumentId, entry);
+  bindEntryConflictWatcher(store, adapter, entry);
+  notifyDoc(store, prevId);
+  notifyDoc(store, nextDocumentId);
+  adapter.onDocumentPromoted?.(prevId, nextDocumentId);
+}
 
-  entry.revision = outcome.nextRevision;
-  if (entry.conflict === previousConflict || entry.conflict?.diskRevision === entry.revision) {
-    entry.conflict = undefined;
-  }
-  entry.buffer.markClean(checkpoint);
-  return { status: "saved" };
+async function persistSnapshot(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  entry: DocumentDraftEntry,
+  getExpectedRevision: () => string | undefined,
+): Promise<DraftOperationResult> {
+  return runTrackedOp(
+    store,
+    () => entry.documentId,
+    async () => {
+      const targetId = entry.documentId;
+      const expectedRevision = getExpectedRevision();
+      const previousConflict = entry.conflict;
+      entry.buffer.breakTypingRun();
+      const savedBufferRevision = entry.buffer.getRevision();
+      const checkpoint = entry.buffer.captureSaveCheckpoint();
+      const text = entry.buffer.materializeFullText();
+      const outcome = await adapter.saveDocument(targetId, text, expectedRevision);
+      if (!outcome.written) {
+        if (entry.conflict && entry.conflict !== previousConflict) {
+          if (outcome.currentRevision !== undefined) entry.missing = false;
+          return { status: "conflict", outcome };
+        }
+        return recordConflict(entry, outcome);
+      }
+
+      const promoted = Boolean(outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId);
+      if (outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId) {
+        promoteEntryDocumentId(store, adapter, entry, outcome.savedDocumentId);
+      }
+      entry.revision = outcome.nextRevision;
+      entry.missing = false;
+      entry.diskBaselineText = text;
+      const shouldClearConflict =
+        entry.conflict === previousConflict ||
+        entry.conflict?.diskRevision === expectedRevision ||
+        entry.conflict?.diskRevision === outcome.nextRevision;
+      if (shouldClearConflict) {
+        entry.conflict = undefined;
+      }
+
+      if (outcome.durable === false) {
+        entry.unconfirmed = true;
+        entry.error = {
+          operation: "save",
+          message: outcome.durabilityError ?? "Save could not be persisted durably",
+        };
+        return promoted
+          ? { status: "saved", durable: false, documentId: entry.documentId }
+          : { status: "saved", durable: false };
+      }
+
+      entry.unconfirmed = false;
+      entry.error = undefined;
+      entry.buffer.markClean(checkpoint);
+      adapter.onDurableSave?.(entry.documentId, savedBufferRevision);
+      return promoted ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
+    },
+  );
+}
+
+export interface PersistDraftOptions {
+  /** Autosave skips missing, conflicted, and read-only drafts; explicit save allows recreating missing drafts. */
+  readonly autosave?: boolean;
 }
 
 export function persistDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
+  options?: PersistDraftOptions,
 ): Promise<DraftOperationResult> {
   const store = getAdapterStore(adapter);
   const entry = store.entries.get(documentId);
-  if (!entry || entry.readOnly || entry.missing || entry.resolvingConflict) {
+  if (!entry || entry.readOnly || !entry.hasBuffer || entry.resolvingConflict) {
     return Promise.resolve({ status: "skipped" });
   }
-  return enqueueOperation(store, documentId, entry, "save", async () => {
+  if (options?.autosave && (entry.missing || entry.conflict)) {
+    return Promise.resolve({ status: "skipped" });
+  }
+  return enqueueOperation(store, entry, "save", async () => {
     if (entry.conflict || entry.resolvingConflict) return { status: "skipped" };
-    return persistSnapshot(adapter, documentId, entry, entry.revision);
+    if (options?.autosave && entry.missing) return { status: "skipped" };
+    return persistSnapshot(store, adapter, entry, () => (entry.missing ? undefined : entry.revision));
   });
 }
 
 async function takeDiskVersion(
   adapter: EditorDocumentAdapter,
-  documentId: DocumentId,
   entry: DocumentDraftEntry,
   conflict: DocumentConflict,
   bufferRevision: number,
 ): Promise<DraftOperationResult> {
-  const disk = await adapter.loadDocument(documentId);
+  const disk = await adapter.loadDocument(entry.documentId);
   if (entry.conflict !== conflict) return { status: "skipped" };
   if (disk?.revision !== conflict.diskRevision) {
-    return recordConflict(documentId, entry, {
+    return recordConflict(entry, {
       written: false,
       currentText: disk?.text,
       currentRevision: disk?.revision,
@@ -592,16 +855,179 @@ export function resolveDocumentConflict(
   if (!entry || entry.conflict !== conflict || entry.resolvingConflict) {
     return Promise.resolve({ status: "skipped" });
   }
-  if (choice === "keep-mine" && (entry.readOnly || entry.missing)) {
+  if (choice === "keep-mine" && (entry.readOnly || !entry.hasBuffer)) {
     return Promise.resolve({ status: "skipped" });
   }
 
   const bufferRevision = entry.buffer.getRevision();
   entry.resolvingConflict = true;
-  notifyDoc(store, documentId);
-  return enqueueOperation(store, documentId, entry, choice, async () => {
+  notifyDoc(store, entry.documentId);
+  return enqueueOperation(store, entry, choice, async () => {
     if (entry.conflict !== conflict) return { status: "skipped" };
-    if (choice === "keep-mine") return persistSnapshot(adapter, documentId, entry, conflict.diskRevision);
-    return takeDiskVersion(adapter, documentId, entry, conflict, bufferRevision);
+    if (choice === "keep-mine") {
+      return persistSnapshot(store, adapter, entry, () => conflict.diskRevision);
+    }
+    return takeDiskVersion(adapter, entry, conflict, bufferRevision);
   });
+}
+
+function applyReconciledMoveState(entry: DocumentDraftEntry, state: ReconciledMoveState | undefined): void {
+  if (!state) return;
+  if (state.kind === "unchanged") {
+    entry.revision = state.revision;
+    entry.missing = false;
+    entry.error = undefined;
+    if (entry.conflict?.diskRevision === state.revision) entry.conflict = undefined;
+    return;
+  }
+  if (state.kind === "conflict") {
+    entry.missing = false;
+    entry.conflict = {
+      documentId: entry.documentId,
+      diskText: state.diskText,
+      diskRevision: state.diskRevision,
+    };
+    return;
+  }
+  if (state.kind === "missing") {
+    entry.missing = true;
+    entry.revision = undefined;
+    entry.conflict = undefined;
+    entry.unconfirmed = true;
+    return;
+  }
+  entry.revision = undefined;
+  entry.error = { operation: "save", message: state.message };
+}
+
+function commitStoreRename(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  from: string,
+  to: string,
+  reconciledStates?: ReadonlyMap<DocumentId, ReconciledMoveState>,
+): CommitRenameResult {
+  const movedEntries: {
+    readonly oldId: DocumentId;
+    readonly newId: DocumentId;
+    readonly entry: DocumentDraftEntry;
+  }[] = [];
+  const movingSourceIds = new Set<DocumentId>();
+  for (const [id, entry] of store.entries) {
+    if (!isSameOrInsidePath(id, from)) continue;
+    movingSourceIds.add(id);
+    movedEntries.push({ oldId: id, newId: remapMovedPath(id, from, to), entry });
+  }
+
+  const movedDetached: {
+    readonly oldId: DocumentId;
+    readonly newId: DocumentId;
+    readonly entry: DocumentDraftEntry;
+  }[] = [];
+  for (const [id, entry] of store.detached) {
+    if (!isSameOrInsidePath(id, from)) continue;
+    movedDetached.push({ oldId: id, newId: remapMovedPath(id, from, to), entry });
+  }
+
+  const touched = new Set<DocumentId>();
+  const displaced: { readonly from: DocumentId; readonly to: DocumentId }[] = [];
+  const renamed: { readonly from: DocumentId; readonly to: DocumentId }[] = [];
+
+  for (const item of movedEntries) {
+    store.entries.delete(item.oldId);
+    touched.add(item.oldId);
+  }
+  for (const item of movedDetached) {
+    store.detached.delete(item.oldId);
+  }
+
+  for (const item of movedEntries) {
+    const occupant = store.entries.get(item.newId);
+    if (occupant && !movingSourceIds.has(item.newId)) {
+      store.entries.delete(item.newId);
+      if (isDraftEntryDirty(occupant) && occupant.hasBuffer) {
+        store.displacedSeq += 1;
+        const detachedId = `\0displaced:${store.displacedSeq}/${item.newId}`;
+        occupant.documentId = detachedId;
+        occupant.missing = true;
+        occupant.revision = undefined;
+        occupant.conflict = undefined;
+        occupant.unconfirmed = true;
+        store.entries.set(detachedId, occupant);
+        bindEntryConflictWatcher(store, adapter, occupant);
+        displaced.push({ from: item.newId, to: detachedId });
+        touched.add(detachedId);
+      } else {
+        occupant.stopWatching?.();
+        occupant.dispose();
+      }
+    }
+
+    item.entry.documentId = item.newId;
+    store.entries.set(item.newId, item.entry);
+    bindEntryConflictWatcher(store, adapter, item.entry);
+    applyReconciledMoveState(item.entry, reconciledStates?.get(item.newId));
+    renamed.push({ from: item.oldId, to: item.newId });
+    touched.add(item.newId);
+  }
+
+  for (const item of movedDetached) {
+    const existing = store.detached.get(item.newId);
+    if (existing) existing.dispose();
+    item.entry.documentId = item.newId;
+    store.detached.set(item.newId, item.entry);
+  }
+
+  for (const id of touched) notifyDoc(store, id);
+  return { renamed, displaced };
+}
+
+/**
+ * Acquires an exclusive prefix lock over `roots`, serializing overlapping moves, saves, Keep Mine,
+ * and document loads. Queued saves and Keep Mine operations follow renamed entries dynamically.
+ */
+export async function lockDocumentPaths(
+  adapter: EditorDocumentAdapter,
+  roots: readonly string[],
+): Promise<DocumentMoveLockHandle> {
+  const store = getAdapterStore(adapter);
+  const normalized = roots.map(normalizeLockPath);
+
+  while (true) {
+    const blockingLocks: Promise<void>[] = [];
+    for (const lock of store.activeLocks) {
+      if (lockRootsOverlap(lock.roots, normalized)) blockingLocks.push(lock.done);
+    }
+    if (blockingLocks.length === 0) break;
+    // oxlint-disable-next-line no-await-in-loop -- serialize overlapping moves strictly
+    await Promise.all(blockingLocks);
+  }
+
+  const { promise: done, resolve } = Promise.withResolvers<void>();
+  const myLock: ActivePathLock = { roots: normalized, done, resolve };
+  store.activeLocks.add(myLock);
+
+  while (true) {
+    const inFlight: Promise<void>[] = [];
+    for (const op of store.inFlightOps) {
+      if (anyRootOverlaps(normalized, op.getPath())) inFlight.push(op.done);
+    }
+    if (inFlight.length === 0) break;
+    // oxlint-disable-next-line no-await-in-loop -- drain all overlapping active saves, Keep Mine, and loads
+    await Promise.allSettled(inFlight);
+  }
+
+  let released = false;
+  return {
+    commitRename(from, to, reconciledStates) {
+      if (released) throw new Error("Cannot commit rename after lock release");
+      return commitStoreRename(store, adapter, from, to, reconciledStates);
+    },
+    release() {
+      if (released) return;
+      released = true;
+      store.activeLocks.delete(myLock);
+      resolve();
+    },
+  };
 }

@@ -1,4 +1,4 @@
-import type { EditorTheme } from "@singapore-editor/core/rendering";
+import type { EditorTheme } from "@singapore-editor/core";
 import { resolveColorScheme } from "../../tokens/index";
 
 /** Projects the host's Workbench tokens onto Singapore, preserving CSS color syntax. */

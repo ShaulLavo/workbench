@@ -3,6 +3,18 @@ export type WorkbenchColorScheme = "light" | "dark";
 const SYSTEM_SCHEME = "(prefers-color-scheme: dark)";
 const COARSE_POINTER = "(pointer: coarse)";
 
+const DOCUMENT_ATTRS = [
+  "class",
+  "style",
+  "data-theme",
+  "data-wb-theme",
+  "data-wb-color-scheme",
+  "data-wb-density",
+];
+
+/** Marked `[data-wb-theme-scope]` elements explicitly exclude `style` so splitter/layout drags never trigger theme rebuilds. */
+const SCOPE_ATTRS = ["class", "data-theme", "data-wb-theme", "data-wb-color-scheme", "data-wb-density"];
+
 /** Reads the effective light/dark scheme from the host document's CSS cascade. */
 export function resolveColorScheme(
   element: Element | null = typeof document === "undefined" ? null : document.documentElement,
@@ -37,22 +49,8 @@ export interface ThemeVersionSource {
 }
 
 export interface ThemeObserverOptions {
-  /** Signal CSSOM edits or application theme changes outside ancestor attributes and stylesheet DOM. */
+  /** Signal CSSOM edits or application theme changes outside documentElement and `[data-wb-theme-scope]` attributes. */
   readonly themeVersion?: ThemeVersionSource;
-}
-
-function isStylesheetNode(node: Node | null): boolean {
-  return !!node && "localName" in node && (node.localName === "style" || node.localName === "link");
-}
-
-function containsStylesheet(node: Node): boolean {
-  if (isStylesheetNode(node)) return true;
-  return (
-    !!node.firstChild &&
-    "querySelector" in node &&
-    typeof node.querySelector === "function" &&
-    !!node.querySelector('style, link[rel~="stylesheet"]')
-  );
 }
 
 function attributeChanged(record: MutationRecord): boolean {
@@ -63,33 +61,43 @@ function attributeChanged(record: MutationRecord): boolean {
   return target.getAttributeNS(attributeNamespace, attributeName) !== oldValue;
 }
 
+function hasChangedAttribute(records: readonly MutationRecord[]): boolean {
+  for (const record of records) {
+    if (record.type === "attributes" && attributeChanged(record)) return true;
+  }
+  return false;
+}
+
 interface ThemeTarget {
   readonly host: Element;
-  readonly ancestors: Set<Node>;
+  readonly scope: Element | null;
   readonly listeners: Set<() => void>;
 }
 
+interface ScopeEntry {
+  readonly observer: MutationObserver;
+  readonly targets: Set<ThemeTarget>;
+}
+
+function resolveFrameScheduler(view: Window & typeof globalThis): Window & typeof globalThis {
+  let current: Window & typeof globalThis = view;
+  while (current.frameElement) {
+    const parentView = current.frameElement.ownerDocument.defaultView;
+    if (!parentView || parentView === current) break;
+    current = parentView as Window & typeof globalThis;
+  }
+  return current;
+}
+
 function createDocumentThemeSource(doc: Document, view: Window & typeof globalThis) {
+  const frameScheduler = resolveFrameScheduler(view);
   const targets = new Map<Element, ThemeTarget>();
-  const byAncestor = new WeakMap<Node, Set<ThemeTarget>>();
-
-  function removeAncestors(target: ThemeTarget): void {
-    for (const ancestor of target.ancestors) byAncestor.get(ancestor)?.delete(target);
-    target.ancestors.clear();
-  }
-
-  function trackAncestors(target: ThemeTarget): void {
-    removeAncestors(target);
-    for (let node: Node | null = target.host; node; node = node.parentNode) {
-      let registered = byAncestor.get(node);
-      if (!registered) {
-        registered = new Set();
-        byAncestor.set(node, registered);
-      }
-      registered.add(target);
-      target.ancestors.add(node);
-    }
-  }
+  const scopes = new Map<Element, ScopeEntry>();
+  const pendingTargets = new Set<ThemeTarget>();
+  let pendingAll = false;
+  let scheduled = false;
+  let rafId: number | null = null;
+  let disposed = false;
 
   function notify(target: ThemeTarget): void {
     for (const listener of Array.from(target.listeners)) {
@@ -97,78 +105,123 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
     }
   }
 
-  function notifyAll(): void {
-    for (const target of Array.from(targets.values())) notify(target);
-  }
-
-  function collectChangedNode(node: Node, changed: Set<ThemeTarget>): void {
-    for (const target of byAncestor.get(node) ?? []) changed.add(target);
-  }
-
-  const observer = new view.MutationObserver((records) => {
-    const changed = new Set<ThemeTarget>();
-    let stylesheetChanged = false;
-    const collectSubtree = (node: Node): void => {
-      collectChangedNode(node, changed);
-      stylesheetChanged ||= containsStylesheet(node);
-    };
-    for (const record of records) {
-      if (record.type === "attributes") {
-        if (!attributeChanged(record)) continue;
-        collectChangedNode(record.target, changed);
-        stylesheetChanged ||= isStylesheetNode(record.target);
-        continue;
-      }
-      stylesheetChanged ||= isStylesheetNode(record.target) || isStylesheetNode(record.target.parentNode);
-      record.addedNodes.forEach(collectSubtree);
-      record.removedNodes.forEach(collectSubtree);
+  function flush(): void {
+    scheduled = false;
+    rafId = null;
+    if (disposed) return;
+    const all = pendingAll;
+    const batch = all ? Array.from(targets.values()) : Array.from(pendingTargets);
+    pendingAll = false;
+    pendingTargets.clear();
+    for (const target of batch) {
+      if (targets.get(target.host) === target) notify(target);
     }
+  }
 
-    for (const target of changed) trackAncestors(target);
-    if (stylesheetChanged) notifyAll();
-    else changed.forEach(notify);
+  function scheduleFlush(): void {
+    if (disposed || scheduled) return;
+    scheduled = true;
+    if (typeof frameScheduler.requestAnimationFrame === "function") {
+      rafId = frameScheduler.requestAnimationFrame(flush);
+      return;
+    }
+    queueMicrotask(flush);
+  }
+
+  function queueAll(): void {
+    pendingAll = true;
+    scheduleFlush();
+  }
+
+  function queueScope(scope: Element): void {
+    const entry = scopes.get(scope);
+    if (!entry) return;
+    for (const target of entry.targets) pendingTargets.add(target);
+    scheduleFlush();
+  }
+
+  function attachScope(target: ThemeTarget): void {
+    const scope = target.scope;
+    if (!scope) return;
+    let entry = scopes.get(scope);
+    if (!entry) {
+      const observer = new view.MutationObserver((records) => {
+        if (hasChangedAttribute(records)) queueScope(scope);
+      });
+      observer.observe(scope, {
+        subtree: false,
+        attributes: true,
+        attributeOldValue: true,
+        attributeFilter: SCOPE_ATTRS,
+      });
+      entry = { observer, targets: new Set() };
+      scopes.set(scope, entry);
+    }
+    entry.targets.add(target);
+  }
+
+  function detachScope(target: ThemeTarget): void {
+    const scope = target.scope;
+    if (!scope) return;
+    const entry = scopes.get(scope);
+    if (!entry) return;
+    entry.targets.delete(target);
+    if (entry.targets.size > 0) return;
+    entry.observer.disconnect();
+    scopes.delete(scope);
+  }
+
+  const docObserver = new view.MutationObserver((records) => {
+    if (hasChangedAttribute(records)) queueAll();
   });
-  observer.observe(doc, {
-    subtree: true,
-    attributes: true,
-    attributeOldValue: true,
-    childList: true,
-    characterData: true,
-  });
+  if (doc.documentElement) {
+    docObserver.observe(doc.documentElement, {
+      subtree: false,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: DOCUMENT_ATTRS,
+    });
+  }
 
   const media = [view.matchMedia(SYSTEM_SCHEME), view.matchMedia(COARSE_POINTER)];
-  for (const query of media) query.addEventListener("change", notifyAll);
-  view.addEventListener("resize", notifyAll);
-  const onStylesheetLoad = (event: Event): void => {
-    if (event.target instanceof view.Node && isStylesheetNode(event.target)) notifyAll();
-  };
-  doc.addEventListener("load", onStylesheetLoad, true);
-  doc.addEventListener("error", onStylesheetLoad, true);
+  for (const query of media) query.addEventListener("change", queueAll);
 
   return {
     notifyScope(scope: Element): void {
-      for (const target of Array.from(byAncestor.get(scope) ?? [])) notify(target);
+      for (const target of Array.from(targets.values())) {
+        if (scope.contains(target.host)) notify(target);
+      }
     },
     subscribe(host: Element, listener: () => void) {
       let target = targets.get(host);
       if (!target) {
-        target = { host, ancestors: new Set(), listeners: new Set() };
+        const nearest = host.closest("[data-wb-theme-scope]");
+        const scope = nearest && nearest !== doc.documentElement ? nearest : null;
+        target = { host, scope, listeners: new Set() };
         targets.set(host, target);
-        trackAncestors(target);
+        attachScope(target);
       }
 
       const notifyListener = () => listener();
       target.listeners.add(notifyListener);
       return () => {
         if (!target.listeners.delete(notifyListener) || target.listeners.size > 0) return;
-        removeAncestors(target);
+        pendingTargets.delete(target);
+        detachScope(target);
         targets.delete(host);
         if (targets.size > 0) return;
-        observer.disconnect();
-        for (const query of media) query.removeEventListener("change", notifyAll);
-        view.removeEventListener("resize", notifyAll);
-        doc.removeEventListener("load", onStylesheetLoad, true);
-        doc.removeEventListener("error", onStylesheetLoad, true);
+        disposed = true;
+        if (rafId !== null && typeof frameScheduler.cancelAnimationFrame === "function") {
+          frameScheduler.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        scheduled = false;
+        pendingAll = false;
+        pendingTargets.clear();
+        docObserver.disconnect();
+        for (const entry of scopes.values()) entry.observer.disconnect();
+        scopes.clear();
+        for (const query of media) query.removeEventListener("change", queueAll);
         documentThemeSources.delete(doc);
       };
     },
@@ -177,12 +230,15 @@ function createDocumentThemeSource(doc: Document, view: Window & typeof globalTh
 
 const documentThemeSources = new WeakMap<Document, ReturnType<typeof createDocumentThemeSource>>();
 
-/** Broadcasts an application revision to theme consumers inside this scope. */
+/** Broadcasts an application revision synchronously to theme consumers inside this scope. */
 export function bindWorkbenchThemeVersion(scope: Element, source: ThemeVersionSource): () => void {
   return source.subscribe(() => documentThemeSources.get(scope.ownerDocument)?.notifyScope(scope));
 }
 
-/** Observes the host and its ancestors, reparenting, stylesheets and media in its own document. */
+/**
+ * Observes `document.documentElement` theme attributes, the host's nearest `[data-wb-theme-scope]`
+ * (excluding inline `style`), system color-scheme/pointer media queries, and programmatic revisions.
+ */
 export function observeWorkbenchTheme(
   host: Element,
   onChange: () => void,
