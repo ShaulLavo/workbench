@@ -25,6 +25,7 @@ interface FakeEditorRecord {
   emitChange(): void;
   setText(next: string, cursor?: { row: number; column: number }): void;
   readonly editor: {
+    getSelections: () => readonly { readonly anchorOffset: number; readonly headOffset: number }[];
     setInlineReplacementProvider: (
       provider: EditorInlineReplacementProvider | null,
       options?: { readonly trigger?: string },
@@ -38,6 +39,15 @@ const controllerToRecord = new WeakMap<object, FakeEditorRecord>();
 function cursorAtEnd(text: string): { row: number; column: number } {
   const lines = text.split("\n");
   return { row: lines.length - 1, column: (lines.at(-1) ?? "").length };
+}
+
+function offsetForCursor(text: string, cursor: { readonly row: number; readonly column: number }): number {
+  const lines = text.split("\n");
+  let offset = 0;
+  for (let row = 0; row < cursor.row && row < lines.length; row += 1) {
+    offset += (lines[row] ?? "").length + 1;
+  }
+  return Math.min(text.length, offset + cursor.column);
 }
 
 vi.mock("@singapore-editor/react", () => ({
@@ -74,6 +84,10 @@ vi.mock("@singapore-editor/react", () => ({
           this.emitChange();
         },
         editor: {
+          getSelections() {
+            const offset = offsetForCursor(created.text, created.cursor);
+            return [{ anchorOffset: offset, headOffset: offset }];
+          },
           setInlineReplacementProvider(provider) {
             created.setProviderCalls += 1;
             created.provider = provider;
@@ -381,7 +395,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(editorRec.plugins.map((plugin) => plugin.name)).toEqual([
       "workbench.composer.syntax",
       "markdown.authoring",
-      "markdown-preview",
+      "workbench.composer.markdown-reveal",
     ]);
 
     const syntaxPlugin = editorRec.plugins[0]!;
@@ -575,7 +589,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       );
     });
     expect(editorRec.plugins).toHaveLength(3);
-    expect(editorRec.plugins[2]?.name).toBe("markdown-preview");
+    expect(editorRec.plugins[2]?.name).toBe("workbench.composer.markdown-reveal");
     expect(editorRec.provider).not.toBeNull();
   });
 
@@ -650,5 +664,132 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       },
     ]);
     expect(editorRec.languageId).toBe("markdown");
+  });
+
+  it("does not submit the prompt when Enter is pressed on a focused Markdown link inside the surface", () => {
+    const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
+    const host = mount(
+      <MarkdownComposer
+        defaultValue="Read [docs](https://example.com)"
+        onSubmit={(payload) => submitted.push(payload)}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
+    const anchor = document.createElement("a");
+    anchor.href = "https://example.com";
+    anchor.className = "editor-markdown-link";
+    anchor.textContent = "docs";
+    surface.append(anchor);
+
+    const enterOnLink = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      anchor.dispatchEvent(enterOnLink);
+    });
+    expect(enterOnLink.defaultPrevented).toBe(false);
+    expect(submitted).toHaveLength(0);
+    expect(editorRec.text).toBe("Read [docs](https://example.com)");
+
+    // Enter on the editor surface itself still submits cleanly.
+    const enterOnSurface = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      surface.dispatchEvent(enterOnSurface);
+    });
+    expect(enterOnSurface.defaultPrevented).toBe(true);
+    expect(submitted).toEqual([{ text: "Read [docs](https://example.com)", mentions: [] }]);
+  });
+
+  it("keeps @file mention chips intact when overlapping Markdown links and avoids deleting hidden delimiters on visual Backspace", () => {
+    const text = "See [docs](https://example.com) and [Open @src/App.tsx](https://example.com)";
+    const docsLinkStart = text.indexOf("[docs]");
+    const docsLinkEnd = text.indexOf(" and ");
+    const mentionLinkStart = text.indexOf("[Open ");
+    const mentionLinkEnd = text.length;
+    // tree-sitter-md Kind constants: Link=16, LinkText=39.
+    const linkRecords = new Uint32Array([
+      docsLinkStart,
+      docsLinkEnd,
+      16,
+      0,
+      docsLinkStart + 1,
+      docsLinkStart + 5,
+      39,
+      0,
+      mentionLinkStart,
+      mentionLinkEnd,
+      16,
+      0,
+      mentionLinkStart + 1,
+      mentionLinkStart + "Open @src/App.tsx".length + 1,
+      39,
+      0,
+    ]);
+    const buffer = createEditorTextBuffer(text);
+    const pieceSnapshot = buffer.getSnapshot();
+    const textSnapshot = createStringTextSnapshot(text);
+
+    mount(
+      <MarkdownComposer
+        defaultValue={text}
+        presentation="reveal"
+        mentionItems={[{ id: "app", path: "src/App.tsx" }]}
+      />,
+    );
+    const editorRec = fakeEditors[0]!;
+    let mdProvider: EditorInlineReplacementProvider | null = null;
+    editorRec.plugins[2]!.activate({
+      ...createTestPluginContext(),
+      registerInlineReplacementProvider(provider) {
+        mdProvider = provider;
+        return { dispose() {} };
+      },
+    });
+    const ctx = {
+      textSnapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: linkRecords },
+      selections: [],
+    };
+    const mdSpecs = mdProvider!(ctx);
+    const mentionSpecs = editorRec.provider!(ctx);
+    const combined = createInlineMap(pieceSnapshot, mentionSpecs.concat(mdSpecs));
+    const rendered = inlineRowForBufferRow(combined, 0, text).text;
+    // Non-overlapping [docs](...) renders as "docs", while overlapping [Open @src/App.tsx](...) keeps @App.tsx chip.
+    expect(rendered).toBe("See docs and [Open @App.tsx](https://example.com)");
+
+    // Visual mode Backspace at the end of "Done **bold**" removes "d", not an invisible "*".
+    const boldSample = "Done **bold**";
+    const boldStart = boldSample.indexOf("**bold**");
+    const boldRecords = new Uint32Array([boldStart, boldSample.length, 13, 0]);
+    act(() => {
+      activeRoot?.render(<MarkdownComposer defaultValue={boldSample} presentation="visual" />);
+    });
+    act(() => {
+      editorRec.setText(boldSample);
+    });
+    let visualProvider: EditorInlineReplacementProvider | null = null;
+    editorRec.plugins[2]!.activate({
+      ...createTestPluginContext(),
+      registerInlineReplacementProvider(provider) {
+        visualProvider = provider;
+        return { dispose() {} };
+      },
+    });
+    visualProvider!({
+      textSnapshot: editorRec.snapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: boldRecords },
+      selections: [],
+    });
+
+    const surface = activeHost!.querySelector<HTMLDivElement>(".wb-composer-surface")!;
+    act(() => {
+      surface.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(editorRec.text).toBe("Done **bol**");
   });
 });

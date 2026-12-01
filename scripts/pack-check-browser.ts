@@ -9,6 +9,7 @@ export interface PackedBrowserCheckDirs {
   readonly minReactDir: string;
   readonly iconsOnlyDir: string;
   readonly bareEditorDir: string;
+  readonly composerOnlyDir: string;
   readonly fullPeerDir: string;
 }
 
@@ -339,9 +340,9 @@ createRoot(document.getElementById("root")!).render(
     }),
   );
 
-  // 9. `./editor/composer` (named import, zero manual CSS imports)
+  // 9. `./editor/composer` (named import, minimal composer peers, zero manual CSS imports)
   sites.push(
-    buildVitePage(dirs.fullPeerDir, "entry-editor-composer", {
+    buildVitePage(dirs.composerOnlyDir, "entry-editor-composer", {
       "main.tsx": `
 import { createRoot } from "react-dom/client";
 import { MarkdownComposer } from "@shaulavo/workbench/editor/composer";

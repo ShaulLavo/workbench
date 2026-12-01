@@ -515,6 +515,41 @@ for (const host of [
       await page.keyboard.press("ArrowUp");
       await expect(page.getByTestId("composer-text-probe")).toContainText("# Heading");
       await expect(appChip).toBeVisible();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("ArrowDown");
+      await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
+
+      // Visual-mode Backspace at the end of "Done **bold**" removes "d" instead of corrupting hidden "*".
+      await page.getByTestId("composer-mode-visual").click();
+      await surface.click();
+      const firstRow = composer.locator(".editor-virtualized-row").first();
+      await page.keyboard.type("Done **bold**");
+      await expect(firstRow).toHaveText("Done bold");
+      await page.keyboard.press("Backspace");
+      await expect(firstRow).toHaveText("Done bol");
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **bol** []");
+
+      // Markdown link + overlapping mention: [docs](...) renders an anchor, [Open @src/App.tsx](...) keeps the atomic chip,
+      // and pressing Enter on the focused anchor does not submit or clear the composer.
+      await page
+        .context()
+        .route("https://example.com/**", (route) =>
+          route.fulfill({ status: 200, contentType: "text/html", body: "<title>Docs</title>" }),
+        );
+      await page.keyboard.type(
+        "See [docs](https://example.com) and [Open @src/App.tsx](https://example.com)",
+      );
+      const link = composer.locator("a.editor-markdown-link", { hasText: "docs" });
+      await expect(link).toBeVisible({ timeout: 10000 });
+      await expect(appChip).toBeVisible();
+      const popupPromise = page.waitForEvent("popup", { timeout: 2000 }).catch(() => null);
+      await link.focus();
+      await page.keyboard.press("Enter");
+      const popup = await popupPromise;
+      await popup?.close();
+      await expect(page.getByTestId("composer-submit-probe")).toContainText("Done **bol** []");
+      await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
     }
 
     expect(errors).toEqual([]);

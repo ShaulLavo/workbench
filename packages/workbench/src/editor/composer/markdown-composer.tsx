@@ -3,6 +3,7 @@ import {
   useEffectEvent,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,14 +15,14 @@ import {
 import { observeWorkbenchTheme, type ThemeVersionSource } from "../../tokens/index";
 import { cx } from "../../ui/index";
 import type { Editor } from "@singapore-editor/core/editor";
-import type { EditorPlugin, EditorPluginContext } from "@singapore-editor/core/extensions";
-import type { EditorTheme, InlineReplacementSpec } from "@singapore-editor/core/rendering";
+import type { EditorPlugin } from "@singapore-editor/core/extensions";
+import type { EditorTheme } from "@singapore-editor/core/rendering";
 import {
   createHighlightingPlugin,
   type HighlightingService,
   type HighlightingThemeSource,
 } from "@singapore-editor/highlighting";
-import { createMarkdownAuthoringPlugin, createMarkdownPreviewPlugin } from "@singapore-editor/markdown";
+import { createMarkdownAuthoringPlugin } from "@singapore-editor/markdown";
 import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@singapore-editor/react";
 import { buildWorkbenchEditorTheme } from "../utils/theme";
 import {
@@ -32,6 +33,12 @@ import {
   type ComposerSlashCommand,
   type ComposerTriggerMatch,
 } from "./mentions";
+import {
+  createComposerProjectionState,
+  createMarkdownProjectionPlugin,
+  isComposerEditorKeyTarget,
+  planVisualMarkerDelete,
+} from "./projection";
 
 export type ComposerPresentationMode = "source" | "reveal" | "visual";
 
@@ -104,66 +111,6 @@ function areKnownPathsEqual(
   return true;
 }
 
-function markReplacementNeverReveal(spec: InlineReplacementSpec): InlineReplacementSpec {
-  if (spec.reveal === "never") return spec;
-  return { ...spec, reveal: "never" };
-}
-
-function createVisualPluginContext(context: EditorPluginContext): EditorPluginContext {
-  return {
-    ...context,
-    registerInlineReplacementProvider(provider, options) {
-      return context.registerInlineReplacementProvider(
-        (replacementContext) => provider(replacementContext).map(markReplacementNeverReveal),
-        options,
-      );
-    },
-  };
-}
-
-function createMarkdownProjectionPlugin(mode: "reveal" | "visual"): EditorPlugin {
-  const preview = createMarkdownPreviewPlugin({ languageIds: ["markdown"] });
-  if (mode === "reveal") return preview;
-  return {
-    name: "workbench.composer.markdown-visual",
-    activate(context) {
-      return preview.activate(createVisualPluginContext(context));
-    },
-  };
-}
-
-function buildMentionReplacementSpecs(
-  text: string,
-  knownPaths: ReadonlySet<string> | undefined,
-): InlineReplacementSpec[] {
-  const mentions = findMentionRanges(text, knownPaths);
-  if (mentions.length === 0) return [];
-  return mentions.map((mention): InlineReplacementSpec => ({
-    id: `mention:${mention.start}:${mention.end}`,
-    key: `mention:${mention.path}:${mention.start}`,
-    startIndex: mention.start,
-    endIndex: mention.end,
-    text: mention.label,
-    kind: "mention",
-    className: "wb-composer-mention-chip",
-    reveal: "never",
-    atomic: true,
-    render(container, displayText) {
-      const chip = document.createElement("span");
-      chip.className = "wb-composer-mention-chip-inner";
-      chip.dataset.wbMentionChip = mention.path;
-      chip.textContent = displayText;
-      chip.title = mention.path;
-      container.replaceChildren(chip);
-      return {
-        dispose() {
-          container.replaceChildren();
-        },
-      };
-    },
-  }));
-}
-
 function parseDroppedPaths(dataTransfer: DataTransfer): readonly string[] {
   const custom = dataTransfer.getData("application/x-workbench-paths");
   if (custom) {
@@ -218,9 +165,11 @@ export function MarkdownComposer({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [dragOver, setDragOver] = useState(false);
 
+  const surfaceElRef = useRef<HTMLDivElement | null>(null);
   const historyIndexRef = useRef(-1);
   const draftBeforeHistoryRef = useRef("");
   const hasOnChangeRef = useRef(onChange !== undefined);
+  const [projectionState] = useState(createComposerProjectionState);
 
   const mentionList = mentionItems ?? EMPTY_MENTION_ITEMS;
   const candidateKnownPaths = useMemo<ReadonlySet<string> | undefined>(
@@ -244,15 +193,9 @@ export function MarkdownComposer({
   const knownPaths = knownPathsState.paths;
   const knownPathsVersion = knownPathsState.version;
 
-  const mentionCacheRef = useRef<{
-    snapshot: unknown;
-    knownPathsVersion: number;
-    specs: InlineReplacementSpec[];
-  }>({
-    snapshot: null,
-    knownPathsVersion: -1,
-    specs: [],
-  });
+  useLayoutEffect(() => {
+    projectionState.syncKnownPaths(knownPaths, knownPathsVersion);
+  }, [knownPaths, knownPathsVersion, projectionState]);
 
   const emitChange = useEffectEvent((text: string) => {
     onChange?.(text);
@@ -280,8 +223,8 @@ export function MarkdownComposer({
   );
   const authoringPlugin = useMemo<EditorPlugin>(() => createMarkdownAuthoringPlugin(), []);
   const projectionPlugin = useMemo<EditorPlugin | null>(
-    () => (presentation === "source" ? null : createMarkdownProjectionPlugin(presentation)),
-    [presentation],
+    () => (presentation === "source" ? null : createMarkdownProjectionPlugin(presentation, projectionState)),
+    [presentation, projectionState],
   );
   const plugins = useMemo<readonly EditorPlugin[]>(
     () =>
@@ -355,25 +298,13 @@ export function MarkdownComposer({
   // Disabled in "source" mode so raw Markdown and raw @path text are shown verbatim.
   useEffect(() => {
     if (!editor || !renderMentionChips) return;
-    editor.setInlineReplacementProvider(
-      ({ textSnapshot }) => {
-        const cache = mentionCacheRef.current;
-        if (cache.snapshot === textSnapshot && cache.knownPathsVersion === knownPathsVersion) {
-          return cache.specs;
-        }
-        const text = textSnapshot.readRange(0, textSnapshot.length);
-        const specs = buildMentionReplacementSpecs(text, knownPaths);
-        cache.snapshot = textSnapshot;
-        cache.knownPathsVersion = knownPathsVersion;
-        cache.specs = specs;
-        return specs;
-      },
-      { trigger: "edit" },
-    );
+    editor.setInlineReplacementProvider(({ textSnapshot }) => projectionState.getMentionSpecs(textSnapshot), {
+      trigger: "edit",
+    });
     return () => {
       editor.setInlineReplacementProvider(null);
     };
-  }, [editor, knownPaths, knownPathsVersion, renderMentionChips]);
+  }, [editor, knownPathsVersion, projectionState, renderMentionChips]);
 
   const filteredMentions = useMemo(() => {
     if (trigger?.kind !== "mention") return [];
@@ -557,10 +488,41 @@ export function MarkdownComposer({
     return false;
   }
 
+  function handleVisualDeleteKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
+    if (disabled || presentation !== "visual") return false;
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (event.key !== "Backspace" && event.key !== "Delete") return false;
+    const selections = editor?.getSelections?.();
+    if (!selections || selections.length !== 1) return false;
+    const primary = selections[0]!;
+    if (primary.anchorOffset !== primary.headOffset) return false;
+    const snap = controller.getTextSnapshot();
+    if (!snap) return false;
+    const direction = event.key === "Backspace" ? "backward" : "forward";
+    const plan = planVisualMarkerDelete(
+      snap,
+      projectionState.getVisualSpecs(snap),
+      primary.headOffset,
+      direction,
+    );
+    if (!plan) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (plan.from !== plan.to) {
+      commands.edit(
+        { from: plan.from, to: plan.to, text: "" },
+        { selection: { anchor: plan.selectionAnchor } },
+      );
+    }
+    return true;
+  }
+
   function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>): void {
     // IME composition guard: never submit or intercept popup keys while composing.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!isComposerEditorKeyTarget(event.target, surfaceElRef.current)) return;
     if (handlePopupKeyDown(event)) return;
+    if (handleVisualDeleteKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       event.stopPropagation();
@@ -592,6 +554,11 @@ export function MarkdownComposer({
     }
     onDropPaths?.(paths);
   }
+
+  const attachSurfaceRef = (element: HTMLDivElement | null) => {
+    surfaceElRef.current = element;
+    return editorMountRef(element);
+  };
 
   return (
     <div
@@ -653,7 +620,7 @@ export function MarkdownComposer({
       ) : null}
 
       <div className="wb-composer-editor-wrap" style={{ maxHeight: `${maxHeightPx}px` }}>
-        <div ref={editorMountRef} className="wb-composer-surface" data-testid="wb-composer-surface" />
+        <div ref={attachSurfaceRef} className="wb-composer-surface" data-testid="wb-composer-surface" />
         {isEmpty ? (
           <div className="wb-composer-placeholder" aria-hidden="true" data-testid="wb-composer-placeholder">
             {placeholder}

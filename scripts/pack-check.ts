@@ -351,9 +351,18 @@ const standaloneDir = path.join(tempRoot, "fixture-standalone");
 const minReactDir = path.join(tempRoot, "fixture-min-react");
 const iconsOnlyDir = path.join(tempRoot, "fixture-icons-only");
 const bareEditorDir = path.join(tempRoot, "fixture-bare-editor");
+const composerOnlyDir = path.join(tempRoot, "fixture-composer-only");
 const fullPeerDir = path.join(tempRoot, "fixture-full-peers");
 const fullRuntimeDir = path.join(tempRoot, "fixture-full-runtime");
-for (const dir of [standaloneDir, minReactDir, iconsOnlyDir, bareEditorDir, fullPeerDir, fullRuntimeDir]) {
+for (const dir of [
+  standaloneDir,
+  minReactDir,
+  iconsOnlyDir,
+  bareEditorDir,
+  composerOnlyDir,
+  fullPeerDir,
+  fullRuntimeDir,
+]) {
   mkdirSync(dir, { recursive: true });
 }
 
@@ -711,6 +720,54 @@ export function MinReactCheck(props: {
   if (existsSync(path.join(bareEditorDir, "node_modules/@singapore-editor/diff"))) {
     throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
+
+  // Fixture C2: Composer-only minimal peers (core, highlighting, markdown, react — no UI/diff/LSP/terminal peers)
+  writeFileSync(
+    path.join(composerOnlyDir, "package.json"),
+    JSON.stringify(
+      {
+        name: "pack-consumer-composer-only",
+        private: true,
+        type: "module",
+        dependencies: {
+          "@shaulavo/workbench": `file:${tarballPath}`,
+          "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
+          "@singapore-editor/core": catalogPin("@singapore-editor/core"),
+          "@singapore-editor/highlighting": catalogPin("@singapore-editor/highlighting"),
+          "@singapore-editor/markdown": catalogPin("@singapore-editor/markdown"),
+          "@singapore-editor/react": catalogPin("@singapore-editor/react"),
+          react: catalogPin("react"),
+          "react-dom": catalogPin("react-dom"),
+        },
+        devDependencies: {
+          "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
+          vite: catalogPin("vite"),
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  run("bun", ["install", "--linker=isolated"], composerOnlyDir);
+  for (const absent of [
+    "@base-ui/react",
+    "@dnd-kit/core",
+    "@dnd-kit/sortable",
+    "@dnd-kit/utilities",
+    "@singapore-editor/find",
+    "@singapore-editor/gutters",
+    "@singapore-editor/lsp",
+    "@singapore-editor/lsp-plugin",
+    "@singapore-editor/plugin-ui",
+    "ghostty-webgpu",
+  ]) {
+    if (findPhysicalPackageDirs(path.join(composerOnlyDir, "node_modules"), absent).size !== 0) {
+      throw new Error(`Composer-only fixture unexpectedly installed ${absent}`);
+    }
+  }
+  if (existsSync(path.join(composerOnlyDir, "node_modules/@singapore-editor/diff"))) {
+    throw new Error("Composer-only fixture unexpectedly exposed @singapore-editor/diff at top level");
+  }
   // Fixture D: Full consumer at the declared peer floor, with Tailwind v4.
   const fullRuntimeManifest = {
     name: "pack-consumer-full-peers",
@@ -762,6 +819,7 @@ export function MinReactCheck(props: {
   }
 
   verifyDomFreeImports(bareEditorDir, ["@shaulavo/workbench/editor"]);
+  verifyDomFreeImports(composerOnlyDir, ["@shaulavo/workbench/editor/composer"]);
   verifyDomFreeImports(fullPeerDir, ALL_JS_SUBPATHS);
 
   // Gate 2d: Full import inventory typecheck against the published entry points
@@ -960,6 +1018,7 @@ export const allConsumerValues = [
     minReactDir,
     iconsOnlyDir,
     bareEditorDir,
+    composerOnlyDir,
     fullPeerDir,
   });
 
