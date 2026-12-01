@@ -38,6 +38,7 @@ import {
   createMarkdownProjectionPlugin,
   isComposerEditorKeyTarget,
   planVisualMarkerDelete,
+  planVisualSelectionDelete,
 } from "./projection";
 
 export type ComposerPresentationMode = "source" | "reveal" | "visual";
@@ -495,22 +496,28 @@ export function MarkdownComposer({
     const selections = editor?.getSelections?.();
     if (!selections || selections.length !== 1) return false;
     const primary = selections[0]!;
-    if (primary.anchorOffset !== primary.headOffset) return false;
     const snap = controller.getTextSnapshot();
     if (!snap) return false;
+    const visualSpecs = projectionState.getVisualSpecs(snap);
+    const mentionSpecs = projectionState.getMentionSpecs(snap);
     const direction = event.key === "Backspace" ? "backward" : "forward";
-    const plan = planVisualMarkerDelete(
-      snap,
-      projectionState.getVisualSpecs(snap),
-      primary.headOffset,
-      direction,
-    );
+    const plan =
+      primary.anchorOffset === primary.headOffset
+        ? planVisualMarkerDelete(snap, visualSpecs, mentionSpecs, primary.headOffset, direction)
+        : planVisualSelectionDelete(
+            snap,
+            visualSpecs,
+            mentionSpecs,
+            primary.anchorOffset,
+            primary.headOffset,
+            direction,
+          );
     if (!plan) return false;
     event.preventDefault();
     event.stopPropagation();
-    if (plan.from !== plan.to) {
+    if (plan.from !== plan.to || plan.text.length > 0) {
       commands.edit(
-        { from: plan.from, to: plan.to, text: "" },
+        { from: plan.from, to: plan.to, text: plan.text },
         { selection: { anchor: plan.selectionAnchor } },
       );
     }

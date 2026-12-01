@@ -139,6 +139,11 @@ vi.mock("@singapore-editor/react", () => ({
 }));
 
 import { MarkdownComposer, type MarkdownComposerHandle } from "../composer/markdown-composer";
+import {
+  buildMentionReplacementSpecs,
+  planVisualMarkerDelete,
+  planVisualSelectionDelete,
+} from "../composer/projection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -791,5 +796,159 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       );
     });
     expect(editorRec.text).toBe("Done **bol**");
+  });
+
+  it("handles nested visual delimiters, atomic mentions inside formatting, and non-collapsed visual selections without corrupting markup", () => {
+    // 1. Nested **bold *italics***: Backspace at the end deletes "s", leaving **bold *italic***.
+    const nested = "Done **bold *italics***";
+    const nestedSnap = createStringTextSnapshot(nested);
+    const nestedSpecs = [
+      {
+        id: "m1",
+        startIndex: 5,
+        endIndex: 7,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+      {
+        id: "m2",
+        startIndex: 21,
+        endIndex: 23,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+      {
+        id: "m3",
+        startIndex: 12,
+        endIndex: 13,
+        text: "",
+        kind: "marker",
+        groupId: "em",
+        reveal: "never" as const,
+      },
+      {
+        id: "m4",
+        startIndex: 20,
+        endIndex: 21,
+        text: "",
+        kind: "marker",
+        groupId: "em",
+        reveal: "never" as const,
+      },
+    ];
+    const nestedPlan = planVisualMarkerDelete(nestedSnap, nestedSpecs, [], nested.length, "backward");
+    expect(nestedPlan).toEqual({ from: 19, to: 20, text: "", selectionAnchor: 19 });
+    expect(nested.slice(0, nestedPlan!.from) + nestedPlan!.text + nested.slice(nestedPlan!.to)).toBe(
+      "Done **bold *italic***",
+    );
+
+    // 2. Atomic mention inside **Look @[src/App.tsx]**: Backspace at end removes the entire mention atomically.
+    const withMention = "Done **Look @[src/App.tsx]**";
+    const mentionSnap = createStringTextSnapshot(withMention);
+    const mentionSpecs = buildMentionReplacementSpecs(withMention, new Set(["src/App.tsx"]));
+    const boldMentionSpecs = [
+      {
+        id: "m1",
+        startIndex: 5,
+        endIndex: 7,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+      {
+        id: "m2",
+        startIndex: 26,
+        endIndex: 28,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+    ];
+    const mentionPlan = planVisualMarkerDelete(
+      mentionSnap,
+      boldMentionSpecs,
+      mentionSpecs,
+      withMention.length,
+      "backward",
+    );
+    expect(mentionPlan).toEqual({ from: 11, to: 28, text: "** ", selectionAnchor: 14 });
+    expect(
+      withMention.slice(0, mentionPlan!.from) + mentionPlan!.text + withMention.slice(mentionPlan!.to),
+    ).toBe("Done **Look** ");
+
+    // 3. Single visible character inside **a**: Backspace cleans up the emptied **...** pair too.
+    const soleChar = "Done **a**";
+    const soleSnap = createStringTextSnapshot(soleChar);
+    const soleBoldSpecs = [
+      {
+        id: "m1",
+        startIndex: 5,
+        endIndex: 7,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+      {
+        id: "m2",
+        startIndex: 8,
+        endIndex: 10,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+    ];
+    const solePlan = planVisualMarkerDelete(soleSnap, soleBoldSpecs, [], soleChar.length, "backward");
+    expect(solePlan).toEqual({ from: 5, to: 10, text: "", selectionAnchor: 5 });
+    expect(soleChar.slice(0, solePlan!.from) + soleChar.slice(solePlan!.to)).toBe("Done ");
+
+    // 4. Non-collapsed Shift+ArrowLeft selection at end of Done **bold** preserves the closing **.
+    const boldText = "Done **bold**";
+    const boldSnap = createStringTextSnapshot(boldText);
+    const boldSpecs = [
+      {
+        id: "m1",
+        startIndex: 5,
+        endIndex: 7,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+      {
+        id: "m2",
+        startIndex: 11,
+        endIndex: 13,
+        text: "",
+        kind: "marker",
+        groupId: "strong",
+        reveal: "never" as const,
+      },
+    ];
+    const selPlan = planVisualSelectionDelete(boldSnap, boldSpecs, [], 13, 10, "backward");
+    expect(selPlan).toEqual({ from: 10, to: 11, text: "", selectionAnchor: 10 });
+    expect(boldText.slice(0, selPlan!.from) + selPlan!.text + boldText.slice(selPlan!.to)).toBe(
+      "Done **bol**",
+    );
+
+    // 4b. Selection wholly inside a hidden closing marker ([12, 13)) never produces an inverted range.
+    const hiddenOnlyPlan = planVisualSelectionDelete(boldSnap, boldSpecs, [], 13, 12, "backward");
+    expect(hiddenOnlyPlan).toEqual({ from: 10, to: 11, text: "", selectionAnchor: 10 });
+
+    // 5. Cross-boundary selection across Done **bold** tail preserves closing ** cleanly.
+    const crossText = "Done **bold** tail";
+    const crossSnap = createStringTextSnapshot(crossText);
+    const crossPlan = planVisualSelectionDelete(crossSnap, boldSpecs, [], 9, 16);
+    expect(crossPlan).toEqual({ from: 9, to: 16, text: "**", selectionAnchor: 9 });
+    expect(crossText.slice(0, crossPlan!.from) + crossPlan!.text + crossText.slice(crossPlan!.to)).toBe(
+      "Done **bo**il",
+    );
   });
 });

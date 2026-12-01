@@ -9,6 +9,7 @@ const EMPTY_REPLACEMENT_SPECS: readonly InlineReplacementSpec[] = [];
 export interface VisualDeletePlan {
   readonly from: number;
   readonly to: number;
+  readonly text: string;
   readonly selectionAnchor: number;
 }
 
@@ -17,6 +18,11 @@ export interface ComposerProjectionState {
   getMentionSpecs(textSnapshot: TextReadSnapshot): readonly InlineReplacementSpec[];
   recordVisualSpecs(textSnapshot: unknown, specs: readonly InlineReplacementSpec[]): void;
   getVisualSpecs(textSnapshot: unknown): readonly InlineReplacementSpec[];
+}
+
+interface PairedHiddenGroup {
+  readonly opening: InlineReplacementSpec;
+  readonly closing: InlineReplacementSpec;
 }
 
 export function buildMentionReplacementSpecs(
@@ -180,166 +186,368 @@ function isPairedHiddenKind(kind: string | undefined): boolean {
   return kind === "marker" || kind === "link-marker" || kind === "link-target";
 }
 
-function findPairedGroupBounds(
-  specs: readonly InlineReplacementSpec[],
-  groupId: string,
-): { readonly opening: InlineReplacementSpec; readonly closing: InlineReplacementSpec } | null {
-  let opening: InlineReplacementSpec | null = null;
-  let closing: InlineReplacementSpec | null = null;
-  for (const candidate of specs) {
-    if (candidate.groupId !== groupId || candidate.text.length !== 0) continue;
-    if (!opening || candidate.startIndex < opening.startIndex) opening = candidate;
-    if (!closing || candidate.endIndex > closing.endIndex) closing = candidate;
-  }
-  if (!opening || !closing || opening === closing) return null;
-  return { opening, closing };
-}
-
-function planBackwardPairedDelete(
-  textSnapshot: TextReadSnapshot,
-  opening: InlineReplacementSpec,
-  closing: InlineReplacementSpec,
-): VisualDeletePlan {
-  if (closing.startIndex <= opening.endIndex) {
-    return { from: opening.startIndex, to: closing.endIndex, selectionAnchor: opening.startIndex };
-  }
-  const deleteFrom = previousCharStart(textSnapshot, closing.startIndex);
-  if (deleteFrom <= opening.endIndex) {
-    return { from: opening.startIndex, to: closing.endIndex, selectionAnchor: opening.startIndex };
-  }
-  return { from: deleteFrom, to: closing.startIndex, selectionAnchor: deleteFrom };
-}
-
-function planForwardPairedDelete(
-  textSnapshot: TextReadSnapshot,
-  opening: InlineReplacementSpec,
-  closing: InlineReplacementSpec,
-): VisualDeletePlan {
-  if (closing.startIndex <= opening.endIndex) {
-    return { from: opening.startIndex, to: closing.endIndex, selectionAnchor: opening.startIndex };
-  }
-  const deleteTo = nextCharEnd(textSnapshot, opening.endIndex);
-  if (deleteTo >= closing.startIndex) {
-    return { from: opening.startIndex, to: closing.endIndex, selectionAnchor: opening.startIndex };
-  }
-  return { from: opening.endIndex, to: deleteTo, selectionAnchor: opening.endIndex };
-}
-
-function findPairEmptiedByDelete(
-  specs: readonly InlineReplacementSpec[],
-  deleteFrom: number,
-  deleteTo: number,
-): VisualDeletePlan | null {
+function collectPairedGroups(specs: readonly InlineReplacementSpec[]): readonly PairedHiddenGroup[] {
+  const bounds = new Map<string, { opening: InlineReplacementSpec; closing: InlineReplacementSpec }>();
   for (const spec of specs) {
     if (!isPairedHiddenKind(spec.kind) || spec.text.length !== 0 || spec.groupId === undefined) continue;
-    if (spec.startIndex !== deleteTo) continue;
-    const pair = findPairedGroupBounds(specs, spec.groupId);
-    if (!pair || pair.closing !== spec) continue;
-    if (pair.opening.endIndex === deleteFrom) {
-      return {
-        from: pair.opening.startIndex,
-        to: pair.closing.endIndex,
-        selectionAnchor: pair.opening.startIndex,
-      };
+    const existing = bounds.get(spec.groupId);
+    if (!existing) {
+      bounds.set(spec.groupId, { opening: spec, closing: spec });
+      continue;
+    }
+    if (spec.startIndex < existing.opening.startIndex) existing.opening = spec;
+    if (spec.endIndex > existing.closing.endIndex) existing.closing = spec;
+  }
+  const result: PairedHiddenGroup[] = [];
+  for (const pair of bounds.values()) {
+    if (pair.opening !== pair.closing) result.push(pair);
+  }
+  return result;
+}
+
+function expandOverEmptiedPairs(
+  groups: readonly PairedHiddenGroup[],
+  initialFrom: number,
+  initialTo: number,
+): { readonly from: number; readonly to: number } {
+  let from = initialFrom;
+  let to = initialTo;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const { opening, closing } of groups) {
+      if (from > opening.endIndex || to < closing.startIndex) continue;
+      const nextFrom = Math.min(from, opening.startIndex);
+      const nextTo = Math.max(to, closing.endIndex);
+      if (nextFrom === from && nextTo === to) continue;
+      from = nextFrom;
+      to = nextTo;
+      changed = true;
     }
   }
-  return null;
+  return { from, to };
 }
 
-function planBackwardPairedEdge(
-  textSnapshot: TextReadSnapshot,
-  specs: readonly InlineReplacementSpec[],
-  hiddenBefore: InlineReplacementSpec,
-): VisualDeletePlan | null {
-  if (!isPairedHiddenKind(hiddenBefore.kind) || hiddenBefore.groupId === undefined) return null;
-  const pair = findPairedGroupBounds(specs, hiddenBefore.groupId);
-  if (!pair) return null;
-  if (pair.closing === hiddenBefore) {
-    return planBackwardPairedDelete(textSnapshot, pair.opening, pair.closing);
+function skipHiddenBackward(markers: readonly InlineReplacementSpec[], initialPos: number): number {
+  let pos = initialPos;
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const marker of markers) {
+      if (marker.endIndex !== pos) continue;
+      pos = marker.startIndex;
+      moved = true;
+    }
   }
-  if (pair.opening !== hiddenBefore) return null;
-  if (pair.opening.startIndex <= 0) return { from: 0, to: 0, selectionAnchor: pair.opening.endIndex };
-  const deleteFrom = previousCharStart(textSnapshot, pair.opening.startIndex);
-  return { from: deleteFrom, to: pair.opening.startIndex, selectionAnchor: deleteFrom };
+  return pos;
 }
 
-function planForwardPairedEdge(
-  textSnapshot: TextReadSnapshot,
-  specs: readonly InlineReplacementSpec[],
-  hiddenAfter: InlineReplacementSpec,
-): VisualDeletePlan | null {
-  if (!isPairedHiddenKind(hiddenAfter.kind) || hiddenAfter.groupId === undefined) return null;
-  const pair = findPairedGroupBounds(specs, hiddenAfter.groupId);
-  if (!pair) return null;
-  if (pair.opening === hiddenAfter) {
-    return planForwardPairedDelete(textSnapshot, pair.opening, pair.closing);
+function skipHiddenForward(markers: readonly InlineReplacementSpec[], initialPos: number): number {
+  let pos = initialPos;
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const marker of markers) {
+      if (marker.startIndex !== pos) continue;
+      pos = marker.endIndex;
+      moved = true;
+    }
   }
-  if (pair.closing !== hiddenAfter) return null;
-  if (pair.closing.endIndex >= textSnapshot.length) {
+  return pos;
+}
+
+function atomicEndingAt(
+  mentions: readonly InlineReplacementSpec[],
+  offset: number,
+): InlineReplacementSpec | undefined {
+  return mentions.find((spec) => spec.atomic === true && spec.endIndex === offset);
+}
+
+function atomicStartingAt(
+  mentions: readonly InlineReplacementSpec[],
+  offset: number,
+): InlineReplacementSpec | undefined {
+  return mentions.find((spec) => spec.atomic === true && spec.startIndex === offset);
+}
+
+function visibleUnitBackward(
+  textSnapshot: TextReadSnapshot,
+  mentions: readonly InlineReplacementSpec[],
+  endOffset: number,
+): { readonly from: number; readonly to: number } {
+  const atomic = atomicEndingAt(mentions, endOffset);
+  if (atomic) return { from: atomic.startIndex, to: atomic.endIndex };
+  return { from: previousCharStart(textSnapshot, endOffset), to: endOffset };
+}
+
+function visibleUnitForward(
+  textSnapshot: TextReadSnapshot,
+  mentions: readonly InlineReplacementSpec[],
+  startOffset: number,
+): { readonly from: number; readonly to: number } {
+  const atomic = atomicStartingAt(mentions, startOffset);
+  if (atomic) return { from: atomic.startIndex, to: atomic.endIndex };
+  return { from: startOffset, to: nextCharEnd(textSnapshot, startOffset) };
+}
+
+function isFlankingDelimiterMarker(textSnapshot: TextReadSnapshot, opening: InlineReplacementSpec): boolean {
+  if (opening.kind !== "marker" || opening.endIndex <= opening.startIndex) return false;
+  const ch = textSnapshot.readRange(opening.startIndex, opening.startIndex + 1);
+  return ch === "*" || ch === "_" || ch === "~";
+}
+
+function trimTrailingInlineSpace(textSnapshot: TextReadSnapshot, start: number, end: number): number {
+  let pos = end;
+  while (pos > start) {
+    const ch = textSnapshot.readRange(pos - 1, pos);
+    if (ch !== " " && ch !== "\t") break;
+    pos -= 1;
+  }
+  return pos;
+}
+
+function preserveClosingFlankingDelimiter(
+  textSnapshot: TextReadSnapshot,
+  groups: readonly PairedHiddenGroup[],
+  from: number,
+  to: number,
+): VisualDeletePlan | null {
+  for (const { opening, closing } of groups) {
+    if (closing.startIndex !== to || opening.endIndex >= from) continue;
+    if (!isFlankingDelimiterMarker(textSnapshot, opening)) continue;
+    const trimmedEnd = trimTrailingInlineSpace(textSnapshot, opening.endIndex, from);
+    if (trimmedEnd === from) continue;
+    if (trimmedEnd === opening.endIndex) {
+      return {
+        from: opening.startIndex,
+        to: closing.endIndex,
+        text: "",
+        selectionAnchor: opening.startIndex,
+      };
+    }
+    const trailingSpace = textSnapshot.readRange(trimmedEnd, from);
+    const closingDelim = textSnapshot.readRange(closing.startIndex, closing.endIndex);
+    const replacement = `${closingDelim}${trailingSpace}`;
     return {
-      from: pair.closing.startIndex,
-      to: pair.closing.startIndex,
-      selectionAnchor: pair.closing.startIndex,
+      from: trimmedEnd,
+      to: closing.endIndex,
+      text: replacement,
+      selectionAnchor: trimmedEnd + replacement.length,
     };
   }
-  const deleteTo = nextCharEnd(textSnapshot, pair.closing.endIndex);
-  return { from: pair.closing.endIndex, to: deleteTo, selectionAnchor: pair.closing.endIndex };
+  return null;
 }
 
 function planVisualBackwardDelete(
   textSnapshot: TextReadSnapshot,
   specs: readonly InlineReplacementSpec[],
+  mentions: readonly InlineReplacementSpec[],
   caret: number,
 ): VisualDeletePlan | null {
   if (caret <= 0) return null;
-  const hiddenBefore = specs.find((spec) => spec.text.length === 0 && spec.endIndex === caret);
-  if (!hiddenBefore) {
-    const deleteFrom = previousCharStart(textSnapshot, caret);
-    return findPairEmptiedByDelete(specs, deleteFrom, caret);
+  const groups = collectPairedGroups(specs);
+  const openings = groups.map((group) => group.opening);
+  const closings = groups.map((group) => group.closing);
+
+  const afterSkipClosings = skipHiddenBackward(closings, caret);
+  const afterSkipOpenings = skipHiddenBackward(openings, afterSkipClosings);
+  if (afterSkipOpenings <= 0) {
+    if (afterSkipOpenings === caret) return null;
+    return { from: 0, to: 0, text: "", selectionAnchor: caret };
   }
-  const pairedPlan = planBackwardPairedEdge(textSnapshot, specs, hiddenBefore);
-  if (pairedPlan) return pairedPlan;
-  return {
-    from: hiddenBefore.startIndex,
-    to: hiddenBefore.endIndex,
-    selectionAnchor: hiddenBefore.startIndex,
-  };
+
+  const standaloneHidden = specs.find(
+    (spec) => spec.text.length === 0 && !isPairedHiddenKind(spec.kind) && spec.endIndex === afterSkipOpenings,
+  );
+  if (standaloneHidden) {
+    return {
+      from: standaloneHidden.startIndex,
+      to: standaloneHidden.endIndex,
+      text: "",
+      selectionAnchor: standaloneHidden.startIndex,
+    };
+  }
+
+  const unit = visibleUnitBackward(textSnapshot, mentions, afterSkipOpenings);
+  const expanded = expandOverEmptiedPairs(groups, unit.from, unit.to);
+  const flankingPlan = preserveClosingFlankingDelimiter(textSnapshot, groups, expanded.from, expanded.to);
+  if (flankingPlan) return flankingPlan;
+  if (afterSkipOpenings === caret && expanded.from === unit.from && expanded.to === unit.to) {
+    return null;
+  }
+  return { from: expanded.from, to: expanded.to, text: "", selectionAnchor: expanded.from };
 }
 
 function planVisualForwardDelete(
   textSnapshot: TextReadSnapshot,
   specs: readonly InlineReplacementSpec[],
+  mentions: readonly InlineReplacementSpec[],
   caret: number,
 ): VisualDeletePlan | null {
   if (caret >= textSnapshot.length) return null;
-  const hiddenAfter = specs.find((spec) => spec.text.length === 0 && spec.startIndex === caret);
-  if (!hiddenAfter) {
-    const deleteTo = nextCharEnd(textSnapshot, caret);
-    return findPairEmptiedByDelete(specs, caret, deleteTo);
+  const groups = collectPairedGroups(specs);
+  const openings = groups.map((group) => group.opening);
+  const closings = groups.map((group) => group.closing);
+
+  const afterSkipOpenings = skipHiddenForward(openings, caret);
+  const afterSkipClosings = skipHiddenForward(closings, afterSkipOpenings);
+  if (afterSkipClosings >= textSnapshot.length) {
+    if (afterSkipClosings === caret) return null;
+    return { from: caret, to: caret, text: "", selectionAnchor: caret };
   }
-  const pairedPlan = planForwardPairedEdge(textSnapshot, specs, hiddenAfter);
-  if (pairedPlan) return pairedPlan;
-  return {
-    from: hiddenAfter.startIndex,
-    to: hiddenAfter.endIndex,
-    selectionAnchor: hiddenAfter.startIndex,
-  };
+
+  const standaloneHidden = specs.find(
+    (spec) =>
+      spec.text.length === 0 && !isPairedHiddenKind(spec.kind) && spec.startIndex === afterSkipClosings,
+  );
+  if (standaloneHidden) {
+    return {
+      from: standaloneHidden.startIndex,
+      to: standaloneHidden.endIndex,
+      text: "",
+      selectionAnchor: standaloneHidden.startIndex,
+    };
+  }
+
+  const unit = visibleUnitForward(textSnapshot, mentions, afterSkipClosings);
+  const expanded = expandOverEmptiedPairs(groups, unit.from, unit.to);
+  if (afterSkipClosings === caret && expanded.from === unit.from && expanded.to === unit.to) {
+    return null;
+  }
+  return { from: expanded.from, to: expanded.to, text: "", selectionAnchor: expanded.from };
 }
 
 /**
- * Plans a Backspace/Delete edit in visual Markdown mode so deleting next to invisible delimiters
- * removes the adjacent visible character (or cleanly removes an emptied paired construct) instead
- * of corrupting hidden Markdown syntax.
+ * Plans a collapsed Backspace/Delete edit in visual Markdown mode so deleting next to invisible
+ * delimiters walks past nested markers, preserves atomic `@file` mentions, and cleans up emptied
+ * paired constructs instead of corrupting hidden Markdown syntax.
  */
 export function planVisualMarkerDelete(
   textSnapshot: TextReadSnapshot,
   specs: readonly InlineReplacementSpec[],
+  mentions: readonly InlineReplacementSpec[],
   caret: number,
   direction: "backward" | "forward",
 ): VisualDeletePlan | null {
   if (specs.length === 0) return null;
-  if (direction === "backward") return planVisualBackwardDelete(textSnapshot, specs, caret);
-  return planVisualForwardDelete(textSnapshot, specs, caret);
+  if (direction === "backward") return planVisualBackwardDelete(textSnapshot, specs, mentions, caret);
+  return planVisualForwardDelete(textSnapshot, specs, mentions, caret);
+}
+
+function widenSelectionOverAtomics(
+  mentions: readonly InlineReplacementSpec[],
+  initialFrom: number,
+  initialTo: number,
+): { readonly from: number; readonly to: number } {
+  let from = initialFrom;
+  let to = initialTo;
+  for (const mention of mentions) {
+    if (mention.atomic !== true) continue;
+    if (mention.startIndex >= to || mention.endIndex <= from) continue;
+    from = Math.min(from, mention.startIndex);
+    to = Math.max(to, mention.endIndex);
+  }
+  return { from, to };
+}
+
+function trimBoundaryGroup(
+  group: PairedHiddenGroup,
+  from: number,
+  to: number,
+): { readonly from: number; readonly to: number; readonly changed: boolean } {
+  const { opening, closing } = group;
+  let nextFrom = from;
+  let nextTo = to;
+  if (opening.endIndex < nextFrom && closing.startIndex < nextTo && closing.endIndex >= nextTo) {
+    nextTo = Math.max(nextFrom, closing.startIndex);
+  }
+  if (closing.startIndex > nextTo && opening.startIndex <= nextFrom && opening.endIndex > nextFrom) {
+    nextFrom = Math.min(nextTo, opening.endIndex);
+  }
+  return { from: nextFrom, to: nextTo, changed: nextFrom !== from || nextTo !== to };
+}
+
+function trimUnmatchedBoundaryMarkers(
+  groups: readonly PairedHiddenGroup[],
+  initialFrom: number,
+  initialTo: number,
+): { readonly from: number; readonly to: number } {
+  let from = initialFrom;
+  let to = initialTo;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const group of groups) {
+      const step = trimBoundaryGroup(group, from, to);
+      if (!step.changed) continue;
+      from = step.from;
+      to = step.to;
+      changed = true;
+    }
+  }
+  return { from, to };
+}
+
+function collectCrossedUnmatchedMarkers(
+  groups: readonly PairedHiddenGroup[],
+  from: number,
+  to: number,
+): readonly InlineReplacementSpec[] {
+  const surviving: InlineReplacementSpec[] = [];
+  for (const { opening, closing } of groups) {
+    const openingCrossed = opening.startIndex < to && opening.endIndex > from;
+    const closingCrossed = closing.startIndex < to && closing.endIndex > from;
+    if (openingCrossed === closingCrossed) continue;
+    surviving.push(openingCrossed ? opening : closing);
+  }
+  surviving.sort((left, right) => left.startIndex - right.startIndex);
+  return surviving;
+}
+
+/**
+ * Plans a non-collapsed selection delete in visual Markdown mode so deleting visible selected text
+ * (e.g. `Shift+ArrowLeft` at the end of `Done **bold**`) preserves unmatched hidden delimiters and
+ * cleans up any paired construct whose visible contents are completely deleted.
+ */
+export function planVisualSelectionDelete(
+  textSnapshot: TextReadSnapshot,
+  specs: readonly InlineReplacementSpec[],
+  mentions: readonly InlineReplacementSpec[],
+  anchor: number,
+  head: number,
+  direction: "backward" | "forward" = "backward",
+): VisualDeletePlan | null {
+  if (specs.length === 0 || anchor === head) return null;
+  const rawFrom = Math.min(anchor, head);
+  const rawTo = Math.max(anchor, head);
+  const groups = collectPairedGroups(specs);
+  if (groups.length === 0) return null;
+
+  const atomicRange = widenSelectionOverAtomics(mentions, rawFrom, rawTo);
+  const expanded = expandOverEmptiedPairs(groups, atomicRange.from, atomicRange.to);
+  const trimmed = trimUnmatchedBoundaryMarkers(groups, expanded.from, expanded.to);
+  if (trimmed.from >= trimmed.to) {
+    const caret = direction === "backward" ? rawTo : rawFrom;
+    return planVisualMarkerDelete(textSnapshot, specs, mentions, caret, direction);
+  }
+  const surviving = collectCrossedUnmatchedMarkers(groups, trimmed.from, trimmed.to);
+  const replacementText = surviving
+    .map((marker) => textSnapshot.readRange(marker.startIndex, marker.endIndex))
+    .join("");
+
+  if (replacementText.length === 0) {
+    const flankingPlan = preserveClosingFlankingDelimiter(textSnapshot, groups, trimmed.from, trimmed.to);
+    if (flankingPlan) return flankingPlan;
+  }
+  if (trimmed.from === rawFrom && trimmed.to === rawTo && replacementText.length === 0) {
+    return null;
+  }
+  return {
+    from: trimmed.from,
+    to: trimmed.to,
+    text: replacementText,
+    selectionAnchor: trimmed.from,
+  };
 }
 
 /**
