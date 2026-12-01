@@ -965,6 +965,29 @@ describe("@shaulavo/workbench-editor", () => {
     expect(draft.buffer.getHistoryGraph().nodes.length).toBe(1);
   });
 
+  it("completes a nonempty disk reload consistently if history cleanup is declined after text replacement", async () => {
+    const { adapter, disk, notify, put } = createEditorDisk("original");
+    const draft = seedDocumentDraft(adapter, "a.ts", disk());
+    replaceDraft(draft, "mine");
+    put("theirs is longer");
+    notify("a.ts");
+    const conflict = draft.conflict!;
+    const selection = createSelectionSet([createAnchorSelection(draft.buffer.getSnapshot(), 0, 0)]);
+    const declined = draft.buffer.applyEdits(selection, []);
+    const clearHistorySpy = vi.spyOn(draft.buffer, "clearHistory").mockReturnValueOnce(declined);
+
+    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+      status: "reloaded",
+    });
+    clearHistorySpy.mockRestore();
+    expect(draft.error).toBeUndefined();
+    expect(draft.conflict).toBeUndefined();
+    expect(draft.revision).toBe("2");
+    expect(draft.byteLength).toBe(utf8ByteLength("theirs is longer"));
+    expect(draft.buffer.isDirty()).toBe(false);
+    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs is longer");
+  });
+
   it("tracks exact UTF-8 byte lengths across non-ASCII and split/joined UTF-16 surrogate pairs without materializeFullText", () => {
     const encoder = new TextEncoder();
     const adapter: EditorDocumentAdapter = {
