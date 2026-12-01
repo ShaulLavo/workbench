@@ -8,7 +8,7 @@ MIT React 19 workbench UI library with a layout shell, icons, file tree, Ghostty
 bun add @shaulavo/workbench react react-dom @base-ui/react
 ```
 
-Install additional peers for the subpaths you import, including `@dnd-kit/*`, `ghostty-webgpu`, and `@singapore-editor/*`.
+Install additional peers for the subpaths you import, including `@dnd-kit/*`, `ghostty-webgpu`, and `@singapore-editor/*` (`./editor/composer` requires `@singapore-editor/core`, `@singapore-editor/highlighting`, `@singapore-editor/markdown`, and `@singapore-editor/react`).
 
 ## Usage
 

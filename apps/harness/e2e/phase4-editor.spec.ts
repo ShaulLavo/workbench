@@ -226,6 +226,38 @@ function paintedSyntaxRanges(host: Element, color: string): string[] {
   return ranges;
 }
 
+async function probeComposerHeadingResize(composerEl: HTMLElement): Promise<{
+  readonly widthChanged: boolean;
+  readonly stillConnected: boolean;
+  readonly mutations: readonly string[];
+}> {
+  const headingEl = composerEl.querySelector<HTMLElement>('[role="heading"][aria-level="1"]');
+  const surfaceEl = composerEl.querySelector<HTMLElement>('[data-testid="wb-composer-surface"]');
+  if (!headingEl || !surfaceEl) {
+    return { widthChanged: false, stillConnected: false, mutations: ["missing-elements"] };
+  }
+  const beforeWidth = surfaceEl.getBoundingClientRect().width;
+  const records: string[] = [];
+  const observer = new MutationObserver((list) => {
+    records.push(
+      ...list.map(
+        (mutation) =>
+          `${mutation.attributeName}:${headingEl.getAttribute(mutation.attributeName ?? "") ?? ""}`,
+      ),
+    );
+  });
+  observer.observe(headingEl, { attributes: true, attributeFilter: ["aria-label", "id"] });
+  const previousWidth = composerEl.style.width;
+  composerEl.style.width = `${Math.max(220, Math.round(beforeWidth) - 120)}px`;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const resizedWidth = surfaceEl.getBoundingClientRect().width;
+  const stillConnected = headingEl.isConnected;
+  composerEl.style.width = previousWidth;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  observer.disconnect();
+  return { widthChanged: resizedWidth < beforeWidth - 20, stillConnected, mutations: records };
+}
+
 test("paints TSX and SCSS syntax with an imported VS Code theme", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "Computed highlight pseudo-element colors are checked in Chromium");
 
@@ -408,10 +440,21 @@ for (const host of [
     const messageInput = composer.getByLabel("Message");
     await expect(messageInput).toBeAttached();
 
-    // Focus composer, type @app -> mention popup opens -> Enter inserts atomic @src/App.tsx chip.
+    // Focus composer, type @app -> mention popup opens; focusing an option and pressing Escape dismisses it.
     await composer.getByTestId("wb-composer-surface").click();
     await page.keyboard.type("Inspect @app");
-    await expect(page.getByTestId("wb-composer-mention-menu")).toBeVisible();
+    const mentionMenu = page.getByTestId("wb-composer-mention-menu");
+    await expect(mentionMenu).toBeVisible();
+    const firstMentionOption = mentionMenu.locator('[role="option"]').first();
+    await firstMentionOption.focus();
+    await expect(firstMentionOption).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(mentionMenu).toHaveCount(0);
+
+    // Re-open mention popup and press Enter to insert atomic @src/App.tsx chip.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("p");
+    await expect(mentionMenu).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(composer.locator('[data-wb-mention-chip="src/App.tsx"]')).toBeVisible();
 
@@ -440,12 +483,18 @@ for (const host of [
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("composer-command-probe")).toContainText("fix");
 
-    // IME composition Enter must NOT submit the prompt.
-    await composer.evaluate((el) => {
-      el.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
-      );
+    // IME composition Enter on the editor input must NOT submit or prevent default.
+    const imeDefaultPrevented = await messageInput.evaluate((el) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
     });
+    expect(imeDefaultPrevented).toBe(false);
     await expect(page.getByTestId("composer-submit-probe")).toContainText("submitted: none");
 
     // Submit prompt on Enter -> emits both tricky mention paths intact and clears composer.
@@ -455,9 +504,205 @@ for (const host of [
     );
     await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
 
+    if (testInfo.project.name !== "webkit-touch") {
+      // Presentation mode switching: reveal -> visual -> source -> reveal toggles Markdown projection and @file chips.
+      const surface = composer.getByTestId("wb-composer-surface");
+      await surface.click();
+      await page.keyboard.type("# Heading");
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("Check **bold** and @app");
+      await expect(page.getByTestId("wb-composer-mention-menu")).toBeVisible();
+      await page.keyboard.press("Enter");
+
+      const headingRow = composer.locator('[role="heading"][aria-level="1"]');
+      const appChip = composer.locator('[data-wb-mention-chip="src/App.tsx"]');
+
+      // In reveal mode with caret at end of line 2: # and ** are hidden, chip is rendered.
+      await expect(composer).toHaveAttribute("data-presentation", "reveal");
+      await expect(headingRow).toBeVisible({ timeout: 10000 });
+      await expect(headingRow).toHaveText("Heading");
+      await expect(surface).not.toContainText("**bold**");
+      await expect(surface).toContainText("bold");
+      await expect(appChip).toBeVisible();
+
+      // Move caret inside **bold** (ArrowLeft past trailing space, atomic chip, " and ", and "**" + "d").
+      for (let i = 0; i < 8; i += 1) {
+        await page.keyboard.press("ArrowLeft");
+      }
+      await expect(surface).toContainText("**bold**");
+      await expect(appChip).toBeVisible();
+
+      // Switch to visual mode: Markdown markers stay hidden even while caret is inside bold, chip stays visible.
+      await page.getByTestId("composer-mode-visual").click();
+      await expect(composer).toHaveAttribute("data-presentation", "visual");
+      await expect(surface).not.toContainText("**bold**");
+      await expect(headingRow).toHaveText("Heading");
+      await expect(appChip).toBeVisible();
+
+      // Switch to source mode: raw Markdown + raw @src/App.tsx text appear, heading role and chip disappear.
+      await page.getByTestId("composer-mode-source").click();
+      await expect(composer).toHaveAttribute("data-presentation", "source");
+      await expect(headingRow).toHaveCount(0);
+      await expect(appChip).toHaveCount(0);
+      await expect(surface).toContainText("# Heading");
+      await expect(surface).toContainText("**bold**");
+      await expect(surface).toContainText("@src/App.tsx");
+
+      // Switch back to reveal mode: Markdown projection and @file chip both return.
+      await page.getByTestId("composer-mode-reveal").click();
+      await expect(composer).toHaveAttribute("data-presentation", "reveal");
+      await expect(headingRow).toBeVisible();
+      await expect(appChip).toBeVisible();
+
+      // Submit and verify prompt history ArrowUp recalls the submitted Markdown prompt intact.
+      await surface.click();
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("composer-submit-probe")).toContainText(
+        "Check **bold** and @src/App.tsx",
+      );
+      await expect(page.getByTestId("composer-submit-probe")).toContainText("[src/App.tsx]");
+      await page.keyboard.press("ArrowUp");
+      await expect(page.getByTestId("composer-text-probe")).toContainText("# Heading");
+      await expect(appChip).toBeVisible();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("ArrowDown");
+      await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
+
+      // Heading containing a mention inside a Markdown link preserves the visible mention in its accessible heading name
+      // without double-writing attributes during layout updates.
+      await page.getByTestId("composer-mode-visual").click();
+      await surface.click();
+      await page.keyboard.insertText("# [docs](@src/App.tsx)");
+      await expect(appChip).toBeVisible();
+      await expect(headingRow).toHaveText("[docs](@App.tsx)");
+      await expect(headingRow).toHaveAttribute("aria-label", "[docs](@App.tsx)");
+
+      const layoutProbe = await composer.evaluate(probeComposerHeadingResize);
+      expect(layoutProbe).toEqual({ widthChanged: true, stillConnected: true, mutations: [] });
+
+      // Multiline Setext headings preserve both lines and mention chip labels whether the mention is on line 1 or line 2.
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("First @src/App.tsx\nsecond line\n===");
+      await expect(page.getByTestId("composer-text-probe")).toHaveText(
+        '"First @src/App.tsx\\nsecond line\\n==="',
+      );
+      await expect(appChip).toBeVisible();
+      await expect(headingRow).toHaveAttribute("aria-label", "First @App.tsx second line");
+
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText("First line\nsecond @src/App.tsx\n===");
+      await expect(page.getByTestId("composer-text-probe")).toHaveText(
+        '"First line\\nsecond @src/App.tsx\\n==="',
+      );
+      await expect(appChip).toBeVisible();
+      await expect(headingRow).toHaveAttribute("aria-label", "First line second @App.tsx");
+    }
+
+    expect(errors).toEqual([]);
+  });
+
+  test(`markdown-composer link activation and suggestion navigation on ${host.name}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name === "webkit-touch", "Uses desktop keyboard navigation and popup focus");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+    });
+
+    await page.goto(host.path);
+    await expect(page.getByTestId("harness-ready")).toBeVisible();
+
+    const composer = page.getByTestId("wb-markdown-composer");
+    const surface = composer.getByTestId("wb-composer-surface");
+    const appChip = composer.locator('[data-wb-mention-chip="src/App.tsx"]');
+
+    // Focused popup option: ArrowDown moves both highlight and focus, so native Enter inserts the second suggestion.
+    await surface.click();
+    await page.keyboard.type("@");
+    const mentionMenu = page.getByTestId("wb-composer-mention-menu");
+    await expect(mentionMenu).toBeVisible();
+    const firstOption = mentionMenu.locator('[role="option"]').nth(0);
+    const secondOption = mentionMenu.locator('[role="option"]').nth(1);
+    await firstOption.focus();
+    await expect(firstOption).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(secondOption).toBeFocused();
+    await expect(secondOption).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(composer.locator('[data-wb-mention-chip="src/styles.css"]')).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-submit-probe")).toContainText("@src/styles.css [src/styles.css]");
+
+    // Markdown link + overlapping mention in visual mode: [docs](...) renders an anchor,
+    // [Open @src/App.tsx](...) keeps its atomic chip, and Enter on the focused anchor opens the link
+    // without submitting or clearing the composer.
+    await page.getByTestId("composer-mode-visual").click();
+    await page
+      .context()
+      .route("https://example.com/**", (route) =>
+        route.fulfill({ status: 200, contentType: "text/html", body: "<title>Docs</title>" }),
+      );
+    await surface.click();
+    await page.keyboard.insertText(
+      "See [docs](https://example.com) and [Open @src/App.tsx](https://example.com)",
+    );
+    const link = composer.locator("a.editor-markdown-link", { hasText: "docs" });
+    await expect(link).toBeVisible({ timeout: 10000 });
+    await expect(appChip).toBeVisible();
+    await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
+
+    await link.focus();
+    await expect(link).toBeFocused();
+    const focusedBeforeEnter = await link.evaluate((el) => document.activeElement === el);
+    expect(focusedBeforeEnter, "Markdown link lost focus before Enter was dispatched").toBe(true);
+
+    const popupPromise = page.waitForEvent("popup");
+    await link.press("Enter");
+    const popup = await popupPromise;
+    await expect(popup).toHaveTitle("Docs");
+    await popup.close();
+    await expect(page.getByTestId("composer-submit-probe")).toContainText("@src/styles.css [src/styles.css]");
+    await expect(page.getByTestId("composer-text-probe")).toContainText("See [docs](https://example.com)");
     expect(errors).toEqual([]);
   });
 }
+
+test("submits and recalls history in MarkdownComposer when mounted inside a same-origin iframe", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop keyboard shortcuts");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+
+  await page.goto("/?composer-iframe");
+  await expect(page.getByTestId("harness-ready")).toBeVisible();
+
+  const frame = page.frameLocator('[data-testid="composer-iframe"]');
+  const composer = frame.getByTestId("wb-markdown-composer");
+  const messageInput = composer.getByLabel("Iframe Message");
+  await expect(composer).toBeVisible();
+  await expect(messageInput).toBeAttached();
+
+  await composer.getByTestId("wb-composer-surface").click();
+  await expect(messageInput).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("iframe-submit-probe")).toHaveText("submitted: Hello from iframe []");
+  await expect(frame.getByTestId("wb-composer-placeholder")).toBeVisible();
+
+  await page.keyboard.press("ArrowUp");
+  await expect(composer.getByTestId("wb-composer-surface")).toContainText("previous iframe prompt");
+
+  // With mentionItems omitted (heuristic matching) in visual mode, multiline bracket syntax @[\n# Heading\n]
+  // must not suppress Markdown heading projection inside it.
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("Start @[\n# Heading\n]");
+  const iframeHeading = composer.locator('[role="heading"][aria-level="1"]');
+  await expect(iframeHeading).toBeVisible({ timeout: 10000 });
+  await expect(iframeHeading).toHaveText("Heading");
+  expect(errors).toEqual([]);
+});
 
 test("mobile-touch-webkit never focuses Singapore editor on file-tab tap", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "webkit-touch", "Touch focus assertion runs on webkit-touch");

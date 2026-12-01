@@ -9,6 +9,7 @@ export interface PackedBrowserCheckDirs {
   readonly minReactDir: string;
   readonly iconsOnlyDir: string;
   readonly bareEditorDir: string;
+  readonly composerOnlyDir: string;
   readonly fullPeerDir: string;
 }
 
@@ -339,14 +340,16 @@ createRoot(document.getElementById("root")!).render(
     }),
   );
 
-  // 9. `./editor/composer` (named import, zero manual CSS imports)
+  // 9. `./editor/composer` (named import, minimal composer peer floor, live visual Markdown + mention chip)
   sites.push(
-    buildVitePage(dirs.fullPeerDir, "entry-editor-composer", {
+    buildVitePage(dirs.composerOnlyDir, "entry-editor-composer", {
       "main.tsx": `
 import { createRoot } from "react-dom/client";
 import { MarkdownComposer } from "@shaulavo/workbench/editor/composer";
 createRoot(document.getElementById("root")!).render(
-  <div style={{ width: 420 }}><MarkdownComposer defaultValue="Hello @src/App.tsx" /></div>,
+  <div style={{ width: 420 }}>
+    <MarkdownComposer presentation="visual" defaultValue={"# Packed heading\\nHello @src/App.tsx"} />
+  </div>,
 );
 `,
     }),
@@ -657,13 +660,22 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     });
     if (!lspOk) throw new Error(`[${engineName}] entry-editor-lsp missing editor.css or icons.css`);
 
-    // 9. `./editor/composer`
+    // 9. `./editor/composer` (CSS + live Tree-sitter Markdown heading projection + mention chip under minimal peer floor)
     const editorComposerPage = await openFixture("entry-editor-composer");
     await editorComposerPage.waitForSelector(".wb-composer");
     const composerPos = await editorComposerPage.$eval(".wb-composer", (el) => getComputedStyle(el).position);
     if (composerPos !== "relative") {
       throw new Error(`[${engineName}] entry-editor-composer missing editor.css (position=${composerPos})`);
     }
+    const composerHeading = editorComposerPage.locator('.wb-composer [role="heading"][aria-level="1"]');
+    await composerHeading.waitFor({ state: "visible", timeout: 10000 });
+    const composerHeadingText = (await composerHeading.textContent())?.trim();
+    if (composerHeadingText !== "Packed heading") {
+      throw new Error(
+        `[${engineName}] entry-editor-composer missing projected Markdown heading (text=${composerHeadingText})`,
+      );
+    }
+    await editorComposerPage.waitForSelector('.wb-composer [data-wb-mention-chip="src/App.tsx"]');
 
     // 10. `./editor/diff`
     const editorDiffPage = await openFixture("entry-editor-diff");
