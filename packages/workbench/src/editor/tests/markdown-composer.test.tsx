@@ -702,21 +702,49 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(submitted).toEqual([{ text: "Read [docs](https://example.com)", mentions: [] }]);
   });
 
-  it("dismisses an open mention popup on Escape from a focused option and keeps it closed across same-snapshot syntax ticks", () => {
+  it("supports arrow navigation and Escape dismissal on focused popup options while keeping dismissed menus closed across syntax ticks", () => {
     const host = mount(
-      <MarkdownComposer defaultValue="Check @app" mentionItems={[{ id: "app", path: "src/App.tsx" }]} />,
+      <MarkdownComposer
+        defaultValue="Check @app"
+        mentionItems={[
+          { id: "app", path: "src/App.tsx" },
+          { id: "app-test", path: "src/App.test.tsx" },
+        ]}
+      />,
     );
     const editorRec = fakeEditors[0]!;
     act(() => {
       editorRec.emitChange();
     });
-    const option = host.querySelector<HTMLButtonElement>('[data-testid="wb-composer-mention-option-app"]');
-    expect(option).not.toBeNull();
-    option!.focus();
+    const firstOption = host.querySelector<HTMLButtonElement>(
+      '[data-testid="wb-composer-mention-option-app"]',
+    );
+    const secondOption = host.querySelector<HTMLButtonElement>(
+      '[data-testid="wb-composer-mention-option-app-test"]',
+    );
+    expect(firstOption).not.toBeNull();
+    expect(secondOption).not.toBeNull();
+    expect(firstOption!.getAttribute("aria-selected")).toBe("true");
+    firstOption!.focus();
+
+    // ArrowDown and ArrowUp continue navigating when a suggestion option button holds focus.
+    const downEvent = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+    act(() => {
+      firstOption!.dispatchEvent(downEvent);
+    });
+    expect(downEvent.defaultPrevented).toBe(true);
+    expect(secondOption!.getAttribute("aria-selected")).toBe("true");
+
+    const upEvent = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
+    act(() => {
+      firstOption!.dispatchEvent(upEvent);
+    });
+    expect(upEvent.defaultPrevented).toBe(true);
+    expect(firstOption!.getAttribute("aria-selected")).toBe("true");
 
     const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     act(() => {
-      option!.dispatchEvent(escapeEvent);
+      firstOption!.dispatchEvent(escapeEvent);
     });
     expect(escapeEvent.defaultPrevented).toBe(true);
     expect(host.querySelector('[data-testid="wb-composer-mention-menu"]')).toBeNull();
@@ -920,10 +948,12 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     const row0El = document.createElement("div");
     const row1El = document.createElement("div");
+    let allowRow0Presentation = true;
     const setAttrSpy = vi.spyOn(row0El, "setAttribute");
     const controller = new AbortController();
     const contribution = headingProvider!.createContribution({
       getRowPresentation(rowIndex: number) {
+        if (rowIndex === 0 && !allowRow0Presentation) return null;
         const element = rowIndex === 0 ? row0El : row1El;
         return { element, signal: controller.signal, dispose() {} };
       },
@@ -995,6 +1025,20 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     );
     expect(row0El.getAttribute("role")).toBeNull();
     expect(row0El.getAttribute("aria-label")).toBeNull();
+
+    // If row 0 becomes a heading again while getRowPresentation(0) returns null, the explicitly disposed
+    // row0El must NOT still be tracked or mutated by applyHeadingRowAttributes.
+    allowRow0Presentation = false;
+    mdProvider!({
+      textSnapshot,
+      languageId: "markdown",
+      captures: [],
+      records: { languageId: "markdown", data: records },
+      selections: [],
+    });
+    contribution.update(viewSnapshot, "content");
+    expect(row0El.getAttribute("aria-label")).toBeNull();
+    expect(row0El.id).toBe("");
     contribution.dispose();
   });
 

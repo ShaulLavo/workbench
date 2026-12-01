@@ -226,6 +226,38 @@ function paintedSyntaxRanges(host: Element, color: string): string[] {
   return ranges;
 }
 
+async function probeComposerHeadingResize(composerEl: HTMLElement): Promise<{
+  readonly widthChanged: boolean;
+  readonly stillConnected: boolean;
+  readonly mutations: readonly string[];
+}> {
+  const headingEl = composerEl.querySelector<HTMLElement>('[role="heading"][aria-level="1"]');
+  const surfaceEl = composerEl.querySelector<HTMLElement>('[data-testid="wb-composer-surface"]');
+  if (!headingEl || !surfaceEl) {
+    return { widthChanged: false, stillConnected: false, mutations: ["missing-elements"] };
+  }
+  const beforeWidth = surfaceEl.getBoundingClientRect().width;
+  const records: string[] = [];
+  const observer = new MutationObserver((list) => {
+    records.push(
+      ...list.map(
+        (mutation) =>
+          `${mutation.attributeName}:${headingEl.getAttribute(mutation.attributeName ?? "") ?? ""}`,
+      ),
+    );
+  });
+  observer.observe(headingEl, { attributes: true, attributeFilter: ["aria-label", "id"] });
+  const previousWidth = composerEl.style.width;
+  composerEl.style.width = `${Math.max(220, Math.round(beforeWidth) - 120)}px`;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const resizedWidth = surfaceEl.getBoundingClientRect().width;
+  const stillConnected = headingEl.isConnected;
+  composerEl.style.width = previousWidth;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  observer.disconnect();
+  return { widthChanged: resizedWidth < beforeWidth - 20, stillConnected, mutations: records };
+}
+
 test("paints TSX and SCSS syntax with an imported VS Code theme", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "Computed highlight pseudo-element colors are checked in Chromium");
 
@@ -572,40 +604,7 @@ for (const host of [
       await expect(headingRow).toHaveText("[docs](@App.tsx)");
       await expect(headingRow).toHaveAttribute("aria-label", "[docs](@App.tsx)");
 
-      const layoutProbe = await composer.evaluate(async (composerEl) => {
-        const headingEl = composerEl.querySelector<HTMLElement>('[role="heading"][aria-level="1"]');
-        const surfaceEl = composerEl.querySelector<HTMLElement>('[data-testid="wb-composer-surface"]');
-        if (!headingEl || !surfaceEl) {
-          return {
-            widthChanged: false,
-            stillConnected: false,
-            mutations: ["missing-elements"],
-          };
-        }
-        const beforeWidth = surfaceEl.getBoundingClientRect().width;
-        const records: string[] = [];
-        const observer = new MutationObserver((list) => {
-          for (const mutation of list) {
-            records.push(
-              `${mutation.attributeName}:${headingEl.getAttribute(mutation.attributeName ?? "") ?? ""}`,
-            );
-          }
-        });
-        observer.observe(headingEl, { attributes: true, attributeFilter: ["aria-label", "id"] });
-        const previousWidth = composerEl.style.width;
-        composerEl.style.width = `${Math.max(220, Math.round(beforeWidth) - 120)}px`;
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        const resizedWidth = surfaceEl.getBoundingClientRect().width;
-        const stillConnected = headingEl.isConnected;
-        composerEl.style.width = previousWidth;
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        observer.disconnect();
-        return {
-          widthChanged: resizedWidth < beforeWidth - 20,
-          stillConnected,
-          mutations: records,
-        };
-      });
+      const layoutProbe = await composer.evaluate(probeComposerHeadingResize);
       expect(layoutProbe).toEqual({ widthChanged: true, stillConnected: true, mutations: [] });
 
       // Multiline Setext headings preserve both lines and mention chip labels whether the mention is on line 1 or line 2.

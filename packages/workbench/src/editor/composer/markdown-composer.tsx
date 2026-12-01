@@ -439,8 +439,19 @@ export function MarkdownComposer({
     [commands, controller],
   );
 
-  function handlePopupKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
+  function handlePopupNavigationKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
     if (!popupOpen) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      const snap = controller.getTextSnapshot();
+      const state = controller.getState();
+      dismissedTriggerRef.current =
+        snap && state ? { snapshot: snap, row: state.cursor.row, column: state.cursor.column } : null;
+      setTrigger(null);
+      commands.focus();
+      return true;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
@@ -453,19 +464,22 @@ export function MarkdownComposer({
       setHighlightedIndex((idx) => (idx - 1 + activeItemsCount) % activeItemsCount);
       return true;
     }
-    if (event.key === "Enter" || event.key === "Tab") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (trigger?.kind === "mention") {
-        const chosen = filteredMentions[safeHighlight];
-        if (chosen) applyMentionInsert(chosen.path, { start: trigger.start, end: trigger.end });
-      } else if (trigger?.kind === "slash") {
-        const chosen = filteredCommands[safeHighlight];
-        if (chosen) applySlashCommand(chosen);
-      }
-      return true;
-    }
     return false;
+  }
+
+  function handlePopupAcceptKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
+    if (!popupOpen) return false;
+    if (event.key !== "Enter" && event.key !== "Tab") return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (trigger?.kind === "mention") {
+      const chosen = filteredMentions[safeHighlight];
+      if (chosen) applyMentionInsert(chosen.path, { start: trigger.start, end: trigger.end });
+    } else if (trigger?.kind === "slash") {
+      const chosen = filteredCommands[safeHighlight];
+      if (chosen) applySlashCommand(chosen);
+    }
+    return true;
   }
 
   function handleHistoryKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
@@ -513,19 +527,9 @@ export function MarkdownComposer({
   function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>): void {
     // IME composition guard: never submit or intercept popup keys while composing.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (popupOpen && event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      const snap = controller.getTextSnapshot();
-      const state = controller.getState();
-      dismissedTriggerRef.current =
-        snap && state ? { snapshot: snap, row: state.cursor.row, column: state.cursor.column } : null;
-      setTrigger(null);
-      commands.focus();
-      return;
-    }
+    if (handlePopupNavigationKeyDown(event)) return;
     if (!isComposerEditorKeyTarget(event.target, surfaceElRef.current)) return;
-    if (handlePopupKeyDown(event)) return;
+    if (handlePopupAcceptKeyDown(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       event.stopPropagation();
