@@ -7,7 +7,6 @@ import {
   type EditorTextBufferChange,
   type TextEdit,
 } from "@singapore-editor/core";
-import { getDocumentMutationLeaseState } from "@singapore-editor/core/internals";
 import type {
   DocumentConflict,
   DocumentId,
@@ -634,20 +633,27 @@ export function loadDocumentDraft(
 }
 
 function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
-  if (getDocumentMutationLeaseState(entry.buffer).isLeased) {
-    throw new Error("The document is being updated. Try again.");
-  }
   entry.replacingFromDisk = true;
   try {
     const snapshot = entry.buffer.getSnapshot();
     const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined;
     const text = isMissing ? "" : doc.text;
-    if (snapshot.length > 0 || text.length > 0) {
+    const hasTextToReplace = snapshot.length > 0 || text.length > 0;
+    const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint();
+    if (hasTextToReplace) {
       const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
-      entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
+      const change = entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
         history: "skip",
         origin: "external",
       });
+      if (change.kind === "none") {
+        throw new Error("The document is being updated. Try again.");
+      }
+    } else if (
+      entry.buffer.getHistoryGraph().nodes.length > 1 &&
+      entry.buffer.clearHistory().kind === "none"
+    ) {
+      throw new Error("The document is being updated. Try again.");
     }
     entry.revision = isMissing ? undefined : doc.revision;
     entry.diskBaselineText = isMissing ? undefined : doc.text;
@@ -658,8 +664,10 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.needsReconciliation = false;
     entry.hasBuffer = !isMissing;
     entry.unconfirmed = false;
-    entry.buffer.markClean();
-    entry.buffer.clearHistory();
+    entry.buffer.markClean(emptyDiskCheckpoint);
+    if (hasTextToReplace) {
+      entry.buffer.clearHistory();
+    }
   } finally {
     entry.replacingFromDisk = false;
   }
