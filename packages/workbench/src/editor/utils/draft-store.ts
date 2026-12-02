@@ -2,6 +2,7 @@ import {
   createAnchorSelection,
   createEditorTextBuffer,
   createSelectionSet,
+  normalizeLineEndings,
   type DocumentTextSnapshot,
   type EditorTextBuffer,
   type EditorTextBufferChange,
@@ -406,10 +407,6 @@ export function discardDocumentDraft(adapter: EditorDocumentAdapter, documentId:
     detached.dispose();
   }
   notifyDoc(store, documentId);
-}
-
-function normalizeLineEndings(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
 }
 
 function promoteDetachedMissingDraft(

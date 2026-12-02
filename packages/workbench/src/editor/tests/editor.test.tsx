@@ -2900,16 +2900,16 @@ describe("@shaulavo/workbench-editor", () => {
     });
     const crlfSnap = crlfEntry.buffer.getSnapshot();
     crlfEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(crlfSnap, 0, crlfSnap.length)]), [
-      { from: 0, to: crlfSnap.length, text: "alpha\nbeta" },
+      { from: 0, to: crlfSnap.length, text: "alpha\nbeta\ngamma\ndelta" },
     ]);
     expect(
       syncDocumentDraftFromDisk(syncAdapter, "crlf.ts", {
-        text: "alpha\r\nbeta",
+        text: "alpha\r\nbeta\u2028gamma\u2029delta",
         revision: "r2",
-        byteLength: 11,
+        byteLength: 27,
       }),
     ).toBe("marked-clean");
-    expect(crlfEntry.diskBaselineText).toBe("alpha\r\nbeta");
+    expect(crlfEntry.diskBaselineText).toBe("alpha\r\nbeta\u2028gamma\u2029delta");
     expect(isDraftEntryDirty(crlfEntry)).toBe(false);
 
     const roSnap = crlfEntry.buffer.getSnapshot();
