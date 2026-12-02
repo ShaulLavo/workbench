@@ -689,7 +689,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.focusedPath = undefined;
     this.focusModality = "pointer";
     this.filter = "";
-    this.filterIndex = null;
+    this.setFilterIndex(null);
     this.draft = undefined;
     this.git = undefined;
     this.emit();
@@ -739,9 +739,17 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.emit();
   }
 
+  private setFilterIndex(next: FileTreeIndex | null): void {
+    this.filterIndex = next;
+    this.overlaidFilterCache = null;
+  }
+
   private activeFilterIndex(): FileTreeIndex | null {
     const base = this.filterIndex;
-    if (!base) return null;
+    if (!base) {
+      this.overlaidFilterCache = null;
+      return null;
+    }
     const version = this.index.optimisticVersion;
     const cached = this.overlaidFilterCache;
     if (cached && cached.base === base && cached.version === version) return cached.index;
@@ -865,7 +873,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   setFilter(next: string): void {
     if (this.filter === next) return;
     this.filter = next;
-    if (next.trim().length === 0) this.filterIndex = null;
+    if (next.trim().length === 0) this.setFilterIndex(null);
     this.emit();
   }
 
@@ -873,7 +881,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   setFilterPaths(paths: readonly string[] | undefined): void {
     const nextIndex = paths ? new FileTreeIndex(prepareFileTreeInput(paths)) : null;
     if (nextIndex === null && this.filterIndex === null) return;
-    this.filterIndex = nextIndex;
+    this.setFilterIndex(nextIndex);
     if (this.filter.trim().length > 0) this.emit();
   }
 
@@ -1035,7 +1043,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   applyLazyInvalidation(event: LazyInvalidationEvent, filterPaths: readonly string[] | undefined): void {
     const operations = event.operations;
-    this.filterIndex = filterPaths ? FileTreeIndex.fromPaths(filterPaths) : null;
+    this.setFilterIndex(filterPaths ? FileTreeIndex.fromPaths(filterPaths) : null);
     if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
     this.index.applyLazyInvalidation(
       event,
