@@ -7,8 +7,12 @@ import { WorkbenchPortalProvider } from "../ui/index";
 let activeRoot: Root | null = null;
 let activeHost: HTMLDivElement | null = null;
 
-/** Renders `element` as-is into a fresh root on a new host appended to `document.body`. */
+/**
+ * Renders `element` as-is into a fresh root on a new host appended to `document.body`. Tears down the previous
+ * mount first, so a test that mounts twice never leaves the first root or its host behind.
+ */
 export function mountBare(element: ReactElement): HTMLDivElement {
+  cleanupMounted();
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -41,7 +45,7 @@ export function unmountMounted(): void {
   activeRoot = null;
 }
 
-/** Unmounts the mounted root and removes its host; suites call it from `afterEach`. */
+/** Unmounts the mounted root and removes its host; suites call it from `afterEach`. Safe to call when nothing is mounted. */
 export function cleanupMounted(): void {
   act(() => {
     unmountMounted();

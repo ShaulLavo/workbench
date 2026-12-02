@@ -1,20 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
 
-for (const host of [
-  { name: "plain CSS", path: "/" },
-  { name: "Tailwind v4", path: "/tailwind.html" },
-] as const) {
+for (const host of HARNESS_HOSTS) {
   test(`terminal-theme-and-replay on ${host.name}`, async ({ page }, testInfo) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
+    const errors = await openHarness(page, host.path);
 
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
-
-    const isTouch = testInfo.project.name === "webkit-touch";
+    const isTouch = isTouchProject(testInfo);
     if (isTouch) {
       await page.getByTestId("mobile-pane-terminal").tap();
     }
@@ -130,16 +121,9 @@ for (const host of [
   });
 
   test(`preview-bridged-and-remote on ${host.name}`, async ({ page }, testInfo) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
+    const errors = await openHarness(page, host.path);
 
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
-
-    const isTouch = testInfo.project.name === "webkit-touch";
+    const isTouch = isTouchProject(testInfo);
     if (isTouch) {
       await page.getByTestId("mobile-pane-preview").tap();
     }
@@ -191,7 +175,7 @@ for (const host of [
 
 test("replaces a live preview adapter at the same kind and port", async ({ page }, testInfo) => {
   await page.goto("/?preview-lifecycle");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
   const iframe = page.getByTestId("wb-preview-iframe");
   const frame = iframe.contentFrame();
@@ -210,7 +194,7 @@ test("replaces a live preview adapter at the same kind and port", async ({ page 
 
 test("address submission opens the located server and path together", async ({ page }, testInfo) => {
   await page.goto("/");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   const address = page.getByTestId("wb-preview-url-input");
   await expect(page.locator("[data-wb-preview]")).toHaveAttribute("data-bridge-state", "bridged");
   await address.fill("http://preview.test/?port=3000&path=%2Fapi%3Fx%3D1%23top");
@@ -224,7 +208,7 @@ test("address submission opens the located server and path together", async ({ p
 
 test("reloads the latest toolbar route when its new document has no bridge", async ({ page }, testInfo) => {
   await page.goto("/?preview-path=%2Fstart");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
   const iframe = page.getByTestId("wb-preview-iframe");
   const address = page.getByTestId("wb-preview-url-input");
@@ -257,7 +241,7 @@ test("reloads the latest toolbar route when its new document has no bridge", asy
 
 test("reload retries the unacknowledged toolbar address", async ({ page }, testInfo) => {
   await page.goto("/");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
   const iframe = page.getByTestId("wb-preview-iframe");
   const address = page.getByTestId("wb-preview-url-input");
@@ -275,7 +259,7 @@ test("reload retries the unacknowledged toolbar address", async ({ page }, testI
 
 test("keeps history usable after two quick Back commands", async ({ page }, testInfo) => {
   await page.goto("/");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   await expect(page.locator("[data-wb-preview]")).toHaveAttribute("data-bridge-state", "bridged");
   const address = page.getByTestId("wb-preview-url-input");
   await address.fill("/pricing");
@@ -296,7 +280,7 @@ test("uses the configured path when returning to a previously selected adapter",
   page,
 }, testInfo) => {
   await page.goto("/?preview-lifecycle&preview-path=%2Ffresh");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
   const address = page.getByTestId("wb-preview-url-input");
   await expect(pane).toHaveAttribute("data-bridge-state", "bridged");
@@ -319,7 +303,7 @@ test("uses the configured path when returning to a previously selected adapter",
 
 test("rediscovers the bridge after complete document replacements", async ({ page }, testInfo) => {
   await page.goto("/");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-preview").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-preview").tap();
   const pane = page.locator("[data-wb-preview]");
   const iframe = page.getByTestId("wb-preview-iframe");
   const frame = iframe.contentFrame();
@@ -346,7 +330,7 @@ test("keeps terminal input gated until the early replay has an attachment and pa
   page,
 }, testInfo) => {
   await page.goto("/?terminal-lifecycle=deferred");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-terminal").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-terminal").tap();
   const release = page.getByRole("button", { name: "Release attachment" });
   const terminal = page.locator('[data-wb-terminal][data-session-id="bash-1"]');
   await expect(release).toHaveAttribute("data-replay-delivered", "true");
@@ -356,7 +340,7 @@ test("keeps terminal input gated until the early replay has an attachment and pa
   await release.click();
   await expect(terminal).toHaveAttribute("data-ready", "true");
   await page.getByTestId("wb-term-key-up").click();
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-editor").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-editor").tap();
   const stats = page.getByTestId("terminal-stats-probe");
   await expect(stats).toHaveAttribute("data-painted-after-attach", "true");
   await expect(stats).toContainText("lastInput: <ESC>[A");
@@ -366,7 +350,7 @@ test("attaches retained terminals on first display and resizes only while visibl
   page,
 }, testInfo) => {
   await page.goto("/?terminal-lifecycle=retain");
-  const touch = testInfo.project.name === "webkit-touch";
+  const touch = isTouchProject(testInfo);
   const bash = page.locator('[data-wb-terminal][data-session-id="bash-1"]');
   const logs = page.locator('[data-wb-terminal][data-session-id="logs-2"]');
   const stats = page.getByTestId("harness-ready");

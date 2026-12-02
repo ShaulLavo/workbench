@@ -1,17 +1,5 @@
 {
   "version": 1,
-  "fingerprints": {
-    "232d8a0bfcfd8cd4": 1,
-    "347db07d62612e40": 1,
-    "95f84e9c8830b45d": 1,
-    "e5427cb5fa75b424": 1,
-    "f2c26ad446cc2250": 1
-  },
-  "reasons": {
-    "232d8a0bfcfd8cd4": "Pre-existing Playwright harness setup across apps/harness/e2e/phase{2,3,4}*.spec.ts; consolidate into a shared e2e helper in a follow-up.",
-    "347db07d62612e40": "Pre-existing Playwright harness setup across apps/harness/e2e/phase{2,3,4}*.spec.ts; consolidate into a shared e2e helper in a follow-up.",
-    "95f84e9c8830b45d": "Pre-existing Playwright harness setup across apps/harness/e2e/phase{2,3,4}*.spec.ts; consolidate into a shared e2e helper in a follow-up.",
-    "e5427cb5fa75b424": "Pre-existing Playwright harness setup across apps/harness/e2e/phase{2,3,4}*.spec.ts; consolidate into a shared e2e helper in a follow-up.",
-    "f2c26ad446cc2250": "Pre-existing Playwright harness setup across apps/harness/e2e/phase{2,3,4}*.spec.ts; consolidate into a shared e2e helper in a follow-up."
-  }
+  "fingerprints": {},
+  "reasons": {}
 }
