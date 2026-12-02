@@ -1,12 +1,9 @@
 import { expect, test } from "@playwright/test";
 import type { EditorDocumentAdapter } from "@shaulavo/workbench/core";
+import { collectPageErrors, isTouchProject } from "./harness";
 
 test("vibe-builder starter kit runs the complete workbench loop", async ({ page }, testInfo) => {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-  page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-  });
+  const errors = collectPageErrors(page);
 
   const vibeUrl = process.env.WORKBENCH_VIBE_URL;
   if (!vibeUrl) throw new Error("Missing Vibe Builder verification server URL");
@@ -66,7 +63,7 @@ test("vibe-builder starter kit runs the complete workbench loop", async ({ page 
   expect(fsCheck.staleSave).toMatchObject({ written: false, currentText: fsCheck.replacement });
   expect(fsCheck.persisted).toBe(fsCheck.replacement);
 
-  const isTouch = testInfo.project.name === "webkit-touch";
+  const isTouch = isTouchProject(testInfo);
   if (isTouch) {
     await page.getByTestId("mobile-pane-editor").tap();
   }
