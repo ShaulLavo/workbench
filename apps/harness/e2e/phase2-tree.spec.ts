@@ -1,20 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
 
-for (const host of [
-  { name: "plain CSS", path: "/" },
-  { name: "Tailwind v4", path: "/tailwind.html" },
-] as const) {
+for (const host of HARNESS_HOSTS) {
   test(`tree-interactions on ${host.name}`, async ({ page }, testInfo) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
+    const errors = await openHarness(page, host.path);
 
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
-
-    const isTouch = testInfo.project.name === "webkit-touch";
+    const isTouch = isTouchProject(testInfo);
     if (isTouch) {
       // Pre-focus editor input on Editor pane, switch to Files, tap CLAUDE.md -> focus=false and editor not focused.
       const editorInput = page.getByTestId("mock-editor-input");
@@ -127,7 +118,7 @@ for (const host of [
 
 test("replaces the workspace before its first indexed snapshot arrives", async ({ page }, testInfo) => {
   await page.goto("/?tree-audit=workspaces");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-explorer").tap();
   const active = page.getByRole("tree", { name: "Active workspace" });
   const neighbor = page.getByRole("tree", { name: "Neighbor workspace" });
 
@@ -146,7 +137,7 @@ test("replaces the workspace before its first indexed snapshot arrives", async (
 });
 
 test("touch drag hit testing is scoped to the source workspace", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "webkit-touch");
+  test.skip(!isTouchProject(testInfo));
   await page.goto("/?tree-audit=workspaces");
   await page.getByTestId("mobile-pane-explorer").tap();
   const active = page.getByRole("tree", { name: "Active workspace" });
@@ -176,7 +167,7 @@ test("touch drag hit testing is scoped to the source workspace", async ({ page }
 test("context-menu delete uses visible targets and retries only unfinished paths", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch");
+  test.skip(isTouchProject(testInfo));
   await page.goto("/?tree-audit=delete");
   const tree = page.getByRole("tree", { name: "Delete workspace" });
   const alpha = tree.getByRole("treeitem", { name: "alpha.txt" });
@@ -209,7 +200,7 @@ test("context-menu delete uses visible targets and retries only unfinished paths
 });
 
 test("checked delete leaves a replacement at the confirmed path intact", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch");
+  test.skip(isTouchProject(testInfo));
   await page.goto("/?tree-audit=replacement");
   const alpha = page.getByRole("treeitem", { name: "alpha.txt" });
   await alpha.click();
@@ -224,7 +215,7 @@ test("checked delete leaves a replacement at the confirmed path intact", async (
 });
 
 test("deletes a lazy search result without loading its directory", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch");
+  test.skip(isTouchProject(testInfo));
   await page.goto("/?tree-audit=lazy-delete");
   await page.getByRole("textbox", { name: "Filter files" }).fill("needle");
   const needle = page.getByRole("treeitem", { name: "needle.txt" });
@@ -239,7 +230,7 @@ test("deletes a lazy search result without loading its directory", async ({ page
 });
 
 test("confirms 500 deletes through the adapter with bounded projections", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch");
+  test.skip(isTouchProject(testInfo));
   await page.goto("/?tree-audit=bulk");
   const projections = page.getByTestId("bulk-projections");
   await page.getByRole("treeitem", { name: "item-0.txt" }).focus();
@@ -296,7 +287,7 @@ test("keeps the first indexed recovery across a remount and makes it retryable",
   page,
 }, testInfo) => {
   await page.goto("/?tree-audit=path-state");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-explorer").tap();
   await expect(page.getByTestId("wb-tree-row-old.ts")).toBeVisible();
   await page.getByRole("button", { name: "Force indexed gap" }).click();
   const requests = page.getByTestId("indexed-resync-requests");
@@ -321,7 +312,7 @@ test("keeps the first indexed recovery across a remount and makes it retryable",
 });
 
 test("keeps an external move after a grouped indexed confirmation", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop multiselect and drag events");
+  test.skip(isTouchProject(testInfo), "Uses desktop multiselect and drag events");
   await page.goto("/?tree-audit=indexed-confirmation");
   const alpha = page.getByTestId("wb-tree-row-alpha.ts");
   const beta = page.getByTestId("wb-tree-row-beta.ts");
@@ -355,7 +346,7 @@ test("keeps an external move after a grouped indexed confirmation", async ({ pag
 test("keeps selection after an external move follows a tagged lazy confirmation", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  test.skip(isTouchProject(testInfo), "Uses the desktop rename shortcut");
   await page.goto("/?tree-audit=lazy-confirmation");
   const alpha = page.getByTestId("wb-tree-row-alpha.ts");
   await alpha.focus();
@@ -377,7 +368,7 @@ test("keeps selection after an external move follows a tagged lazy confirmation"
 test("preserves tree path state through snapshot confirmation, rollback, and an unrelated delete", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  test.skip(isTouchProject(testInfo), "Uses the desktop rename shortcut");
   await page.goto("/?tree-audit=path-state");
   const rename = async (from: string, to: string) => {
     await page.getByTestId(`wb-tree-row-${from}`).focus();
@@ -411,7 +402,7 @@ test("preserves tree path state through snapshot confirmation, rollback, and an 
 });
 
 test("preserves a recovered rename and a later move across view remount", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  test.skip(isTouchProject(testInfo), "Uses the desktop rename shortcut");
   await page.goto("/?tree-audit=path-state");
   const row = (path: string) => page.getByTestId(`wb-tree-row-${path}`);
   await row("old.ts").focus();
@@ -437,7 +428,7 @@ test("preserves a recovered rename and a later move across view remount", async 
 });
 
 test("keeps selection and focus after the first delayed indexed edit", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  test.skip(isTouchProject(testInfo), "Uses the desktop rename shortcut");
   await page.goto("/?tree-audit=delayed-edit");
   const original = page.getByTestId("wb-tree-row-a.ts");
   await expect(page.getByTestId("wb-tree-row-untouched.ts")).toHaveCount(0);
@@ -455,7 +446,7 @@ test("keeps selection and focus after the first delayed indexed edit", async ({ 
 });
 
 test("retries a failed first snapshot without losing the committed rename", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  test.skip(isTouchProject(testInfo), "Uses the desktop rename shortcut");
   await page.goto("/?tree-audit=delayed-edit-retry");
   const original = page.getByTestId("wb-tree-row-a.ts");
   await original.focus();
@@ -476,7 +467,7 @@ test("retries a failed first snapshot without losing the committed rename", asyn
 });
 
 test("shares failed snapshot recovery across two indexed trees", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop rename shortcut");
+  test.skip(isTouchProject(testInfo), "Uses the desktop rename shortcut");
   await page.goto("/?tree-audit=delayed-edit-shared");
   const first = page.getByRole("tree", { name: "Delayed indexed workspace" });
   const second = page.getByRole("tree", { name: "Second delayed workspace" });
@@ -494,7 +485,7 @@ test("shares failed snapshot recovery across two indexed trees", async ({ page }
 
 test("refreshes a second tree after the first recovery snapshot is delivered", async ({ page }, testInfo) => {
   await page.goto("/?tree-audit=delayed-edit-late");
-  if (testInfo.project.name === "webkit-touch") await page.getByTestId("mobile-pane-explorer").tap();
+  if (isTouchProject(testInfo)) await page.getByTestId("mobile-pane-explorer").tap();
   await page.getByRole("button", { name: "Refresh both indexed trees" }).click();
   await expect(page.getByTestId("delayed-snapshot-builds")).toHaveText("2");
   await expect(

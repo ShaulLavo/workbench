@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject } from "./harness";
 
 const probes = "/src/theme-probes.tsx";
 
@@ -216,7 +217,7 @@ test("a shell revision applies a CSSOM row height change to both lists", async (
 test("a mounted Ghostty terminal applies a wide-gamut token from an intervening host", async ({
   page,
 }, testInfo) => {
-  const touch = testInfo.project.name === "webkit-touch";
+  const touch = isTouchProject(testInfo);
   if (touch) await page.getByTestId("mobile-pane-terminal").tap();
   const terminal = page.locator('[data-wb-terminal][data-session-id="bash-1"]');
   await expect(terminal).toHaveAttribute("data-ready", "true");
@@ -232,7 +233,7 @@ test("a mounted Ghostty terminal applies a wide-gamut token from an intervening 
   await expect(page.getByTestId("terminal-appearance-probe")).toContainText("bg=37,103,157");
 });
 
-for (const path of ["/", "/tailwind.html"]) {
+for (const { path } of HARNESS_HOSTS) {
   test(`editor syntax and warning colors on ${path}`, async ({ page }) => {
     await page.goto(path);
     await expect(page.getByTestId("harness-ready")).toBeVisible();
