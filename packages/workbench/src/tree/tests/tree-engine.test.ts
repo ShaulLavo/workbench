@@ -2311,6 +2311,87 @@ describe("@shaulavo/workbench-tree engine", () => {
     bound.dispose();
   });
 
+  it("moves a filtered replacement file to root as a file when its stale source was cached as a directory", async () => {
+    const rootState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "open", kind: "directory" }],
+    });
+    const openState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "needle-item", kind: "directory" }],
+    });
+    const itemState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "nested.ts", kind: "file" }],
+    });
+    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
+    let currentFiles = ["open/needle-item/nested.ts"];
+    let failOpen = false;
+
+    const adapter: FileSystemAdapter = {
+      workspaceId: "ws-filter-replace-file-move",
+      writable: createSubscribable(true),
+      listFiles: async () => currentFiles,
+      readText: async () => undefined,
+      async createFile() {},
+      async createDirectory() {},
+      async move() {
+        return { status: "completed" };
+      },
+      async remove() {},
+      lazy: {
+        getDirectoryState: (dir) => {
+          if (dir === "") return rootState;
+          if (dir === "open") return openState;
+          return itemState;
+        },
+        loadDirectory: async (dir) => {
+          if (dir === "") {
+            rootState.set({ status: "loaded", entries: [{ name: "open", kind: "directory" }] });
+            return;
+          }
+          if (dir === "open" && failOpen) throw new Error("open reload failed");
+        },
+        subscribeInvalidation: (listener) => {
+          invListeners.add(listener);
+          return () => invListeners.delete(listener);
+        },
+      },
+    };
+
+    const model = new FileTreeModel({ initialExpanded: ["open"] });
+    const bound = bindFileSystemAdapter(model, adapter);
+    await bound.ensureDirectoryLoaded("");
+    await bound.ensureDirectoryLoaded("open");
+    model.setFilter("needle");
+    await vi.waitFor(() => {
+      expect(model.getEntryKind("open/needle-item")).toBe("directory");
+    });
+
+    currentFiles = ["open/needle-item"];
+    failOpen = true;
+    for (const listener of invListeners) {
+      listener({ directories: [], reset: true, operations: [] });
+    }
+    await vi.waitFor(() => {
+      expect(model.index.getDirectoryLoadState("open").status).toBe("error");
+      expect(model.getEntryKind("open/needle-item")).toBe("file");
+    });
+
+    // Moving the replacement file optimistically to root renders and resolves it as a file, not a directory.
+    const moveId = model.beginOptimistic([
+      { kind: "move", moves: [{ from: "open/needle-item", to: "needle-item", entryKind: "file" }] },
+    ]);
+    expect(model.getEntryKind("needle-item")).toBe("file");
+    const movedRow = model
+      .getSnapshot()
+      .rows.find((row) => row.type === "entry" && row.path === "needle-item");
+    expect(movedRow?.type === "entry" ? movedRow.kind : undefined).toBe("file");
+
+    model.finishOptimistic(moveId, [], false);
+    bound.dispose();
+  });
+
   it("prunes wide collapsed directories cleanly on reset", () => {
     const index = new FileTreeIndex();
     index.setLazyDirectoryState("", {

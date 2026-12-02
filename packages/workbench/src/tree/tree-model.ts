@@ -246,19 +246,18 @@ function visibleExpandedDirectories(expanded: ReadonlySet<string>): ReadonlySet<
   return visible;
 }
 
-/** Projects the tree index, expansion set, filter, draft, and git state into a cached structural projection. */
-export function computeTreeProjection(
+function buildTreeProjection(
   index: FileTreeIndex,
   expanded: ReadonlySet<string>,
-  draft?: TreeDraft,
-  options?: VisibleTreeOptions,
+  draft: TreeDraft | undefined,
+  options: VisibleTreeOptions | undefined,
+  filterIndex: FileTreeIndex | null | undefined,
   recoveryError?: string,
 ): TreeProjection {
   const compact = options?.compactFolders ?? true;
   const rawFilter = options?.filter?.trim() ?? "";
   const needle = rawFilter.toLocaleLowerCase();
   const git = options?.git;
-  const filterIndex = options?.filterIndex ? index.applyPendingOptimistic(options.filterIndex) : null;
   const filterSets = needle
     ? computeFilterSets(index, needle, git, options?.includeIgnoredInFilter ?? false, filterIndex)
     : null;
@@ -403,6 +402,18 @@ export function computeTreeProjection(
     rowIndexByPath,
     entryIndexByPath,
   };
+}
+
+/** Projects the tree index, expansion set, filter, draft, and git state into a cached structural projection. */
+export function computeTreeProjection(
+  index: FileTreeIndex,
+  expanded: ReadonlySet<string>,
+  draft?: TreeDraft,
+  options?: VisibleTreeOptions,
+  recoveryError?: string,
+): TreeProjection {
+  const filterIndex = options?.filterIndex ? index.applyPendingOptimistic(options.filterIndex) : null;
+  return buildTreeProjection(index, expanded, draft, options, filterIndex, recoveryError);
 }
 
 /** Projects the tree index, expansion set, filter, draft, and git state into flat virtualizable structural rows. */
@@ -634,6 +645,11 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   private focusedPath: string | undefined;
   private filter = "";
   private filterIndex: FileTreeIndex | null = null;
+  private overlaidFilterCache: {
+    readonly base: FileTreeIndex;
+    readonly version: number;
+    readonly index: FileTreeIndex;
+  } | null = null;
   private draft: TreeDraft | undefined;
   private git: FileTreeGitState | undefined;
   private compactFolders: boolean;
@@ -723,19 +739,30 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.emit();
   }
 
+  private activeFilterIndex(): FileTreeIndex | null {
+    const base = this.filterIndex;
+    if (!base) return null;
+    const version = this.index.optimisticVersion;
+    const cached = this.overlaidFilterCache;
+    if (cached && cached.base === base && cached.version === version) return cached.index;
+    const index = this.index.applyPendingOptimistic(base);
+    this.overlaidFilterCache = { base, version, index };
+    return index;
+  }
+
   getSnapshot = (): FileTreeStateSnapshot => {
     if (this.snapshot) return this.snapshot;
     if (!this.projection) {
-      this.projection = computeTreeProjection(
+      this.projection = buildTreeProjection(
         this.index,
         this.expanded,
         this.draft,
         {
           compactFolders: this.compactFolders,
           filter: this.filter,
-          filterIndex: this.filterIndex,
           git: this.git,
         },
+        this.activeFilterIndex(),
         this.source?.indexedRecovery?.error,
       );
     }
@@ -852,12 +879,13 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   /** Resolves an entry's kind from the primary index or active lazy filter index. */
   getEntryKind(path: string): EntryKind | undefined {
-    if (this.filterIndex && !this.index.isDirectoryConfirmedLoaded(parentOf(path))) {
-      const filtered = this.index.applyPendingOptimistic(this.filterIndex).getKind(path);
+    const filterIndex = this.activeFilterIndex();
+    if (filterIndex && !this.index.isDirectoryConfirmedLoaded(parentOf(path))) {
+      const filtered = filterIndex.getKind(path);
       if (filtered) return filtered;
       return this.index.getKind(path) === "directory" ? "directory" : undefined;
     }
-    return this.index.getKind(path) ?? this.filterIndex?.getKind(path);
+    return this.index.getKind(path) ?? filterIndex?.getKind(path);
   }
 
   setDraft(draft: TreeDraft | undefined): void {

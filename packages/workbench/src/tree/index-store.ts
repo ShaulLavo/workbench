@@ -313,7 +313,10 @@ function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): 
   const from = normalizeTreePath(mutation.from);
   const to = normalizeTreePath(mutation.to);
   if (!isValidMove(from, to)) return;
-  const subtree = collectSubtreeFromLayer(layer, from);
+  const subtree =
+    mutation.entryKind === "file" && layer.kinds.get(from) === "directory"
+      ? [{ rel: "", kind: "file" as const }]
+      : collectSubtreeFromLayer(layer, from);
   if (mutation.kind === "move") deleteSubtreeInLayer(layer, from);
   if (subtree.length === 0) {
     if (mutation.kind === "duplicate" || !layer.kinds.has(to))
@@ -548,6 +551,7 @@ export class FileTreeIndex {
   private readonly pendingOptimistic = new Map<TreeOperationId, PendingBatch>();
   private operationPrefix: string | undefined;
   private operationSequence = 0;
+  private optimisticRevision = 0;
   private confirmedSnapshotCache: IndexedTreeSnapshot | null = null;
 
   constructor(prepared?: PreparedFileTreeInput) {
@@ -577,6 +581,10 @@ export class FileTreeIndex {
 
   get hasPendingOptimistic(): boolean {
     return this.pendingOptimistic.size > 0;
+  }
+
+  get optimisticVersion(): number {
+    return this.optimisticRevision;
   }
 
   getPendingOptimistic(): readonly PendingOptimisticEntry[] {
@@ -624,6 +632,7 @@ export class FileTreeIndex {
   }
 
   private rebuildOptimisticOverlay(): void {
+    this.optimisticRevision += 1;
     let layer: MutableLayer | null = null;
     for (const entry of this.pendingOptimistic.values()) {
       if (entry.confirmedCount === entry.items.length) continue;
