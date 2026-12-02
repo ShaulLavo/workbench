@@ -1788,7 +1788,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(rangeBetween(compactedProj, "a", "d.ts")).toEqual(["d.ts"]);
   });
 
-  it("preserves already-loaded rows while a stale or reset lazy directory reloads, while showing loading on initial and error retries", async () => {
+  it("preserves visible loaded rows while a stale or reset lazy directory reloads, while showing loading on initial and error retries", async () => {
     const rootState = createSubscribable<DirectoryLoadState>({ status: "idle" });
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
     let resolveLoad: (() => void) | undefined;
@@ -1905,213 +1905,30 @@ describe("@shaulavo/workbench-tree engine", () => {
     bound.dispose();
   });
 
-  it("replaces stale collapsed-folder entries with fresh filter paths after reset while preserving pending optimistic edits", async () => {
+  it("prunes collapsed subtrees on lazy reset while keeping visible expanded directories and committed operations intact", async () => {
     const rootState = createSubscribable<DirectoryLoadState>({
       status: "loaded",
-      entries: [{ name: "folder", kind: "directory" }],
+      entries: [
+        { name: "open", kind: "directory" },
+        { name: "closed", kind: "directory" },
+      ],
     });
-    const folderState = createSubscribable<DirectoryLoadState>({
+    const openState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [
+        { name: "keep.ts", kind: "file" },
+        { name: "removed.ts", kind: "file" },
+      ],
+    });
+    const closedState = createSubscribable<DirectoryLoadState>({
       status: "loaded",
       entries: [{ name: "needle-old.txt", kind: "file" }],
     });
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
-    let currentFiles = ["folder/needle-old.txt"];
+    let currentFiles = ["open/keep.ts", "closed/needle-old.txt"];
 
     const adapter: FileSystemAdapter = {
-      workspaceId: "ws-filter-reset",
-      writable: createSubscribable(true),
-      listFiles: async () => currentFiles.slice(),
-      readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
-      lazy: {
-        getDirectoryState: (dir) => (dir === "folder" ? folderState : rootState),
-        loadDirectory: async (dir) => {
-          if (dir === "") {
-            rootState.set({ status: "loaded", entries: [{ name: "folder", kind: "directory" }] });
-            return;
-          }
-          folderState.set({ status: "loaded", entries: [{ name: "needle-new.txt", kind: "file" }] });
-        },
-        subscribeInvalidation: (listener) => {
-          invListeners.add(listener);
-          return () => invListeners.delete(listener);
-        },
-      },
-    };
-
-    const model = new FileTreeModel({ initialExpanded: ["folder"] });
-    const bound = bindFileSystemAdapter(model, adapter);
-    await bound.ensureDirectoryLoaded("");
-    await bound.ensureDirectoryLoaded("folder");
-    expect(model.index.hasPath("folder/needle-old.txt")).toBe(true);
-
-    // Collapse folder, filter for "needle", then reset with a fresh file list replacing needle-old.
-    model.setExpanded("folder", false);
-    model.setFilter("needle");
-    await vi.waitFor(() =>
-      expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toContain(
-        "folder/needle-old.txt",
-      ),
-    );
-
-    currentFiles = ["folder/needle-new.txt"];
-    for (const listener of invListeners) {
-      listener({ directories: [], reset: true, operations: [] });
-    }
-    await vi.waitFor(() => {
-      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-      expect(paths).toContain("folder/needle-new.txt");
-      expect(paths).not.toContain("folder/needle-old.txt");
-    });
-
-    // Pending optimistic create inside the collapsed stale folder still surfaces in filtered results.
-    const opId = model.beginOptimistic([
-      { kind: "create", path: "folder/needle-draft.txt", entryKind: "file" },
-    ]);
-    const draftPaths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-    expect(draftPaths).toContain("folder/needle-new.txt");
-    expect(draftPaths).toContain("folder/needle-draft.txt");
-    expect(draftPaths).not.toContain("folder/needle-old.txt");
-    model.finishOptimistic(opId, [], false);
-    bound.dispose();
-  });
-
-  it("applies committed remove and move operations to retained confirmed state on lazy reset invalidation", () => {
-    const model = new FileTreeModel({
-      paths: ["folder/removed.txt", "folder/keep.txt"],
-      initialExpanded: ["folder"],
-    });
-    const opId = model.beginOptimistic([{ kind: "delete", path: "folder/removed.txt" }]);
-    expect(model.index.hasPath("folder/removed.txt")).toBe(false);
-
-    model.applyLazyInvalidation(
-      {
-        reset: true,
-        directories: [],
-        operationId: opId,
-        operations: [{ kind: "remove", path: "folder/removed.txt" }],
-      },
-      undefined,
-    );
-
-    expect(model.index.hasPath("folder/removed.txt")).toBe(false);
-    expect(model.index.hasPath("folder/keep.txt")).toBe(true);
-    expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toEqual([
-      "folder",
-      "folder/keep.txt",
-    ]);
-  });
-
-  it("defers in-flight child retry and explicit child load until a stale ancestor finishes reloading", async () => {
-    const rootState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "folder", kind: "directory" }],
-    });
-    const folderState = createSubscribable<DirectoryLoadState>({ status: "idle" });
-    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
-    let releaseFirstChild: (() => void) | undefined;
-    let releaseRootReset: (() => void) | undefined;
-    let rootLoads = 0;
-    let childLoads = 0;
-
-    const adapter: FileSystemAdapter = {
-      workspaceId: "ws-stale-ancestor-order",
-      writable: createSubscribable(true),
-      listFiles: async () => [],
-      readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
-      lazy: {
-        getDirectoryState: (dir) => (dir === "folder" ? folderState : rootState),
-        loadDirectory: async (dir) => {
-          if (dir === "") {
-            rootLoads += 1;
-            await new Promise<void>((resolve) => {
-              releaseRootReset = resolve;
-            });
-            // Root reports that "folder" was demoted to a file.
-            rootState.set({ status: "loaded", entries: [{ name: "folder", kind: "file" }] });
-            return;
-          }
-          childLoads += 1;
-          if (childLoads === 1) {
-            await new Promise<void>((resolve) => {
-              releaseFirstChild = resolve;
-            });
-          }
-          folderState.set({ status: "loaded", entries: [{ name: "stale-child.ts", kind: "file" }] });
-        },
-        subscribeInvalidation: (listener) => {
-          invListeners.add(listener);
-          return () => invListeners.delete(listener);
-        },
-      },
-    };
-
-    const model = new FileTreeModel({ initialExpanded: ["folder"] });
-    const bound = bindFileSystemAdapter(model, adapter);
-    await vi.waitFor(() => expect(childLoads).toBe(1));
-
-    // Trigger a reset while folder's first load is in flight and hold root's reload open.
-    for (const listener of invListeners) {
-      listener({ directories: [], reset: true, operations: [] });
-    }
-    releaseFirstChild?.();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // Child must NOT start a second load while root is still stale, even if explicitly requested.
-    const explicitChild = bound.ensureDirectoryLoaded("folder");
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(childLoads).toBe(1);
-    expect(model.index.hasPath("folder/stale-child.ts")).toBe(false);
-
-    // Release root reporting folder became a file; explicitChild resolves without ever loading folder again.
-    releaseRootReset?.();
-    await explicitChild;
-    await Promise.resolve();
-    expect(childLoads).toBe(1);
-    expect(model.index.getConfirmedKind("folder")).toBe("file");
-    expect(model.index.hasPath("folder/stale-child.ts")).toBe(false);
-
-    bound.dispose();
-  });
-
-  it("keeps surviving empty directories in collapsed stale folders and preserves fresh filter files across optimistic moves", async () => {
-    const rootState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [
-        { name: "folder", kind: "directory" },
-        { name: "needle-sub", kind: "directory" },
-      ],
-    });
-    const folderState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [
-        { name: "needle-empty", kind: "directory" },
-        { name: "needle-old.txt", kind: "file" },
-      ],
-    });
-    const subState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "old.txt", kind: "file" }],
-    });
-    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
-    let currentFiles = ["folder/needle-old.txt", "needle-sub/old.txt"];
-
-    const adapter: FileSystemAdapter = {
-      workspaceId: "ws-empty-and-move-filter",
+      workspaceId: "ws-reset-prune-collapsed",
       writable: createSubscribable(true),
       listFiles: async () => currentFiles.slice(),
       readText: async () => undefined,
@@ -2123,8 +1940,8 @@ describe("@shaulavo/workbench-tree engine", () => {
       async remove() {},
       lazy: {
         getDirectoryState: (dir) => {
-          if (dir === "folder") return folderState;
-          if (dir === "needle-sub") return subState;
+          if (dir === "open") return openState;
+          if (dir === "closed") return closedState;
           return rootState;
         },
         loadDirectory: async (dir) => {
@@ -2132,10 +1949,14 @@ describe("@shaulavo/workbench-tree engine", () => {
             rootState.set({
               status: "loaded",
               entries: [
-                { name: "folder", kind: "directory" },
-                { name: "needle-sub", kind: "directory" },
+                { name: "open", kind: "directory" },
+                { name: "closed", kind: "directory" },
               ],
             });
+            return;
+          }
+          if (dir === "open") {
+            openState.set({ status: "loaded", entries: [{ name: "keep.ts", kind: "file" }] });
           }
         },
         subscribeInvalidation: (listener) => {
@@ -2145,52 +1966,44 @@ describe("@shaulavo/workbench-tree engine", () => {
       },
     };
 
-    const model = new FileTreeModel({ initialExpanded: ["folder", "needle-sub"] });
+    const model = new FileTreeModel({ initialExpanded: ["open", "closed"] });
     const bound = bindFileSystemAdapter(model, adapter);
     await bound.ensureDirectoryLoaded("");
-    await bound.ensureDirectoryLoaded("folder");
-    await bound.ensureDirectoryLoaded("needle-sub");
+    await bound.ensureDirectoryLoaded("open");
+    await bound.ensureDirectoryLoaded("closed");
 
-    // Collapse both folders, filter for "needle", then invalidate just "folder" with file-only listFiles.
-    model.setExpanded("folder", false);
-    model.setExpanded("needle-sub", false);
+    // Collapse "closed", delete open/removed.ts optimistically, and send a reset carrying that committed remove.
+    model.setExpanded("closed", false);
+    const opId = model.beginOptimistic([{ kind: "delete", path: "open/removed.ts" }]);
+    currentFiles = ["open/keep.ts", "closed/needle-new.txt"];
+
+    for (const listener of invListeners) {
+      listener({
+        directories: [],
+        reset: true,
+        operationId: opId,
+        operations: [{ kind: "remove", path: "open/removed.ts" }],
+      });
+    }
+
+    // Visible "open/keep.ts" stays rendered, committed removal stays absent, and collapsed "closed/needle-old.txt" is pruned immediately.
+    expect(model.index.hasPath("open/keep.ts")).toBe(true);
+    expect(model.index.hasPath("open/removed.ts")).toBe(false);
+    expect(model.index.hasPath("closed")).toBe(true);
+    expect(model.index.hasPath("closed/needle-old.txt")).toBe(false);
+
+    // Filtering shows only the fresh file list entry for the collapsed folder.
     model.setFilter("needle");
-    currentFiles = ["folder/needle-new.txt", "needle-sub/new.txt"];
-    for (const listener of invListeners) {
-      listener({ directories: ["folder"], reset: false, operations: [] });
-    }
     await vi.waitFor(() => {
       const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-      expect(paths).toContain("folder/needle-empty");
-      expect(paths).toContain("folder/needle-new.txt");
-      expect(paths).not.toContain("folder/needle-old.txt");
+      expect(paths).toContain("closed/needle-new.txt");
+      expect(paths).not.toContain("closed/needle-old.txt");
     });
 
-    // Reset invalidation also preserves the empty dir and drops stale files.
-    for (const listener of invListeners) {
-      listener({ directories: [], reset: true, operations: [] });
-    }
-    await vi.waitFor(() => {
-      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-      expect(paths).toContain("folder/needle-empty");
-      expect(paths).toContain("folder/needle-new.txt");
-      expect(paths).not.toContain("folder/needle-old.txt");
-      expect(paths).toContain("needle-sub/new.txt");
-      expect(paths).not.toContain("needle-sub/old.txt");
-    });
-
-    // Optimistically moving collapsed stale "needle-sub" -> "moved-needle" keeps fresh "new.txt" and never resurrects "old.txt".
-    const opId = model.beginOptimistic([
-      { kind: "move", moves: [{ from: "needle-sub", to: "moved-needle", entryKind: "directory" }] },
-    ]);
-    const movedPaths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-    expect(movedPaths).toContain("moved-needle/new.txt");
-    expect(movedPaths).not.toContain("moved-needle/old.txt");
-    model.finishOptimistic(opId, [], false);
     bound.dispose();
   });
 
-  it("stops nested ancestor waiting immediately when root demotes an intermediate directory", async () => {
+  it("defers in-flight child retry and deep nested loads until stale ancestors finish and stops if demoted", async () => {
     const rootState = createSubscribable<DirectoryLoadState>({
       status: "loaded",
       entries: [{ name: "a", kind: "directory" }],
@@ -2211,7 +2024,7 @@ describe("@shaulavo/workbench-tree engine", () => {
     let releaseRoot: (() => void) | undefined;
 
     const adapter: FileSystemAdapter = {
-      workspaceId: "ws-deep-demote",
+      workspaceId: "ws-stale-ancestor-demote",
       writable: createSubscribable(true),
       listFiles: async () => [],
       readText: async () => undefined,
@@ -2252,166 +2065,27 @@ describe("@shaulavo/workbench-tree engine", () => {
     const bound = bindFileSystemAdapter(model, adapter);
     await vi.waitFor(() => expect(loadedDirs).toContain("a"));
 
-    // Reset while "a" is loading and "a/b" & "a/b/c" were never subscribed, then explicitly request "a/b/c".
+    // Reset while "a" is in flight and "a/b" & "a/b/c" are unsubscribed; release "a" while root is held open.
     for (const listener of invListeners) {
       listener({ directories: [], reset: true, operations: [] });
     }
-    const waitC = bound.ensureDirectoryLoaded("a/b/c");
     releaseA?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadedDirs.filter((d) => d === "a")).toHaveLength(1);
+
+    const waitC = bound.ensureDirectoryLoaded("a/b/c");
+    await Promise.resolve();
+    expect(loadedDirs).not.toContain("a/b");
+
+    // Root demotes "a" to a file; neither "a", "a/b", nor "a/b/c" reloads.
     releaseRoot?.();
     await waitC;
     await Promise.resolve();
-
+    expect(loadedDirs.filter((d) => d === "a")).toHaveLength(1);
     expect(loadedDirs).not.toContain("a/b");
     expect(loadedDirs).not.toContain("a/b/c");
     expect(model.index.getConfirmedKind("a")).toBe("file");
-    bound.dispose();
-  });
-
-  it("hides deleted files cached inside a loaded subdirectory when its collapsed parent is invalidated", async () => {
-    const rootState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "folder", kind: "directory" }],
-    });
-    const folderState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "needle-dir", kind: "directory" }],
-    });
-    const nestedState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "deleted.txt", kind: "file" }],
-    });
-    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
-    let currentFiles = ["folder/needle-dir/deleted.txt"];
-
-    const adapter: FileSystemAdapter = {
-      workspaceId: "ws-stale-parent-descendant",
-      writable: createSubscribable(true),
-      listFiles: async () => currentFiles.slice(),
-      readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
-      lazy: {
-        getDirectoryState: (dir) => {
-          if (dir === "folder") return folderState;
-          if (dir === "folder/needle-dir") return nestedState;
-          return rootState;
-        },
-        loadDirectory: async () => {},
-        subscribeInvalidation: (listener) => {
-          invListeners.add(listener);
-          return () => invListeners.delete(listener);
-        },
-      },
-    };
-
-    const model = new FileTreeModel({ initialExpanded: ["folder", "folder/needle-dir"] });
-    const bound = bindFileSystemAdapter(model, adapter);
-    await bound.ensureDirectoryLoaded("");
-    await bound.ensureDirectoryLoaded("folder");
-    await bound.ensureDirectoryLoaded("folder/needle-dir");
-    expect(model.index.hasPath("folder/needle-dir/deleted.txt")).toBe(true);
-
-    // Collapse folder, filter for "needle", remove needle-dir on disk, and send a non-reset invalidation for folder.
-    model.setExpanded("folder", false);
-    model.setFilter("needle");
-    await vi.waitFor(() =>
-      expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toContain(
-        "folder/needle-dir/deleted.txt",
-      ),
-    );
-
-    currentFiles = [];
-    for (const listener of invListeners) {
-      listener({ directories: ["folder"], reset: false, operations: [] });
-    }
-    await vi.waitFor(() => {
-      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-      expect(paths).not.toContain("folder/needle-dir/deleted.txt");
-    });
-
-    bound.dispose();
-  });
-
-  it("keeps destination unloaded when moving a loaded descendant out of a stale parent and reports replacement file kind", async () => {
-    const rootState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "folder", kind: "directory" }],
-    });
-    const folderState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [{ name: "needle-dir", kind: "directory" }],
-    });
-    const nestedState = createSubscribable<DirectoryLoadState>({
-      status: "loaded",
-      entries: [
-        { name: "deleted.txt", kind: "file" },
-        { name: "morphed", kind: "directory" },
-      ],
-    });
-    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
-    let currentFiles = ["folder/needle-dir/deleted.txt"];
-
-    const adapter: FileSystemAdapter = {
-      workspaceId: "ws-move-stale-descendant",
-      writable: createSubscribable(true),
-      listFiles: async () => currentFiles.slice(),
-      readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
-      lazy: {
-        getDirectoryState: (dir) => {
-          if (dir === "folder") return folderState;
-          if (dir === "folder/needle-dir") return nestedState;
-          return rootState;
-        },
-        loadDirectory: async () => {},
-        subscribeInvalidation: (listener) => {
-          invListeners.add(listener);
-          return () => invListeners.delete(listener);
-        },
-      },
-    };
-
-    const model = new FileTreeModel({ initialExpanded: ["folder", "folder/needle-dir"] });
-    const bound = bindFileSystemAdapter(model, adapter);
-    await bound.ensureDirectoryLoaded("");
-    await bound.ensureDirectoryLoaded("folder");
-    await bound.ensureDirectoryLoaded("folder/needle-dir");
-
-    // Collapse folder, filter for "needle", replace deleted.txt with new.txt and replace directory "morphed" with a file.
-    model.setExpanded("folder", false);
-    model.setFilter("needle");
-    currentFiles = ["folder/needle-dir/new.txt", "folder/needle-dir/morphed"];
-    for (const listener of invListeners) {
-      listener({ directories: ["folder"], reset: false, operations: [] });
-    }
-    await vi.waitFor(() => {
-      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-      expect(paths).toContain("folder/needle-dir/new.txt");
-      expect(paths).not.toContain("folder/needle-dir/deleted.txt");
-    });
-
-    // getEntryKind must match the filtered row kind ("file") for the replaced entry and return undefined for deleted files.
-    expect(model.getEntryKind("folder/needle-dir/morphed")).toBe("file");
-    expect(model.getEntryKind("folder/needle-dir/deleted.txt")).toBeUndefined();
-
-    // Moving folder/needle-dir to root must NOT carry its stale loaded flag or resurrect deleted.txt.
-    const opId = model.beginOptimistic([
-      { kind: "move", moves: [{ from: "folder/needle-dir", to: "needle-dir", entryKind: "directory" }] },
-    ]);
-    const movedPaths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
-    expect(movedPaths).toContain("needle-dir/new.txt");
-    expect(movedPaths).not.toContain("needle-dir/deleted.txt");
-    model.finishOptimistic(opId, [], false);
 
     bound.dispose();
   });

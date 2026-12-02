@@ -301,14 +301,6 @@ function isValidMove(from: string, to: string): boolean {
   return Boolean(from && to && isTreePath(from) && isTreePath(to) && !isSameOrInside(to, from));
 }
 
-function hasUnloadedAncestor(layer: MutableLayer, path: string): boolean {
-  if (!layer.loaded.has("")) return true;
-  for (const anc of ancestorsOf(path)) {
-    if (!layer.loaded.has(anc)) return true;
-  }
-  return false;
-}
-
 function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): void {
   if (mutation.kind === "create") {
     createPathInLayer(layer, normalizeTreePath(mutation.path), mutation.entryKind);
@@ -322,29 +314,14 @@ function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): 
   const to = normalizeTreePath(mutation.to);
   if (!isValidMove(from, to)) return;
   const subtree = collectSubtreeFromLayer(layer, from);
-  const loadedRelDirs = new Set<string>();
-  for (const item of subtree) {
-    if (item.kind !== "directory") continue;
-    const srcPath = item.rel ? `${from}/${item.rel}` : from;
-    if (layer.loaded.has(srcPath) && !hasUnloadedAncestor(layer, srcPath)) {
-      loadedRelDirs.add(item.rel);
-    }
-  }
-  const sourceWasLoaded = layer.loaded.has(from) && !hasUnloadedAncestor(layer, from);
   if (mutation.kind === "move") deleteSubtreeInLayer(layer, from);
   if (subtree.length === 0) {
-    if (mutation.kind === "duplicate" || !layer.kinds.has(to)) {
+    if (mutation.kind === "duplicate" || !layer.kinds.has(to))
       createPathInLayer(layer, to, mutation.entryKind);
-      if (mutation.entryKind === "directory" && !sourceWasLoaded) layer.loaded.delete(to);
-    }
     return;
   }
   for (const item of subtree) {
-    const destPath = item.rel ? `${to}/${item.rel}` : to;
-    createPathInLayer(layer, destPath, item.kind);
-    if (item.kind === "directory" && !loadedRelDirs.has(item.rel)) {
-      layer.loaded.delete(destPath);
-    }
+    createPathInLayer(layer, item.rel ? `${to}/${item.rel}` : to, item.kind);
   }
 }
 
@@ -486,8 +463,7 @@ function moveSubtreeInLayerPreservingLoaded(
   for (const item of subtree) {
     if (item.kind !== "directory") continue;
     const srcPath = item.rel ? `${from}/${item.rel}` : from;
-    if (!layer.loaded.has(srcPath) || hasUnloadedAncestor(layer, srcPath)) continue;
-    loadedRelDirs.add(item.rel);
+    if (layer.loaded.has(srcPath)) loadedRelDirs.add(item.rel);
     const lazyState = lazyStates.get(srcPath);
     if (lazyState) savedLazyStates.set(item.rel, lazyState);
   }
@@ -504,6 +480,8 @@ function moveSubtreeInLayerPreservingLoaded(
     if (savedState) lazyStates.set(destPath, savedState);
   }
 }
+
+const ROOT_ONLY: ReadonlySet<string> = new Set([""]);
 
 function applyCommittedLazyOperation(
   batch: MutableLayer,
@@ -528,6 +506,17 @@ function applyCommittedLazyOperations(
   batchChildren(layer, (batch) => {
     for (const op of operations) applyCommittedLazyOperation(batch, lazyStates, op);
   });
+}
+
+function pruneCollapsedSubtrees(layer: MutableLayer, retainedDirs: ReadonlySet<string>): void {
+  for (const dir of Array.from(layer.children.keys())) {
+    if (retainedDirs.has(dir) || !layer.children.has(dir)) continue;
+    const entries = layer.children.get(dir);
+    if (!entries || entries.length === 0) continue;
+    for (const entry of entries.slice()) {
+      deleteSubtreeInLayer(layer, joinPath(dir, entry.name));
+    }
+  }
 }
 
 /**
@@ -625,20 +614,6 @@ export class FileTreeIndex {
       applyMutationsToLayer(layer, entry.items.slice(entry.confirmedCount));
     }
     this.optimisticOverlay = layer;
-  }
-
-  /** Returns `target` overlaid with this index's unconfirmed optimistic mutations, or `target` when none exist. */
-  overlayPendingOptimistic(target: FileTreeIndex): FileTreeIndex {
-    let layer: MutableLayer | null = null;
-    for (const entry of this.pendingOptimistic.values()) {
-      if (entry.confirmedCount === entry.items.length) continue;
-      layer ??= cloneLayer(target.confirmedChildren(), target.confirmedKinds(), target.confirmedLoaded());
-      applyMutationsToLayer(layer, entry.items.slice(entry.confirmedCount));
-    }
-    if (!layer) return target;
-    const overlaid = new FileTreeIndex(target.base);
-    overlaid.confirmedOverlay = layer;
-    return overlaid;
   }
 
   getChildren(dirPath: string): readonly DirEntry[] {
@@ -861,6 +836,7 @@ export class FileTreeIndex {
   applyLazyInvalidation(
     event: LazyInvalidationEvent,
     operations: readonly LazyInvalidationOperation[] = normalizeLazyOperations(event.operations),
+    retainedDirectories: ReadonlySet<string> = ROOT_ONLY,
   ): void {
     this.confirmPendingItems(event.operationId, operations, matchesLazyItem);
     const layer = this.ensureConfirmedMutable();
@@ -868,6 +844,7 @@ export class FileTreeIndex {
     if (event.reset) {
       this.lazyStates.clear();
       layer.loaded.clear();
+      pruneCollapsedSubtrees(layer, retainedDirectories);
       this.rebuildOptimisticOverlay();
       return;
     }
