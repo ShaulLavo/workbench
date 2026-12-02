@@ -276,10 +276,17 @@ function useDraftViewSnapshot(
 
 function createAttachmentState() {
   let attachment: EditorSessionAttachment | null = null;
+  const scrollByBuffer = new WeakMap<EditorTextBuffer, EditorScrollPosition>();
   return {
     get: () => attachment,
     set(next: EditorSessionAttachment | null) {
       attachment = next;
+    },
+    saveScroll(current: EditorSessionAttachment, scroll: EditorScrollPosition) {
+      scrollByBuffer.set(current.session.buffer, scroll);
+    },
+    getScroll(next: EditorSessionAttachment): EditorScrollPosition | undefined {
+      return scrollByBuffer.get(next.session.buffer);
     },
     resolvePath(documentId: string) {
       return attachment?.documentId === documentId ? attachment.path : undefined;
@@ -454,7 +461,9 @@ function CodeEditorSurface({
       const current = attachmentState.get();
       if (!current) return;
       attachmentState.set(null);
-      emitBeforeDetach(current, editor.getScrollPosition());
+      const scroll = editor.getScrollPosition();
+      attachmentState.saveScroll(current, scroll);
+      emitBeforeDetach(current, scroll);
       editor.detachSession();
       emitDetached(editor);
     };
@@ -479,7 +488,9 @@ function CodeEditorSurface({
     if (!attachment) {
       if (!current) return;
       attachmentState.set(null);
-      emitBeforeDetach(current, editor.getScrollPosition());
+      const scroll = editor.getScrollPosition();
+      attachmentState.saveScroll(current, scroll);
+      emitBeforeDetach(current, scroll);
       editor.detachSession();
       editor.clear();
       emitDetached(editor);
@@ -496,9 +507,13 @@ function CodeEditorSurface({
     const sameBufferSession = current?.session === attachment.session;
     const scrollToRestore = sameBufferSession
       ? editor.getScrollPosition()
-      : (attachment.scrollPosition ?? attachment.session.view.getScrollPosition());
+      : (attachment.scrollPosition ??
+        attachmentState.getScroll(attachment) ??
+        attachment.session.view.getScrollPosition());
     if (current && !sameBufferSession) {
-      emitBeforeDetach(current, editor.getScrollPosition());
+      const scroll = editor.getScrollPosition();
+      attachmentState.saveScroll(current, scroll);
+      emitBeforeDetach(current, scroll);
     }
 
     attachmentState.set(attachment);
@@ -529,12 +544,16 @@ function CodeEditorSurface({
     if (!active || !editor || !attachment || !focusDecision) return;
     if (appliedFocusSeqRef.current === focusSeq) return;
     appliedFocusSeqRef.current = focusSeq;
-    if (focusDecision.shouldFocusEditor) {
+    const shouldFocus = focusDecision.shouldFocusEditor && (!narrow || focusDecision.origin === "keyboard");
+    if (shouldFocus) {
       editor.focus();
     } else {
-      dismissSoftKeyboardOnTouchActivation(focusDecision, rootElRef.current);
+      dismissSoftKeyboardOnTouchActivation(
+        { shouldFocusEditor: false, origin: focusDecision.origin },
+        rootElRef.current,
+      );
     }
-  }, [active, editor, attachment, focusDecision, focusSeq]);
+  }, [active, editor, attachment, focusDecision, focusSeq, narrow]);
 
   const attachHostRef = (element: HTMLDivElement | null) => {
     hostElRef.current = element;

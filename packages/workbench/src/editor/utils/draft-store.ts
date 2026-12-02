@@ -497,7 +497,10 @@ function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): voi
 
   const entry = store.entries.get(documentId);
   const isOpen = store.openTabs.has(documentId);
-  if (entry && entry.pendingOperations === 0 && !isDraftEntryDirty(entry)) {
+  const keepLive =
+    entry !== undefined &&
+    (entry.pendingOperations > 0 || isDraftEntryDirty(entry) || (isOpen && entry.missing));
+  if (entry && !keepLive) {
     store.entries.delete(documentId);
     entry.stopWatching?.();
     entry.stopWatching = undefined;

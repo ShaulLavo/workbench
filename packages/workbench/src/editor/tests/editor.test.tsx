@@ -53,6 +53,7 @@ import {
   subscribeDocumentDraft,
   subscribeDraftStore,
   syncDocumentDraftFromDisk,
+  trackOpenDocumentDrafts,
   utf8ByteLength,
 } from "../utils/draft-store";
 import { applyTabPlacement, computeEdgeDropZone, listGroupNodes } from "../groups/index";
@@ -2496,5 +2497,87 @@ describe("@shaulavo/workbench-editor", () => {
       });
     });
     expect(host.querySelector('[data-testid="custom-empty"]')?.textContent).toBe("Nothing open");
+  });
+
+  it("keeps open missing drafts live across tab switches until closed, then disposes them", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "content", revision: "r1", byteLength: 7 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    const track = trackOpenDocumentDrafts(adapter);
+    track(new Set(["gone.ts"]));
+    const unsub = subscribeDocumentDraft(adapter, "gone.ts", () => {});
+    seedDocumentDraft(adapter, "gone.ts", { text: "content", revision: "r1", byteLength: 7 });
+    expect(syncDocumentDraftFromDisk(adapter, "gone.ts", undefined)).toBe("missing");
+
+    // Switching away unsubscribes the view, but the open missing tab stays live so its badge & text persist.
+    unsub();
+    await Promise.resolve();
+    expect(getDocumentDraft(adapter, "gone.ts")?.missing).toBe(true);
+    expect(getDocumentDraft(adapter, "gone.ts")?.buffer.materializeFullText()).toBe("content");
+
+    // Closing the tab disposes the clean missing draft on the next microtask.
+    track(new Set());
+    await Promise.resolve();
+    expect(getDocumentDraft(adapter, "gone.ts")).toBeUndefined();
+  });
+
+  it("suppresses mouse auto-focus on narrowViewport while keeping keyboard focus", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async (id) => ({ text: `body of ${id}`, revision: `r-${id}`, byteLength: 12 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    const groupsState = createSubscribable<EditorGroupsSnapshot>({
+      activeGroupId: "main",
+      root: {
+        kind: "group",
+        id: "main",
+        selectedTabId: "a.ts",
+        tabs: [
+          { id: "a.ts", documentId: "a.ts", kind: "file", path: "a.ts", label: "a.ts", title: "a.ts" },
+          { id: "b.ts", documentId: "b.ts", kind: "file", path: "b.ts", label: "b.ts", title: "b.ts" },
+        ],
+      },
+    });
+    const groups: EditorGroupAdapter = {
+      groups: groupsState,
+      selectTab: (_gid, tabId) => {
+        const cur = groupsState.getSnapshot();
+        if (cur.root.kind !== "group") return;
+        groupsState.set({ ...cur, root: { ...cur.root, selectedTabId: tabId } });
+      },
+      openDocument: () => {},
+      closeTabs: () => {},
+      pinTab: () => {},
+      placeTab: () => {},
+    };
+    let liveEditor: Editor | null = null;
+    const host = mount(
+      <EditorWorkbench
+        documents={adapter}
+        groups={groups}
+        highlighting={false}
+        narrowViewport={true}
+        onEditorReady={(ed) => {
+          liveEditor = ed;
+        }}
+      />,
+    );
+    await act(async () => {});
+    expect(liveEditor).not.toBeNull();
+    const focusSpy = vi.spyOn(liveEditor!, "focus");
+
+    const tabButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    await act(async () => {
+      tabButtons[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    expect(focusSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tabButtons[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
   });
 });
