@@ -41,6 +41,7 @@ import {
 import {
   computeIncrementalUtf8Delta,
   discardDocumentDraft,
+  type DraftStoreChangeEvent,
   getDirtyDocumentSnapshots,
   getDocumentDraft,
   getOpenDocumentDraftIds,
@@ -2473,7 +2474,12 @@ describe("@shaulavo/workbench-editor", () => {
         headerSlot={<nav data-testid="custom-crumbs">a.ts</nav>}
         renderTabIcon={(tab) => <span data-testid="custom-tab-icon">{tab.label}</span>}
         tabTestId={() => "custom-editor-tab"}
-        onTabContextMenu={onTabContextMenu}
+        dirtyTestId={(tab, active) => (active ? `dirty-${tab.id}` : undefined)}
+        onReorderTab={(_gid, _from, _to, _tabId) => {}}
+        onTabContextMenu={(tab, event) => {
+          const _div: HTMLDivElement = event.currentTarget;
+          onTabContextMenu(tab, _div);
+        }}
         hostTestId="custom-editor-host"
         emptyState={<div data-testid="custom-empty">Nothing open</div>}
       />,
@@ -2577,6 +2583,234 @@ describe("@shaulavo/workbench-editor", () => {
 
     await act(async () => {
       tabButtons[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents queued or in-flight saves from writing or reinserting a discarded draft", async () => {
+    let releaseFirstSave: (() => void) | undefined;
+    const savedCalls: { readonly id: string; readonly text: string }[] = [];
+    const promoted: string[] = [];
+    const durableSaves: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "initial", revision: "r1", byteLength: 7 }),
+      saveDocument: async (id, text) => {
+        savedCalls.push({ id, text });
+        if (savedCalls.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstSave = resolve;
+          });
+          return { written: true, nextRevision: "r2", savedDocumentId: "promoted.ts" };
+        }
+        return { written: true, nextRevision: "r3" };
+      },
+      onDocumentPromoted: (from, to) => promoted.push(`${from}->${to}`),
+      onDurableSave: (id) => durableSaves.push(id),
+    };
+    const events: DraftStoreChangeEvent[] = [];
+    const stop = subscribeDraftStore(adapter, (ev) => events.push(ev));
+    try {
+      const entry = seedDocumentDraft(adapter, "draft.ts", {
+        text: "initial",
+        revision: "r1",
+        byteLength: 7,
+      });
+      const snap = entry.buffer.getSnapshot();
+      entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+        { from: 0, to: snap.length, text: "discard-me" },
+      ]);
+
+      // Start an in-flight save AND queue a second save behind it, then discard immediately.
+      const firstSave = persistDocumentDraft(adapter, "draft.ts");
+      const queuedSave = persistDocumentDraft(adapter, "draft.ts");
+      await Promise.resolve();
+      discardDocumentDraft(adapter, "draft.ts");
+      events.length = 0;
+
+      // Release the in-flight save; neither save may promote/reinsert, fire callbacks, or run the queued save.
+      releaseFirstSave?.();
+      expect(await firstSave).toEqual({ status: "skipped" });
+      expect(await queuedSave).toEqual({ status: "skipped" });
+      expect(savedCalls).toHaveLength(1);
+      expect(getDocumentDraft(adapter, "draft.ts")).toBeUndefined();
+      expect(getDocumentDraft(adapter, "promoted.ts")).toBeUndefined();
+      expect(promoted).toEqual([]);
+      expect(durableSaves).toEqual([]);
+      expect(events).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("enumerates and reconciles background detached tabs when their disk file is deleted", async () => {
+    let diskMissing = false;
+    const savedBodies: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () =>
+        diskMissing
+          ? { text: "", revision: undefined, byteLength: 0, missing: true }
+          : { text: "important content", revision: "r1", byteLength: 17 },
+      saveDocument: async (_id, text) => {
+        savedBodies.push(text);
+        return { written: true, nextRevision: "r2" };
+      },
+    };
+    const track = trackOpenDocumentDrafts(adapter);
+    track(new Set(["bg.ts"]));
+    const unsub = subscribeDocumentDraft(adapter, "bg.ts", () => {});
+    seedDocumentDraft(adapter, "bg.ts", { text: "important content", revision: "r1", byteLength: 17 });
+
+    // Switching away from a clean open tab moves it to detached, yet it remains enumerable.
+    unsub();
+    await Promise.resolve();
+    expect(getDocumentDraft(adapter, "bg.ts")).toBeUndefined();
+    expect(getOpenDocumentDraftIds(adapter)).toContain("bg.ts");
+
+    // Disk deletion promotes the detached draft back into live entries with its last buffer intact.
+    diskMissing = true;
+    expect(syncDocumentDraftFromDisk(adapter, "bg.ts", undefined)).toBe("missing");
+    const restored = getDocumentDraft(adapter, "bg.ts");
+    expect(restored?.missing).toBe(true);
+    expect(restored?.hasBuffer).toBe(true);
+    expect(restored?.buffer.materializeFullText()).toBe("important content");
+
+    // Reselecting the tab keeps the live missing draft with its preserved buffer; explicit save recreates it.
+    const resub = subscribeDocumentDraft(adapter, "bg.ts", () => {});
+    try {
+      const reselected = await loadDocumentDraft(adapter, "bg.ts");
+      expect(reselected?.missing).toBe(true);
+      expect(reselected?.buffer.materializeFullText()).toBe("important content");
+      expect(await persistDocumentDraft(adapter, "bg.ts")).toEqual({ status: "saved" });
+      expect(savedBodies).toEqual(["important content"]);
+      expect(getDocumentDraft(adapter, "bg.ts")?.missing).toBe(false);
+    } finally {
+      resub();
+    }
+
+    track(new Set());
+    await Promise.resolve();
+  });
+
+  it("applies updated readOnly and languageId metadata when a dirty buffer matches disk", async () => {
+    const saves: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "hello", revision: "r1", byteLength: 5 }),
+      saveDocument: async (id) => {
+        saves.push(id);
+        return { written: true, nextRevision: "r3" };
+      },
+    };
+    const entry = seedDocumentDraft(adapter, "meta.ts", {
+      text: "hello",
+      revision: "r1",
+      byteLength: 5,
+      languageId: "typescript",
+      readOnly: false,
+    });
+    const snap = entry.buffer.getSnapshot();
+    entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+      { from: 0, to: snap.length, text: "matched" },
+    ]);
+
+    expect(
+      syncDocumentDraftFromDisk(adapter, "meta.ts", {
+        text: "matched",
+        revision: "r2",
+        byteLength: 7,
+        languageId: "json",
+        readOnly: true,
+      }),
+    ).toBe("marked-clean");
+    expect(entry.readOnly).toBe(true);
+    expect(entry.languageId).toBe("json");
+    expect(await persistDocumentDraft(adapter, "meta.ts")).toEqual({ status: "skipped" });
+    expect(saves).toEqual([]);
+  });
+
+  it("keeps caller-owned session view scroll positions independent and honors explicit pen focus on narrowViewport", async () => {
+    // 1. Session mode: two caller-owned views over the same buffer keep independent scroll offsets.
+    const sharedBuffer = createEditorTextBuffer(
+      Array.from({ length: 80 }, (_, idx) => `line ${idx + 1}`).join("\n"),
+    );
+    const viewA = createEditorViewSession(sharedBuffer);
+    const viewB = createEditorViewSession(sharedBuffer);
+    viewA.setScrollPosition({ left: 0, top: 200 });
+    viewB.setScrollPosition({ left: 0, top: 500 });
+    const sessionA = createEditorBufferSession(sharedBuffer, viewA);
+    const sessionB = createEditorBufferSession(sharedBuffer, viewB);
+
+    const attachedScrolls: number[] = [];
+    let sessionEditor: Editor | null = null;
+    mount(
+      <CodeEditor
+        session={{ session: sessionA, documentId: "shared.ts" }}
+        highlighting={false}
+        onEditorReady={(ed) => {
+          sessionEditor = ed;
+        }}
+      />,
+    );
+    expect(sessionEditor).not.toBeNull();
+    const attachSpy = vi.spyOn(sessionEditor!, "attachSession");
+    vi.spyOn(sessionEditor!, "getScrollPosition").mockReturnValue({ left: 0, top: 200 });
+    act(() => {
+      activeRoot?.render(
+        <WorkbenchPortalProvider>
+          <CodeEditor
+            session={{ session: sessionB, documentId: "shared.ts" }}
+            highlighting={false}
+            onAttached={(_ed, _att) => {
+              const call = attachSpy.mock.calls.at(-1);
+              attachedScrolls.push(call?.[1]?.scrollPosition?.top ?? -1);
+            }}
+          />
+        </WorkbenchPortalProvider>,
+      );
+    });
+    expect(attachedScrolls).toEqual([500]);
+
+    // 2. Adapter mode on narrowViewport still honors an explicit pen/always focusDecision.
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "pen focus", revision: "r1", byteLength: 9 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    let penEditor: Editor | null = null;
+    mount(
+      <CodeEditor
+        adapter={adapter}
+        documentId="pen.ts"
+        highlighting={false}
+        narrowViewport={true}
+        focusDecision={{ shouldFocusEditor: true, origin: "pen" }}
+        focusSeq={1}
+        onEditorReady={(ed) => {
+          penEditor = ed;
+        }}
+      />,
+    );
+    await act(async () => {});
+    expect(penEditor).not.toBeNull();
+    const focusSpy = vi.spyOn(penEditor!, "focus");
+    await act(async () => {
+      activeRoot?.render(
+        <WorkbenchPortalProvider>
+          <CodeEditor
+            adapter={adapter}
+            documentId="pen.ts"
+            highlighting={false}
+            narrowViewport={true}
+            focusDecision={{ shouldFocusEditor: true, origin: "pen" }}
+            focusSeq={2}
+            onEditorReady={(ed) => {
+              penEditor = ed;
+            }}
+          />
+        </WorkbenchPortalProvider>,
+      );
     });
     expect(focusSpy).toHaveBeenCalledTimes(1);
   });

@@ -84,6 +84,7 @@ export interface DocumentDraftEntry {
   error: DraftOperationError | undefined;
   resolvingConflict: boolean;
   replacingFromDisk: boolean;
+  discarded: boolean;
   pendingOperations: number;
   queue: Promise<void>;
   stopWatching?: () => void;
@@ -357,10 +358,13 @@ export function getDocumentDraft(
   return adapterDraftStores.get(adapter)?.entries.get(documentId);
 }
 
-/** Lists every currently loaded document draft ID for `adapter`. */
+/** Lists every currently loaded or detached open document draft ID for `adapter`. */
 export function getOpenDocumentDraftIds(adapter: EditorDocumentAdapter): readonly DocumentId[] {
   const store = adapterDraftStores.get(adapter);
-  return store ? Array.from(store.entries.keys()) : [];
+  if (!store) return [];
+  const ids = new Set<DocumentId>(store.entries.keys());
+  for (const id of store.detached.keys()) ids.add(id);
+  return Array.from(ids);
 }
 
 /** Subscribes to store-wide draft edits and state transitions for an adapter. */
@@ -389,6 +393,7 @@ export function discardDocumentDraft(adapter: EditorDocumentAdapter, documentId:
   }
   const entry = store.entries.get(documentId);
   if (entry) {
+    entry.discarded = true;
     store.entries.delete(documentId);
     entry.stopWatching?.();
     entry.stopWatching = undefined;
@@ -396,10 +401,29 @@ export function discardDocumentDraft(adapter: EditorDocumentAdapter, documentId:
   }
   const detached = store.detached.get(documentId);
   if (detached) {
+    detached.discarded = true;
     store.detached.delete(documentId);
     detached.dispose();
   }
   notifyDoc(store, documentId);
+}
+
+function promoteDetachedMissingDraft(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  documentId: DocumentId,
+  detached: DocumentDraftEntry,
+): SyncDiskResult {
+  store.detached.delete(documentId);
+  detached.documentId = documentId;
+  detached.missing = true;
+  detached.revision = undefined;
+  detached.diskBaselineText = undefined;
+  detached.conflict = undefined;
+  store.entries.set(documentId, detached);
+  bindEntryConflictWatcher(store, adapter, detached);
+  notifyDoc(store, documentId);
+  return "missing";
 }
 
 /**
@@ -414,10 +438,16 @@ export function syncDocumentDraftFromDisk(
   disk: LoadedDocument | undefined,
 ): SyncDiskResult {
   const store = adapterDraftStores.get(adapter);
-  const entry = store?.entries.get(documentId);
-  if (!store || !entry || entry.pendingOperations > 0 || entry.resolvingConflict) return "skipped";
-
+  if (!store) return "skipped";
   const isMissing = !disk || Boolean(disk.missing) || disk.revision === undefined;
+  const entry = store.entries.get(documentId);
+  if (!entry) {
+    const detached = store.detached.get(documentId);
+    if (!detached || !isMissing) return "skipped";
+    return promoteDetachedMissingDraft(store, adapter, documentId, detached);
+  }
+  if (entry.pendingOperations > 0 || entry.resolvingConflict) return "skipped";
+
   if (isMissing) {
     if (entry.missing && entry.conflict === undefined && entry.revision === undefined) {
       return "unchanged";
@@ -431,7 +461,10 @@ export function syncDocumentDraftFromDisk(
   }
 
   if (disk.revision === entry.revision) {
-    if (!entry.missing && entry.conflict === undefined) return "unchanged";
+    const metadataChanged = entry.languageId !== disk.languageId || entry.readOnly !== disk.readOnly;
+    if (!entry.missing && entry.conflict === undefined && !metadataChanged) return "unchanged";
+    entry.languageId = disk.languageId;
+    entry.readOnly = disk.readOnly;
     entry.missing = false;
     entry.conflict = undefined;
     notifyDoc(store, entry.documentId);
@@ -448,6 +481,8 @@ export function syncDocumentDraftFromDisk(
   if (entry.hasBuffer && entry.buffer.materializeFullText() === disk.text) {
     entry.revision = disk.revision;
     entry.diskBaselineText = disk.text;
+    entry.languageId = disk.languageId;
+    entry.readOnly = disk.readOnly;
     entry.missing = false;
     entry.needsReconciliation = false;
     entry.conflict = undefined;
@@ -556,7 +591,7 @@ export function subscribeDocumentDraft(
 
 function subscribeBuffer(store: AdapterDraftStore, entry: DocumentDraftEntry): () => void {
   return entry.buffer.subscribe((event: EditorTextBufferChange) => {
-    if (entry.replacingFromDisk) return;
+    if (entry.replacingFromDisk || entry.discarded) return;
     if (event.change.kind === "save-checkpoint") {
       notifyDoc(store, entry.documentId);
       return;
@@ -603,7 +638,9 @@ function bindEntryConflictWatcher(
   entry: DocumentDraftEntry,
 ): void {
   entry.stopWatching?.();
+  if (entry.discarded) return;
   entry.stopWatching = watchDocumentConflicts(adapter, entry.documentId, (conflict) => {
+    if (entry.discarded) return;
     if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId);
   });
 }
@@ -657,6 +694,7 @@ function createDocumentDraft(
     error: undefined,
     resolvingConflict: false,
     replacingFromDisk: false,
+    discarded: false,
     pendingOperations: 0,
     queue: Promise.resolve(),
     dispose: () => unsubscribeBuffer(),
@@ -813,15 +851,18 @@ function enqueueOperation(
 ): Promise<DraftOperationResult> {
   entry.pendingOperations += 1;
   const result = entry.queue.then(async (): Promise<DraftOperationResult> => {
+    if (entry.discarded) return { status: "skipped" };
     const previousError = entry.error;
     if (!entry.needsReconciliation) entry.error = undefined;
     try {
       const outcome = await run();
+      if (entry.discarded) return { status: "skipped" };
       if (outcome.status === "skipped" && entry.error === undefined && previousError !== undefined) {
         entry.error = previousError;
       }
       return outcome;
     } catch (cause) {
+      if (entry.discarded) return { status: "skipped" };
       entry.error = {
         operation,
         message: cause instanceof Error ? cause.message : "Unexpected document adapter error",
@@ -830,8 +871,10 @@ function enqueueOperation(
     } finally {
       entry.pendingOperations -= 1;
       if (operation !== "save") entry.resolvingConflict = false;
-      notifyDoc(store, entry.documentId);
-      pruneClosedDraft(store, entry.documentId);
+      if (!entry.discarded) {
+        notifyDoc(store, entry.documentId);
+        pruneClosedDraft(store, entry.documentId);
+      }
     }
   });
   entry.queue = result.then(
@@ -918,7 +961,7 @@ async function persistSnapshot(
     store,
     () => entry.documentId,
     async () => {
-      if (canExecute && !canExecute()) return { status: "skipped" };
+      if (entry.discarded || (canExecute && !canExecute())) return { status: "skipped" };
       const targetId = entry.documentId;
       const expectedRevision = getExpectedRevision();
       const previousConflict = entry.conflict;
@@ -927,6 +970,7 @@ async function persistSnapshot(
       const checkpoint = entry.buffer.captureSaveCheckpoint();
       const text = entry.buffer.materializeFullText();
       const outcome = await adapter.saveDocument(targetId, text, expectedRevision);
+      if (entry.discarded) return { status: "skipped" };
       if (!outcome.written) {
         if (entry.conflict && entry.conflict !== previousConflict) {
           if (outcome.currentRevision !== undefined) {
@@ -982,7 +1026,9 @@ export interface PersistDraftOptions {
 }
 
 function canPersistEntry(entry: DocumentDraftEntry, autosave: boolean): boolean {
-  if (entry.readOnly || !entry.hasBuffer || entry.conflict || entry.resolvingConflict) return false;
+  if (entry.discarded || entry.readOnly || !entry.hasBuffer || entry.conflict || entry.resolvingConflict) {
+    return false;
+  }
   if (entry.needsReconciliation) return false;
   if (autosave && entry.missing) return false;
   return true;
@@ -1018,7 +1064,7 @@ async function takeDiskVersion(
   bufferRevision: number,
 ): Promise<DraftOperationResult> {
   const disk = await adapter.loadDocument(entry.documentId);
-  if (entry.conflict !== conflict) return { status: "skipped" };
+  if (entry.discarded || entry.conflict !== conflict) return { status: "skipped" };
   if (disk?.revision !== conflict.diskRevision) {
     return recordConflict(entry, {
       written: false,

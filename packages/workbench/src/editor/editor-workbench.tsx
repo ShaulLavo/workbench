@@ -2,7 +2,6 @@ import {
   useState,
   type FocusEventHandler,
   type KeyboardEventHandler,
-  type MouseEvent,
   type MouseEventHandler,
   type ReactNode,
   type Ref,
@@ -14,11 +13,10 @@ import type {
   EditorGroupAdapter,
   EditorGroupNode,
   EditorGroupTreeNode,
-  EditorTabDescriptor,
   GroupId,
   TabId,
 } from "../core/index";
-import { useSubscribable } from "../core/react/index";
+import { useSubscribable, useViewportMode } from "../core/react/index";
 import type { ThemeVersionSource } from "../tokens/index";
 import { cx } from "../ui/index";
 import type {
@@ -31,7 +29,7 @@ import type {
 import type { FoldGutterIcon } from "@singapore-editor/gutters";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor, type EditorRevealTarget, type EditorSessionAttachment } from "./code-editor";
-import { EditorTabBar } from "./editor-tab-bar";
+import { EditorTabBar, type EditorTabBarProps } from "./editor-tab-bar";
 import { useOpenDocumentDrafts } from "./groups/use-open-drafts";
 
 export interface EditorWorkbenchProps {
@@ -67,11 +65,11 @@ export interface EditorWorkbenchProps {
   readonly tabBarClassName?: string;
   readonly tabBarTestId?: string;
   readonly tabStripRef?: Ref<HTMLDivElement>;
-  readonly renderTabIcon?: (tab: EditorTabDescriptor) => ReactNode;
-  readonly tabTestId?: (tab: EditorTabDescriptor) => string;
-  readonly dirtyTestId?: (tab: EditorTabDescriptor) => string | undefined;
-  readonly onReorderTab?: (groupId: GroupId, fromIndex: number, toIndex: number) => void;
-  readonly onTabContextMenu?: (tab: EditorTabDescriptor, event: MouseEvent<HTMLElement>) => void;
+  readonly renderTabIcon?: EditorTabBarProps["renderIcon"];
+  readonly tabTestId?: EditorTabBarProps["tabTestId"];
+  readonly dirtyTestId?: EditorTabBarProps["dirtyTestId"];
+  readonly onReorderTab?: EditorTabBarProps["onReorderTab"];
+  readonly onTabContextMenu?: EditorTabBarProps["onTabContextMenu"];
   readonly emptyTitle?: string;
   readonly emptyDescription?: string;
   readonly emptyState?: ReactNode;
@@ -171,6 +169,8 @@ export function EditorWorkbench({
   className,
 }: EditorWorkbenchProps) {
   const snapshot = useSubscribable(groups.groups);
+  const detectedNarrow = useViewportMode() === "phone";
+  const effectiveNarrow = narrowViewport ?? detectedNarrow;
   useOpenDocumentDrafts(documents, groups.groups);
   const targetId = groupId ?? snapshot.activeGroupId;
   const group = findGroupById(snapshot.root, targetId) ?? findFirstGroup(snapshot.root);
@@ -186,8 +186,12 @@ export function EditorWorkbench({
   }
 
   function handleSelectTab(targetGroupId: GroupId, tabId: TabId, focus: ActivationFocusDecision): void {
-    setFocusRequest((prev) => ({ documents, decision: focus, seq: prev.seq + 1 }));
-    groups.selectTab(targetGroupId, tabId, focus);
+    const resolvedFocus =
+      effectiveNarrow && focus.origin === "mouse"
+        ? { shouldFocusEditor: false, origin: focus.origin }
+        : focus;
+    setFocusRequest((prev) => ({ documents, decision: resolvedFocus, seq: prev.seq + 1 }));
+    groups.selectTab(targetGroupId, tabId, resolvedFocus);
   }
 
   return (
