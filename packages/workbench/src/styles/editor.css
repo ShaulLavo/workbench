@@ -46,11 +46,6 @@
     overflow: hidden;
   }
 
-  .wb-editor-view[data-status="empty"] .wb-editor-surface {
-    visibility: hidden;
-    pointer-events: none;
-  }
-
   .wb-editor-view[data-status="loading"] .wb-editor-surface,
   .wb-editor-view[data-status="missing"] .wb-editor-surface,
   .wb-editor-view[data-status="error"] .wb-editor-surface {

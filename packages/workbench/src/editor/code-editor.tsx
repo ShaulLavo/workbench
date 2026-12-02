@@ -111,7 +111,6 @@ export interface CodeEditorCommonProps {
 export interface CodeEditorAdapterProps extends CodeEditorCommonProps {
   readonly adapter: EditorDocumentAdapter;
   readonly documentId: DocumentId;
-  readonly session?: never;
   readonly path?: string;
   readonly active?: boolean;
   /** Immutable per-activation focus decision carried from tab/tree/command activation. */
@@ -136,22 +135,7 @@ export interface CodeEditorAdapterProps extends CodeEditorCommonProps {
   readonly onCursorChange?: (cursor: { readonly row: number; readonly column: number }) => void;
 }
 
-export interface CodeEditorSessionProps extends CodeEditorCommonProps {
-  /** Currently attached session, or `null` when no file is open (detaches without unmounting the editor). */
-  readonly session: EditorSessionAttachment | null;
-  readonly adapter?: never;
-  readonly documentId?: never;
-  readonly reveal?: EditorRevealTarget | null;
-  readonly onBeforeDetach?: (
-    attachment: EditorSessionAttachment,
-    scrollPosition: EditorScrollPosition,
-  ) => void;
-  readonly onAttached?: (editor: Editor, attachment: EditorSessionAttachment) => void;
-  readonly onDetached?: (editor: Editor) => void;
-  readonly emptyState?: ReactNode;
-}
-
-export type CodeEditorProps = CodeEditorAdapterProps | CodeEditorSessionProps;
+export type CodeEditorProps = CodeEditorAdapterProps;
 
 interface DraftViewSnapshot {
   readonly buffer: EditorTextBuffer;
@@ -172,7 +156,7 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly documentIdAttr?: string;
   readonly languageIdAttr?: string | null;
   readonly analysisAllowed: boolean;
-  readonly status: "loading" | "ready" | "missing" | "error" | "empty";
+  readonly status: "loading" | "ready" | "missing" | "error";
   readonly active?: boolean;
   readonly inputLabel?: string;
   readonly focusDecision?: ActivationFocusDecision;
@@ -192,10 +176,6 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
 }
 
 const selectEditorInstance = (snapshot: ReactEditorStoreSnapshot): Editor | null => snapshot.editor;
-
-function isAdapterProps(props: CodeEditorProps): props is CodeEditorAdapterProps {
-  return "adapter" in props && props.adapter !== undefined;
-}
 
 function computeRevealOffset(session: EditorBufferSession, line: number, column: number | undefined): number {
   const snapshot = session.getTextSnapshot();
@@ -585,34 +565,6 @@ function CodeEditorSurface({
   );
 }
 
-function SessionCodeEditor({
-  session,
-  reveal,
-  onBeforeDetach,
-  onAttached,
-  onDetached,
-  emptyState,
-  includeMergeConflict = false,
-  ...common
-}: CodeEditorSessionProps) {
-  return (
-    <CodeEditorSurface
-      {...common}
-      includeMergeConflict={includeMergeConflict}
-      attachment={session}
-      documentIdAttr={session?.documentId ?? undefined}
-      languageIdAttr={session?.languageId ?? null}
-      analysisAllowed={true}
-      status={session ? "ready" : "empty"}
-      reveal={reveal}
-      onBeforeDetach={onBeforeDetach}
-      onAttached={onAttached}
-      onDetached={onDetached}
-      stateSlot={!session ? emptyState : null}
-    />
-  );
-}
-
 function AdapterCodeEditor({
   adapter,
   documentId,
@@ -884,13 +836,9 @@ function WorkspaceCodeEditor(props: CodeEditorAdapterProps) {
 }
 
 /**
- * Unified React 19 Singapore code editor supporting both adapter-backed documents
- * (shared live `EditorTextBuffer` + per-pane `EditorViewSession`) and caller-owned live
- * `EditorBufferSession` attachments.
+ * Unified React 19 Singapore code editor for adapter-backed documents
+ * (shared live `EditorTextBuffer` + per-pane `EditorViewSession`).
  */
 export function CodeEditor(props: CodeEditorProps) {
-  if (isAdapterProps(props)) {
-    return <WorkspaceCodeEditor {...props} />;
-  }
-  return <SessionCodeEditor {...props} />;
+  return <WorkspaceCodeEditor {...props} />;
 }
