@@ -1,12 +1,10 @@
 import type {
   DirectoryLoadState,
-  FileSystemAdapter,
   FileTreeGitState,
   IndexedTreePatch,
   IndexedTreeSnapshot,
   LazyInvalidationEvent,
   OptimisticTreeMutation,
-  Subscribable,
 } from "../../core/index";
 import { createIndexedTreeSource } from "../../core/index";
 import { describe, expect, it, vi } from "vitest";
@@ -28,24 +26,8 @@ import {
   validateEntryName,
   type TreeEntryRow,
 } from "../index";
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
+import { createSubscribable } from "../../core/subscribable";
+import { createTestFileSystemAdapter } from "./fixtures";
 
 function createLazyFilterInvalidationFixture(initialFiles: readonly string[]) {
   const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
@@ -73,16 +55,11 @@ function createLazyFilterInvalidationFixture(initialFiles: readonly string[]) {
     return Promise.resolve(workspaceFiles.slice());
   }
 
-  const adapter: FileSystemAdapter = {
+  const adapter = createTestFileSystemAdapter({
     workspaceId: "lazy-filter",
-    writable: { getSnapshot: () => true, subscribe: () => () => {} },
     listFiles,
     readText: async () => undefined,
     size: async () => undefined,
-    createFile: async () => {},
-    createDirectory: async () => {},
-    move: async () => ({ status: "completed" }),
-    remove: async () => {},
     lazy: {
       getDirectoryState(dirPath) {
         const isRoot = dirPath === "";
@@ -104,7 +81,7 @@ function createLazyFilterInvalidationFixture(initialFiles: readonly string[]) {
         return () => invListeners.delete(listener);
       },
     },
-  };
+  });
 
   return {
     adapter,
@@ -1042,9 +1019,8 @@ describe("@shaulavo/workbench-tree engine", () => {
       });
     });
 
-    const indexedAdapter: FileSystemAdapter = {
+    const indexedAdapter = createTestFileSystemAdapter({
       workspaceId: "test-indexed",
-      writable: createSubscribable(true),
       indexed: {
         snapshot,
         subscribePatches(listener) {
@@ -1053,13 +1029,7 @@ describe("@shaulavo/workbench-tree engine", () => {
         },
         requestResync,
       },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-    };
+    });
 
     const indexedModel = new FileTreeModel();
     const boundIndexed = bindFileSystemAdapter(indexedModel, indexedAdapter);
@@ -1082,9 +1052,8 @@ describe("@shaulavo/workbench-tree engine", () => {
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
     let attempts = 0;
 
-    const lazyAdapter: FileSystemAdapter = {
+    const lazyAdapter = createTestFileSystemAdapter({
       workspaceId: "test-lazy",
-      writable: createSubscribable(true),
       lazy: {
         getDirectoryState: (dir) => (dir === "" ? rootDir : brokenDir),
         async loadDirectory(dir) {
@@ -1101,13 +1070,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-    };
+    });
 
     const lazyModel = new FileTreeModel({ initialExpanded: ["broken"] });
     const boundLazy = bindFileSystemAdapter(lazyModel, lazyAdapter);
@@ -1173,9 +1136,8 @@ describe("@shaulavo/workbench-tree engine", () => {
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
     const loadCalls: { readonly dir: string; readonly force?: boolean }[] = [];
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "test-lazy-edge",
-      writable: createSubscribable(true),
       lazy: {
         getDirectoryState(dir) {
           if (dir === "") return rootState;
@@ -1203,13 +1165,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-    };
+    });
 
     const model = new FileTreeModel();
     const bound = bindFileSystemAdapter(model, adapter);
@@ -1319,9 +1275,8 @@ describe("@shaulavo/workbench-tree engine", () => {
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
     let includeLateInRoot = false;
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "test-lazy-auto-expand",
-      writable: createSubscribable(true),
       lazy: {
         getDirectoryState(dir) {
           if (dir === "") return rootState;
@@ -1351,13 +1306,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-    };
+    });
 
     const model = new FileTreeModel();
     const bound = bindFileSystemAdapter(model, adapter);
@@ -1801,17 +1750,9 @@ describe("@shaulavo/workbench-tree engine", () => {
     let resolveLoad: (() => void) | undefined;
     let loadCount = 0;
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-reload-keep-rows",
-      writable: createSubscribable(true),
-      listFiles: async () => [],
       readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
       lazy: {
         getDirectoryState: () => rootState,
         loadDirectory: async () => {
@@ -1853,7 +1794,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel();
     const bound = bindFileSystemAdapter(model, adapter);
@@ -1934,17 +1875,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
     let currentFiles = ["open/keep.ts", "closed/needle-old.txt"];
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-reset-prune-collapsed",
-      writable: createSubscribable(true),
       listFiles: async () => currentFiles.slice(),
       readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
       lazy: {
         getDirectoryState: (dir) => {
           if (dir === "open") return openState;
@@ -1971,7 +1905,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["open", "closed"] });
     const bound = bindFileSystemAdapter(model, adapter);
@@ -2030,17 +1964,9 @@ describe("@shaulavo/workbench-tree engine", () => {
     let releaseA: (() => void) | undefined;
     let releaseRoot: (() => void) | undefined;
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-stale-ancestor-demote",
-      writable: createSubscribable(true),
-      listFiles: async () => [],
       readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
       lazy: {
         getDirectoryState: (dir) => getSlot(dir),
         loadDirectory: async (dir) => {
@@ -2066,7 +1992,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["a", "a/b", "a/b/c"] });
     const bound = bindFileSystemAdapter(model, adapter);
@@ -2143,17 +2069,9 @@ describe("@shaulavo/workbench-tree engine", () => {
     const releases = new Map<string, () => void>();
     const loadedDirs: string[] = [];
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-reset-move-dest",
-      writable: createSubscribable(true),
-      listFiles: async () => [],
       readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
       lazy: {
         getDirectoryState: (dir) => getSlot(dir),
         loadDirectory: async (dir) => {
@@ -2184,7 +2102,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["from", "from2"] });
     const bound = bindFileSystemAdapter(model, adapter);
@@ -2249,17 +2167,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     let releaseOpen: (() => void) | undefined;
     let failOpen = false;
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-filter-open-stale",
-      writable: createSubscribable(true),
       listFiles: async () => currentFiles,
       readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
       lazy: {
         getDirectoryState: (dir) => (dir === "" ? rootState : openState),
         loadDirectory: async (dir) => {
@@ -2278,7 +2189,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["open"] });
     const bound = bindFileSystemAdapter(model, adapter);
@@ -2335,17 +2246,10 @@ describe("@shaulavo/workbench-tree engine", () => {
     let currentFiles = ["open/needle-item/nested.ts"];
     let failOpen = false;
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-filter-replace-file-move",
-      writable: createSubscribable(true),
       listFiles: async () => currentFiles,
       readText: async () => undefined,
-      async createFile() {},
-      async createDirectory() {},
-      async move() {
-        return { status: "completed" };
-      },
-      async remove() {},
       lazy: {
         getDirectoryState: (dir) => {
           if (dir === "") return rootState;
@@ -2364,7 +2268,7 @@ describe("@shaulavo/workbench-tree engine", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["open"] });
     const bound = bindFileSystemAdapter(model, adapter);

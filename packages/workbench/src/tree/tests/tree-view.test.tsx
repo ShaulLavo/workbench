@@ -14,66 +14,140 @@ import { bindFileSystemAdapter, FileTreeModel, prepareFileTreeInput } from "../i
 import { FileTreeView, type FileTreeViewHandle } from "../react";
 import { createSubscribable } from "../../core/subscribable";
 import { cleanupMounted, mount, rerender } from "../../tests/mount";
+import { createTestFileSystemAdapter } from "./fixtures";
 
 let heightSpy: ReturnType<typeof vi.spyOn> | null = null;
 let widthSpy: ReturnType<typeof vi.spyOn> | null = null;
 
+class LazyDirectorySlot {
+  state: DirectoryLoadState = { status: "idle" };
+  readonly listeners = new Set<() => void>();
+
+  set(next: DirectoryLoadState): void {
+    this.state = next;
+    this.notify();
+  }
+
+  notify(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+/** Per-directory lazy load states (each starts idle) that a test adapter serves through `lazy.getDirectoryState`. */
+function createLazyDirectorySlots() {
+  const slots = new Map<string, LazyDirectorySlot>();
+  const slot = (dir: string): LazyDirectorySlot => {
+    const existing = slots.get(dir);
+    if (existing) return existing;
+    const created = new LazyDirectorySlot();
+    slots.set(dir, created);
+    return created;
+  };
+  return {
+    slot,
+    set: (dir: string, next: DirectoryLoadState): void => slot(dir).set(next),
+    getDirectoryState(dir: string): Subscribable<DirectoryLoadState> {
+      const entry = slot(dir);
+      return {
+        getSnapshot: () => entry.state,
+        subscribe(listener) {
+          entry.listeners.add(listener);
+          return () => entry.listeners.delete(listener);
+        },
+      };
+    },
+  };
+}
+
+/**
+ * An indexed adapter over two root files whose checked delete calls `interrupt` after each removal and reports
+ * "stopped" once the view aborts the batch.
+ */
+function createInterruptedBatchDeleteAdapter(
+  workspaceId: string,
+  paths: readonly [string, string],
+  writable: Subscribable<boolean>,
+  interrupt: () => void,
+) {
+  const removed: string[] = [];
+  const adapter = createTestFileSystemAdapter({
+    workspaceId,
+    writable,
+    indexed: {
+      snapshot: createSubscribable({
+        revision: 1,
+        entries: paths.map((path) => ({ path, kind: "file" as const })),
+        loadedDirectoryPaths: new Set([""]),
+      }),
+      subscribePatches: () => () => {},
+      requestResync: async () => {},
+    },
+    checkedDelete: {
+      async getIdentities(targets) {
+        return new Map(targets.map((path) => [path, path]));
+      },
+      async remove(targets, { signal }) {
+        for (const { path } of targets) {
+          if (signal?.aborted) return { status: "stopped", count: removed.length };
+          removed.push(path);
+          interrupt();
+          await Promise.resolve();
+        }
+        return { status: "completed" };
+      },
+    },
+  });
+  return { adapter, removed };
+}
+
+/** Selects `first` through `last` with the keyboard, presses Delete and accepts the confirmation dialog. */
+async function deleteSelectedRange(
+  host: HTMLElement,
+  model: FileTreeModel,
+  [first, last]: readonly [string, string],
+): Promise<void> {
+  const scroller = host.querySelector<HTMLElement>("[data-wb-tree-scroller]");
+  act(() => {
+    model.select(first, "replace", "keyboard");
+    model.select(last, "range", "keyboard");
+  });
+  await act(async () => {
+    scroller?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+  });
+  const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
+  expect(confirmBtn).not.toBeNull();
+  await act(async () => {
+    confirmBtn?.click();
+    await Promise.resolve();
+  });
+}
+
 function createDeferredClosedDirAdapter() {
-  const slots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
+  const dirs = createLazyDirectorySlots();
   const closedDeferred = Promise.withResolvers<void>();
   let closedLoads = 0;
 
-  function getSlot(dir: string) {
-    let slot = slots.get(dir);
-    if (!slot) {
-      slot = { state: { status: "idle" }, listeners: new Set() };
-      slots.set(dir, slot);
-    }
-    return slot;
-  }
-
-  function setSlotState(dir: string, nextState: DirectoryLoadState): void {
-    const slot = getSlot(dir);
-    slot.state = nextState;
-    for (const listener of slot.listeners) listener();
-  }
-
   async function loadDirectory(dirPath: string): Promise<void> {
     if (dirPath === "") {
-      setSlotState("", { status: "loaded", entries: [{ name: "closed", kind: "directory" }] });
+      dirs.set("", { status: "loaded", entries: [{ name: "closed", kind: "directory" }] });
       return;
     }
     if (dirPath !== "closed") return;
     closedLoads += 1;
-    setSlotState("closed", { status: "loading" });
+    dirs.set("closed", { status: "loading" });
     await closedDeferred.promise;
-    setSlotState("closed", { status: "loaded", entries: [{ name: "needle.txt", kind: "file" }] });
+    dirs.set("closed", { status: "loaded", entries: [{ name: "needle.txt", kind: "file" }] });
   }
 
-  const adapter: FileSystemAdapter = {
+  const adapter = createTestFileSystemAdapter({
     workspaceId: "ws-inline-onerror",
-    writable: { getSnapshot: () => true, subscribe: () => () => {} },
     listFiles: async () => ["closed/needle.txt"],
-    readText: async () => "",
-    createFile: async () => {},
-    createDirectory: async () => {},
-    move: async () => ({ status: "completed" }),
-    remove: async () => {},
     lazy: {
-      getDirectoryState(dirPath) {
-        const slot = getSlot(dirPath);
-        return {
-          getSnapshot: () => slot.state,
-          subscribe(listener) {
-            slot.listeners.add(listener);
-            return () => slot.listeners.delete(listener);
-          },
-        };
-      },
+      getDirectoryState: dirs.getDirectoryState,
       loadDirectory,
       subscribeInvalidation: () => () => {},
     },
-  };
+  });
 
   return {
     adapter,
@@ -137,15 +211,9 @@ function createInvalidatingFilterAdapter() {
     return pendingList.promise;
   }
 
-  const adapter: FileSystemAdapter = {
+  const adapter = createTestFileSystemAdapter({
     workspaceId: "ws-filter-focus",
-    writable: { getSnapshot: () => true, subscribe: () => () => {} },
     listFiles,
-    readText: async () => "",
-    createFile: async () => {},
-    createDirectory: async () => {},
-    move: async () => ({ status: "completed" }),
-    remove: async () => {},
     lazy: {
       getDirectoryState,
       loadDirectory,
@@ -154,7 +222,7 @@ function createInvalidatingFilterAdapter() {
         return () => invalidationListeners.delete(listener);
       },
     },
-  };
+  });
 
   return {
     adapter,
@@ -343,7 +411,7 @@ describe("@shaulavo/workbench-tree React view", () => {
   it("seeds inline filter on typing and respects reactive adapter.writable for F2 rename", () => {
     const writableSub = createSubscribable(false);
     const move = vi.fn(async (): Promise<TreeEditResult> => ({ status: "completed" }));
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "test-view-indexed",
       writable: writableSub,
       indexed: {
@@ -359,12 +427,8 @@ describe("@shaulavo/workbench-tree React view", () => {
         requestResync: async () => {},
       },
       listFiles: async () => ["README.md", "CLAUDE.md"],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
       move,
-      remove: async () => {},
-    };
+    });
 
     const model = new FileTreeModel();
     const host = mount(<FileTreeView model={model} adapter={adapter} />);
@@ -417,21 +481,14 @@ describe("@shaulavo/workbench-tree React view", () => {
       }
     });
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "test-view-lazy",
-      writable: createSubscribable(true),
       lazy: {
         getDirectoryState: (dir) => (dir === "" ? rootState : remoteState),
         loadDirectory,
         subscribeInvalidation: () => () => {},
       },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["remote"] });
     const host = mount(<FileTreeView model={model} adapter={adapter} />);
@@ -452,7 +509,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     try {
       const writableSub = createSubscribable(true);
       const move = vi.fn(async (): Promise<TreeEditResult> => ({ status: "completed" }));
-      const adapter: FileSystemAdapter = {
+      const adapter = createTestFileSystemAdapter({
         workspaceId: "test-view-guards",
         writable: writableSub,
         indexed: {
@@ -468,13 +525,8 @@ describe("@shaulavo/workbench-tree React view", () => {
           subscribePatches: () => () => {},
           requestResync: async () => {},
         },
-        listFiles: async () => [],
-        readText: async () => "",
-        createFile: async () => {},
-        createDirectory: async () => {},
         move,
-        remove: async () => {},
-      };
+      });
 
       const model = new FileTreeModel({ initialExpanded: ["a", "a/b"] });
       const host = mount(<FileTreeView model={model} adapter={adapter} />);
@@ -625,105 +677,28 @@ describe("@shaulavo/workbench-tree React view", () => {
 
   it("stops a batch delete mid-loop when adapter.writable turns false", async () => {
     const writableSub = createSubscribable(true);
-    const removed: string[] = [];
-    const adapter: FileSystemAdapter = {
-      workspaceId: "test-batch-writable",
-      writable: writableSub,
-      indexed: {
-        snapshot: createSubscribable({
-          revision: 1,
-          entries: [
-            { path: "one.ts", kind: "file" as const },
-            { path: "two.ts", kind: "file" as const },
-          ],
-          loadedDirectoryPaths: new Set([""]),
-        }),
-        subscribePatches: () => () => {},
-        requestResync: async () => {},
-      },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-      checkedDelete: {
-        async getIdentities(paths) {
-          return new Map(paths.map((path) => [path, path]));
-        },
-        async remove(targets, { signal }) {
-          for (const { path } of targets) {
-            if (signal?.aborted) return { status: "stopped", count: removed.length };
-            removed.push(path);
-            writableSub.set(false);
-            await Promise.resolve();
-          }
-          return { status: "completed" };
-        },
-      },
-    };
+    const { adapter, removed } = createInterruptedBatchDeleteAdapter(
+      "test-batch-writable",
+      ["one.ts", "two.ts"],
+      writableSub,
+      () => writableSub.set(false),
+    );
 
     const model = new FileTreeModel();
     const host = mount(<FileTreeView model={model} adapter={adapter} />);
-    const scroller = host.querySelector<HTMLElement>("[data-wb-tree-scroller]");
-
-    act(() => {
-      model.select("one.ts", "replace", "keyboard");
-      model.select("two.ts", "range", "keyboard");
-    });
-    await act(async () => {
-      scroller?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-    });
-    const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
-    expect(confirmBtn).not.toBeNull();
-
-    await act(async () => {
-      confirmBtn?.click();
-      await Promise.resolve();
-    });
+    await deleteSelectedRange(host, model, ["one.ts", "two.ts"]);
     expect(removed).toEqual(["one.ts"]);
     expect(model.index.hasPath("two.ts")).toBe(true);
   });
 
   it("stops a batch delete mid-loop when the readOnly prop flips to true", async () => {
-    const removed: string[] = [];
     let flipReadOnly: (() => void) | undefined;
-    const adapter: FileSystemAdapter = {
-      workspaceId: "test-batch-readonly-prop",
-      writable: createSubscribable(true),
-      indexed: {
-        snapshot: createSubscribable({
-          revision: 1,
-          entries: [
-            { path: "alpha.ts", kind: "file" as const },
-            { path: "beta.ts", kind: "file" as const },
-          ],
-          loadedDirectoryPaths: new Set([""]),
-        }),
-        subscribePatches: () => () => {},
-        requestResync: async () => {},
-      },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
-      checkedDelete: {
-        async getIdentities(paths) {
-          return new Map(paths.map((path) => [path, path]));
-        },
-        async remove(targets, { signal }) {
-          for (const { path } of targets) {
-            if (signal?.aborted) return { status: "stopped", count: removed.length };
-            removed.push(path);
-            flipReadOnly?.();
-            await Promise.resolve();
-          }
-          return { status: "completed" };
-        },
-      },
-    };
+    const { adapter, removed } = createInterruptedBatchDeleteAdapter(
+      "test-batch-readonly-prop",
+      ["alpha.ts", "beta.ts"],
+      createSubscribable(true),
+      () => flipReadOnly?.(),
+    );
 
     const model = new FileTreeModel();
     const host = mount(<FileTreeView model={model} adapter={adapter} readOnly={false} />);
@@ -733,21 +708,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       });
     };
 
-    const scroller = host.querySelector<HTMLElement>("[data-wb-tree-scroller]");
-    act(() => {
-      model.select("alpha.ts", "replace", "keyboard");
-      model.select("beta.ts", "range", "keyboard");
-    });
-    await act(async () => {
-      scroller?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-    });
-    const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-confirm-accept"]');
-    expect(confirmBtn).not.toBeNull();
-
-    await act(async () => {
-      confirmBtn?.click();
-      await Promise.resolve();
-    });
+    await deleteSelectedRange(host, model, ["alpha.ts", "beta.ts"]);
     expect(removed).toEqual(["alpha.ts"]);
     expect(model.index.hasPath("beta.ts")).toBe(true);
   });
@@ -1276,9 +1237,8 @@ describe("@shaulavo/workbench-tree React view", () => {
     });
     const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
     const onPartialError = vi.fn();
-    const partialAdapter: FileSystemAdapter = {
+    const partialAdapter = createTestFileSystemAdapter({
       workspaceId: "test-partial-reset",
-      writable: createSubscribable(true),
       lazy: {
         getDirectoryState: () => rootState,
         loadDirectory: async () => {},
@@ -1287,12 +1247,6 @@ describe("@shaulavo/workbench-tree React view", () => {
           return () => invListeners.delete(listener);
         },
       },
-      listFiles: async () => [],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       checkedDelete: {
         async getIdentities(paths) {
           return new Map(paths.map((path) => [path, path]));
@@ -1305,7 +1259,7 @@ describe("@shaulavo/workbench-tree React view", () => {
           return { status: "failed", count: 1, error: new Error("second delete failed") };
         },
       },
-    };
+    });
     const partialModel = new FileTreeModel();
     const partialHost = mount(
       <FileTreeView model={partialModel} adapter={partialAdapter} onError={onPartialError} />,
@@ -1386,20 +1340,16 @@ describe("@shaulavo/workbench-tree React view", () => {
       paths: ["a.txt", "b.txt", "dest/b.txt"],
       initialExpanded: ["dest"],
     });
-    const collisionAdapter: FileSystemAdapter = {
+    const collisionAdapter = createTestFileSystemAdapter({
       workspaceId: "move-preflight",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
       listFiles: async () => ["a.txt", "b.txt", "dest/b.txt"],
       readText: async () => undefined,
       size: async () => undefined,
-      createFile: async () => {},
-      createDirectory: async () => {},
       move: async (moves) => {
         moveCalls.push(...moves);
         return { status: "completed" };
       },
-      remove: async () => {},
-    };
+    });
     const host = mount(
       <FileTreeView model={collisionModel} adapter={collisionAdapter} onError={onMoveError} />,
     );
@@ -1453,47 +1403,21 @@ describe("@shaulavo/workbench-tree React view", () => {
     // Dropping a.txt and b.txt onto an unopened lazy folder containing b.txt awaits its listing and aborts before moving a.txt.
     const lazyMoveCalls: { from: string; to: string }[] = [];
     const onLazyMoveError = vi.fn();
-    const lazySlots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getLazySlot = (dir: string) => {
-      let slot = lazySlots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        lazySlots.set(dir, slot);
-      }
-      return slot;
-    };
-    const setLazySlot = (dir: string, next: DirectoryLoadState) => {
-      const slot = getLazySlot(dir);
-      slot.state = next;
-      for (const listener of slot.listeners) listener();
-    };
-    const lazyMoveAdapter: FileSystemAdapter = {
+    const lazyDirs = createLazyDirectorySlots();
+    const lazyMoveAdapter = createTestFileSystemAdapter({
       workspaceId: "lazy-move-preflight",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
       listFiles: async () => ["a.txt", "b.txt", "unopened/b.txt"],
       readText: async () => undefined,
       size: async () => undefined,
-      createFile: async () => {},
-      createDirectory: async () => {},
       move: async (moves) => {
         lazyMoveCalls.push(...moves);
         return { status: "completed" };
       },
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getLazySlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: lazyDirs.getDirectoryState,
         async loadDirectory(dirPath) {
           if (dirPath === "") {
-            setLazySlot("", {
+            lazyDirs.set("", {
               status: "loaded",
               entries: [
                 { name: "unopened", kind: "directory" },
@@ -1504,7 +1428,7 @@ describe("@shaulavo/workbench-tree React view", () => {
             return;
           }
           if (dirPath === "unopened") {
-            setLazySlot("unopened", {
+            lazyDirs.set("unopened", {
               status: "loaded",
               entries: [{ name: "b.txt", kind: "file" }],
             });
@@ -1512,7 +1436,7 @@ describe("@shaulavo/workbench-tree React view", () => {
         },
         subscribeInvalidation: () => () => {},
       },
-    };
+    });
     const lazyMoveModel = new FileTreeModel();
     const lazyMoveHost = mount(
       <FileTreeView model={lazyMoveModel} adapter={lazyMoveAdapter} onError={onLazyMoveError} />,
@@ -1546,45 +1470,22 @@ describe("@shaulavo/workbench-tree React view", () => {
 
     // Clamped initialScrollTop finalizes once initial lazy load settles and does not jump on later expansion.
     const clampedScrollChanges: number[] = [];
-    const clampedSlots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getClampedSlot = (dir: string) => {
-      let slot = clampedSlots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        clampedSlots.set(dir, slot);
-      }
-      return slot;
-    };
+    const clampedDirs = createLazyDirectorySlots();
     let resolveClampedRoot!: () => void;
     const clampedRootReady = new Promise<void>((resolve) => {
       resolveClampedRoot = resolve;
     });
-    const clampedAdapter: FileSystemAdapter = {
+    const clampedAdapter = createTestFileSystemAdapter({
       workspaceId: "clamped-scroll",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
-      listFiles: async () => [],
       readText: async () => undefined,
       size: async () => undefined,
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getClampedSlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: clampedDirs.getDirectoryState,
         async loadDirectory(dirPath) {
-          const slot = getClampedSlot(dirPath);
+          const slot = clampedDirs.slot(dirPath);
           if (dirPath === "") {
             slot.state = { status: "loading" };
-            for (const listener of slot.listeners) listener();
+            slot.notify();
             await clampedRootReady;
             slot.state = {
               status: "loaded",
@@ -1596,11 +1497,11 @@ describe("@shaulavo/workbench-tree React view", () => {
           } else if (dirPath === "big") {
             slot.state = { status: "loaded", entries: manyFiles };
           }
-          for (const listener of slot.listeners) listener();
+          slot.notify();
         },
         subscribeInvalidation: () => () => {},
       },
-    };
+    });
     const clampedModel = new FileTreeModel();
     const clampedHost = mount(
       <FileTreeView
@@ -1645,45 +1546,22 @@ describe("@shaulavo/workbench-tree React view", () => {
 
     // Collapsed ancestor "outer" with saved nested "outer/inner" must not keep initial scroll pending.
     const nestedScrollChanges: number[] = [];
-    const nestedSlots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getNestedSlot = (dir: string) => {
-      let slot = nestedSlots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        nestedSlots.set(dir, slot);
-      }
-      return slot;
-    };
+    const nestedDirs = createLazyDirectorySlots();
     let resolveNestedRoot!: () => void;
     const nestedRootReady = new Promise<void>((resolve) => {
       resolveNestedRoot = resolve;
     });
-    const nestedAdapter: FileSystemAdapter = {
+    const nestedAdapter = createTestFileSystemAdapter({
       workspaceId: "nested-scroll",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
-      listFiles: async () => [],
       readText: async () => undefined,
       size: async () => undefined,
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getNestedSlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: nestedDirs.getDirectoryState,
         async loadDirectory(dirPath) {
-          const slot = getNestedSlot(dirPath);
+          const slot = nestedDirs.slot(dirPath);
           if (dirPath === "") {
             slot.state = { status: "loading" };
-            for (const listener of slot.listeners) listener();
+            slot.notify();
             await nestedRootReady;
             slot.state = {
               status: "loaded",
@@ -1697,11 +1575,11 @@ describe("@shaulavo/workbench-tree React view", () => {
           } else if (dirPath === "outer/inner") {
             slot.state = { status: "loaded", entries: manyFiles };
           }
-          for (const listener of slot.listeners) listener();
+          slot.notify();
         },
         subscribeInvalidation: () => () => {},
       },
-    };
+    });
     const nestedModel = new FileTreeModel({ initialExpanded: ["outer/inner"] });
     const nestedHost = mount(
       <FileTreeView
@@ -1742,39 +1620,16 @@ describe("@shaulavo/workbench-tree React view", () => {
   });
 
   it("loads unopened lazy ancestors before starting rename on a filtered result", async () => {
-    const slots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getSlot = (dir: string) => {
-      let slot = slots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        slots.set(dir, slot);
-      }
-      return slot;
-    };
+    const dirs = createLazyDirectorySlots();
     const loadedDirs: string[] = [];
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-lazy-rename",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
       listFiles: async () => ["closed/sub/needle.txt"],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getSlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: dirs.getDirectoryState,
         async loadDirectory(dirPath) {
           loadedDirs.push(dirPath);
-          const slot = getSlot(dirPath);
+          const slot = dirs.slot(dirPath);
           if (dirPath === "") {
             slot.state = { status: "loaded", entries: [{ name: "closed", kind: "directory" }] };
           } else if (dirPath === "closed") {
@@ -1782,11 +1637,11 @@ describe("@shaulavo/workbench-tree React view", () => {
           } else if (dirPath === "closed/sub") {
             slot.state = { status: "loaded", entries: [{ name: "needle.txt", kind: "file" }] };
           }
-          for (const listener of slot.listeners) listener();
+          slot.notify();
         },
         subscribeInvalidation: () => () => {},
       },
-    };
+    });
 
     const model = new FileTreeModel();
     const handleRef = { current: null as FileTreeViewHandle | null };
@@ -1834,15 +1689,7 @@ describe("@shaulavo/workbench-tree React view", () => {
   });
 
   it("revalidates stale lazy ancestors before rename and cancels pending rename when context-menu create starts", async () => {
-    const slots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getSlot = (dir: string) => {
-      let slot = slots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        slots.set(dir, slot);
-      }
-      return slot;
-    };
+    const dirs = createLazyDirectorySlots();
     const invalidationListeners = new Set<
       (event: {
         readonly directories: readonly string[];
@@ -1852,28 +1699,13 @@ describe("@shaulavo/workbench-tree React view", () => {
     >();
     let staleDeleted = false;
     let holdSlowLoad: (() => void) | null = null;
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-stale-rename",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
       listFiles: async () => (staleDeleted ? [] : ["closed/ghost.txt", "slow/file.txt"]),
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getSlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: dirs.getDirectoryState,
         async loadDirectory(dirPath) {
-          const slot = getSlot(dirPath);
+          const slot = dirs.slot(dirPath);
           if (dirPath === "") {
             slot.state = {
               status: "loaded",
@@ -1893,14 +1725,14 @@ describe("@shaulavo/workbench-tree React view", () => {
             });
             slot.state = { status: "loaded", entries: [{ name: "file.txt", kind: "file" }] };
           }
-          for (const listener of slot.listeners) listener();
+          slot.notify();
         },
         subscribeInvalidation(listener) {
           invalidationListeners.add(listener);
           return () => invalidationListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ initialExpanded: ["closed"] });
     const handleRef = { current: null as FileTreeViewHandle | null };
@@ -1961,43 +1793,20 @@ describe("@shaulavo/workbench-tree React view", () => {
   });
 
   it("loads nested initialExpanded lazy directories top-down after root resolves without dropping children as stale", async () => {
-    const slots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getSlot = (dir: string) => {
-      let slot = slots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        slots.set(dir, slot);
-      }
-      return slot;
-    };
+    const dirs = createLazyDirectorySlots();
     const rootDeferred = Promise.withResolvers<void>();
     const loadOrder: string[] = [];
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-reload-race",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
       listFiles: async () => ["area/inner/new.txt"],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getSlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: dirs.getDirectoryState,
         async loadDirectory(dirPath) {
           loadOrder.push(dirPath);
-          const slot = getSlot(dirPath);
+          const slot = dirs.slot(dirPath);
           if (dirPath === "") {
             slot.state = { status: "loading" };
-            for (const listener of slot.listeners) listener();
+            slot.notify();
             await rootDeferred.promise;
             slot.state = { status: "loaded", entries: [{ name: "area", kind: "directory" }] };
           } else if (dirPath === "area") {
@@ -2005,11 +1814,11 @@ describe("@shaulavo/workbench-tree React view", () => {
           } else if (dirPath === "area/inner") {
             slot.state = { status: "loaded", entries: [{ name: "new.txt", kind: "file" }] };
           }
-          for (const listener of slot.listeners) listener();
+          slot.notify();
         },
         subscribeInvalidation: () => () => {},
       },
-    };
+    });
 
     const model = new FileTreeModel({ compactFolders: true, initialExpanded: ["area", "area/inner"] });
     const host = mount(<FileTreeView model={model} adapter={adapter} />);
@@ -2029,15 +1838,7 @@ describe("@shaulavo/workbench-tree React view", () => {
   });
 
   it("force-reloads preloaded nested expanded directories after a lazy reset invalidation", async () => {
-    const slots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
-    const getSlot = (dir: string) => {
-      let slot = slots.get(dir);
-      if (!slot) {
-        slot = { state: { status: "idle" }, listeners: new Set() };
-        slots.set(dir, slot);
-      }
-      return slot;
-    };
+    const dirs = createLazyDirectorySlots();
     const invalidationListeners = new Set<
       (event: {
         readonly directories: readonly string[];
@@ -2048,29 +1849,14 @@ describe("@shaulavo/workbench-tree React view", () => {
     let phase: "before" | "after" = "before";
     const reloaded: string[] = [];
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-reset-nested",
-      writable: { getSnapshot: () => true, subscribe: () => () => {} },
       listFiles: async () => [phase === "before" ? "area/inner/old.txt" : "area/inner/fresh.txt"],
-      readText: async () => "",
-      createFile: async () => {},
-      createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
-      remove: async () => {},
       lazy: {
-        getDirectoryState(dirPath) {
-          const slot = getSlot(dirPath);
-          return {
-            getSnapshot: () => slot.state,
-            subscribe(listener) {
-              slot.listeners.add(listener);
-              return () => slot.listeners.delete(listener);
-            },
-          };
-        },
+        getDirectoryState: dirs.getDirectoryState,
         async loadDirectory(dirPath) {
           if (phase === "after") reloaded.push(dirPath);
-          const slot = getSlot(dirPath);
+          const slot = dirs.slot(dirPath);
           if (dirPath === "") {
             slot.state = { status: "loaded", entries: [{ name: "area", kind: "directory" }] };
           } else if (dirPath === "area") {
@@ -2081,14 +1867,14 @@ describe("@shaulavo/workbench-tree React view", () => {
               entries: [{ name: phase === "before" ? "old.txt" : "fresh.txt", kind: "file" }],
             };
           }
-          for (const listener of slot.listeners) listener();
+          slot.notify();
         },
         subscribeInvalidation(listener) {
           invalidationListeners.add(listener);
           return () => invalidationListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel({ compactFolders: true, initialExpanded: ["area", "area/inner"] });
     const host = mount(<FileTreeView model={model} adapter={adapter} />);
@@ -2287,9 +2073,8 @@ describe("@shaulavo/workbench-tree React view", () => {
     let resolveReload: (() => void) | undefined;
     let loadCalls = 0;
 
-    const adapter: FileSystemAdapter = {
+    const adapter = createTestFileSystemAdapter({
       workspaceId: "ws-scroll-reset",
-      writable: createSubscribable(true),
       listFiles: async () => manyFiles.map((f) => f.name),
       readText: async () => undefined,
       async createFile() {},
@@ -2316,7 +2101,7 @@ describe("@shaulavo/workbench-tree React view", () => {
           return () => invListeners.delete(listener);
         },
       },
-    };
+    });
 
     const model = new FileTreeModel();
     const scrollChanges: number[] = [];
