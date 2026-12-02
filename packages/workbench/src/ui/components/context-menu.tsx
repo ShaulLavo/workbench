@@ -25,6 +25,25 @@ export interface ContextMenuProps {
   readonly className?: string;
 }
 
+function MenuItemBody({ item }: { readonly item: ContextMenuItem }) {
+  return (
+    <>
+      {item.icon ? (
+        <span className="wb-menu-item-icon" aria-hidden="true">
+          {item.icon}
+        </span>
+      ) : null}
+      <span className="wb-menu-item-label">{item.label}</span>
+      {item.hint ? <Kbd>{item.hint}</Kbd> : null}
+    </>
+  );
+}
+
+function handleMenuItemClick(item: ContextMenuItem, onPress: () => void): void {
+  onPress();
+  queueMicrotask(() => item.onSelect());
+}
+
 /** Declarative right-click context menu built on Base UI and portaled inside the workbench theme scope. */
 export function ContextMenu({
   items,
@@ -60,18 +79,13 @@ export function ContextMenu({
                   className={cx("wb-menu-item", item.danger && "wb-menu-item-danger")}
                   disabled={item.disabled}
                   data-testid={item.testId}
-                  onClick={() => {
-                    closeReasonRef.current = "item-press";
-                    queueMicrotask(() => item.onSelect());
-                  }}
+                  onClick={() =>
+                    handleMenuItemClick(item, () => {
+                      closeReasonRef.current = "item-press";
+                    })
+                  }
                 >
-                  {item.icon ? (
-                    <span className="wb-menu-item-icon" aria-hidden="true">
-                      {item.icon}
-                    </span>
-                  ) : null}
-                  <span className="wb-menu-item-label">{item.label}</span>
-                  {item.hint ? <Kbd>{item.hint}</Kbd> : null}
+                  <MenuItemBody item={item} />
                 </BaseContextMenu.Item>
               </Fragment>
             ))}
@@ -164,18 +178,13 @@ export function PointContextMenu({
                   className={cx("wb-menu-item", item.danger && "wb-menu-item-danger")}
                   disabled={item.disabled}
                   data-testid={item.testId}
-                  onClick={() => {
-                    closeReasonRef.current = "item-press";
-                    queueMicrotask(() => item.onSelect());
-                  }}
+                  onClick={() =>
+                    handleMenuItemClick(item, () => {
+                      closeReasonRef.current = "item-press";
+                    })
+                  }
                 >
-                  {item.icon ? (
-                    <span className="wb-menu-item-icon" aria-hidden="true">
-                      {item.icon}
-                    </span>
-                  ) : null}
-                  <span className="wb-menu-item-label">{item.label}</span>
-                  {item.hint ? <Kbd>{item.hint}</Kbd> : null}
+                  <MenuItemBody item={item} />
                 </BaseMenu.Item>
               </Fragment>
             ))}

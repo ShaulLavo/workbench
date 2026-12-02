@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -12,6 +11,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { argValue, run } from "./pack-utils";
 import type { CandidateManifest } from "./pack-release";
 import { runPackedBrowserChecks } from "./pack-check-browser";
 import { readPackage, verifyDependencyLicenses, verifyPackedNotices } from "./package-licenses";
@@ -53,20 +53,6 @@ const REQUIRED_CSS_EXPORTS = [
   "@shaulavo/workbench/reset.css",
   "@shaulavo/workbench/tailwind.css",
 ] as const;
-
-function argValue(flag: string): string | undefined {
-  const index = process.argv.indexOf(flag);
-  if (index === -1) return undefined;
-  return process.argv[index + 1];
-}
-
-function run(cmd: string, args: readonly string[], cwd: string): string {
-  const result = spawnSync(cmd, args, { cwd, encoding: "utf8" });
-  if (result.status !== 0) {
-    throw new Error(`Command failed (${cmd} ${args.join(" ")}):\n${result.stdout}\n${result.stderr}`);
-  }
-  return result.stdout.trim();
-}
 
 function findPhysicalPackageDirs(nodeModulesDir: string, pkgName: string): Set<string> {
   const found = new Set<string>();

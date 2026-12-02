@@ -690,14 +690,6 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     const tailwindPage = await openFixture("entry-tailwind");
     await tailwindPage.waitForSelector('[data-testid="tailwind-shell"][data-tree-loaded="true"]');
     const twResult = await tailwindPage.evaluate(() => {
-      const resolveColor = (cssColor: string): string => {
-        const probe = document.createElement("div");
-        probe.style.backgroundColor = cssColor;
-        document.body.appendChild(probe);
-        const computed = getComputedStyle(probe).backgroundColor;
-        probe.remove();
-        return computed;
-      };
       const plain = document.querySelector<HTMLElement>('[data-testid="plain-rename"]')!;
       const tw = document.querySelector<HTMLElement>('[data-testid="tw-rename"]')!;
       const accentColor = getComputedStyle(document.getElementById("probe-accent")!).backgroundColor;
@@ -724,23 +716,6 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
         }
       ).__probe;
 
-      const checkScheme = (): { readonly ok: boolean; readonly detail: string } => {
-        const shell = document.querySelector('[data-testid="tailwind-shell"]')!;
-        const built = probe.buildTheme(shell);
-        const refWell = getComputedStyle(document.getElementById("probe-well")!).backgroundColor;
-        const refFg = getComputedStyle(document.getElementById("probe-fg")!).color;
-        const refWarn = getComputedStyle(document.getElementById("probe-warn")!).backgroundColor;
-        const gotBg = resolveColor(built.backgroundColor);
-        const gotFg = resolveColor(built.foregroundColor);
-        const gotWarn = resolveColor(built.colors?.["lsp.diagnostic.warningBackground"] ?? "");
-        const ok = gotBg === refWell && gotFg === refFg && gotWarn === refWarn;
-        return {
-          ok,
-          detail: `bg=${gotBg} vs ${refWell}; fg=${gotFg} vs ${refFg}; warn=${gotWarn} vs ${refWarn}`,
-        };
-      };
-
-      const lightCheck = checkScheme();
       const synHost = document.getElementById("syntax-host")!;
       const synTheme = probe.buildTheme(synHost);
       const syntaxOk =
@@ -750,23 +725,15 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
         synTheme.syntax?.variable === "rgb(110, 120, 130)" &&
         (synTheme.colors?.["lsp.diagnostic.warningBackground"] ?? "").includes("rgb(200, 140, 20)");
 
-      return { utilityWins, lightCheck, syntaxOk };
+      return { utilityWins, syntaxOk };
     });
     if (!twResult.utilityWins) {
       throw new Error(`[${engineName}] Tailwind v4 InlineRenameInput precedence check failed`);
     }
-    if (!twResult.lightCheck.ok) {
-      throw new Error(`[${engineName}] Host light color matching failed: ${twResult.lightCheck.detail}`);
-    }
     if (!twResult.syntaxOk) {
       throw new Error(`[${engineName}] Syntax token mapping check failed`);
     }
-    // Switch to dark mode and verify the same token mappings.
-    await tailwindPage.evaluate(() => {
-      (window as unknown as { __probe: { setScheme: (s: "dark") => void } }).__probe.setScheme("dark");
-    });
-    await tailwindPage.waitForFunction(() => document.documentElement.classList.contains("dark"));
-    const darkCheck = await tailwindPage.evaluate(() => {
+    const evaluateSchemeColors = (): { readonly ok: boolean; readonly detail: string } => {
       const resolveColor = (cssColor: string): string => {
         const probeEl = document.createElement("div");
         probeEl.style.backgroundColor = cssColor;
@@ -797,7 +764,17 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
         ok: gotBg === refWell && gotFg === refFg && gotWarn === refWarn,
         detail: `bg=${gotBg} vs ${refWell}; fg=${gotFg} vs ${refFg}; warn=${gotWarn} vs ${refWarn}`,
       };
+    };
+    const lightCheck = await tailwindPage.evaluate(evaluateSchemeColors);
+    if (!lightCheck.ok) {
+      throw new Error(`[${engineName}] Host light color matching failed: ${lightCheck.detail}`);
+    }
+    // Switch to dark mode and verify the same token mappings.
+    await tailwindPage.evaluate(() => {
+      (window as unknown as { __probe: { setScheme: (s: "dark") => void } }).__probe.setScheme("dark");
     });
+    await tailwindPage.waitForFunction(() => document.documentElement.classList.contains("dark"));
+    const darkCheck = await tailwindPage.evaluate(evaluateSchemeColors);
     if (!darkCheck.ok) {
       throw new Error(`[${engineName}] Host dark color matching failed: ${darkCheck.detail}`);
     }

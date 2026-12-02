@@ -1082,30 +1082,43 @@ function WorkspaceFileTreeView({
     event.dataTransfer.setData(TREE_DRAG_MIME, JSON.stringify(paths));
   }
 
+  function resolveWritableRowDrag(
+    row: TreeEntryRow,
+    segmentPath: string | undefined,
+    event: DragEvent<HTMLElement>,
+  ): { readonly destDir: string; readonly sources: readonly string[]; readonly external: boolean } | null {
+    if (!isCurrentlyWritable()) return null;
+    const sources = draggingPathsRef.current;
+    const destDir = segmentPath ?? targetDirectory(row.path, row.kind);
+    if (sources.length === 0) {
+      if (!onExternalDrop || !event.dataTransfer?.types.includes("Files")) return null;
+      return { destDir, sources, external: true };
+    }
+    return { destDir, sources, external: false };
+  }
+
   function handleRowDragOver(
     row: TreeEntryRow,
     segmentPath: string | undefined,
     event: DragEvent<HTMLElement>,
   ): void {
-    if (!isCurrentlyWritable()) return;
-    const sources = draggingPathsRef.current;
-    const destDir = segmentPath ?? targetDirectory(row.path, row.kind);
-    if (sources.length === 0) {
-      if (!onExternalDrop || !event.dataTransfer?.types.includes("Files")) return;
+    const resolved = resolveWritableRowDrag(row, segmentPath, event);
+    if (!resolved) return;
+    if (resolved.external) {
       event.preventDefault();
       event.stopPropagation();
       event.dataTransfer.dropEffect = "copy";
-      setDropTarget({ directory: destDir, segmentPath });
-      if (destDir) scheduleHoverOpen(destDir);
+      setDropTarget({ directory: resolved.destDir, segmentPath });
+      if (resolved.destDir) scheduleHoverOpen(resolved.destDir);
       return;
     }
-    if (!canMoveInto(sources, destDir)) return;
-    if (canDrop && !canDrop(sources, destDir)) return;
+    if (!canMoveInto(resolved.sources, resolved.destDir)) return;
+    if (canDrop && !canDrop(resolved.sources, resolved.destDir)) return;
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = "move";
-    setDropTarget({ directory: destDir, segmentPath });
-    if (destDir) scheduleHoverOpen(destDir);
+    setDropTarget({ directory: resolved.destDir, segmentPath });
+    if (resolved.destDir) scheduleHoverOpen(resolved.destDir);
   }
 
   function handleRowDrop(
@@ -1113,21 +1126,16 @@ function WorkspaceFileTreeView({
     segmentPath: string | undefined,
     event: DragEvent<HTMLElement>,
   ): void {
-    if (!isCurrentlyWritable()) return;
-    const sources = draggingPathsRef.current;
-    const destDir = segmentPath ?? targetDirectory(row.path, row.kind);
-    if (sources.length === 0) {
-      if (!onExternalDrop || !event.dataTransfer?.types.includes("Files")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      clearDragState();
-      onExternalDrop(destDir, event.dataTransfer);
-      return;
-    }
+    const resolved = resolveWritableRowDrag(row, segmentPath, event);
+    if (!resolved) return;
     event.preventDefault();
     event.stopPropagation();
     clearDragState();
-    void executeMove(sources, destDir);
+    if (resolved.external) {
+      onExternalDrop?.(resolved.destDir, event.dataTransfer);
+      return;
+    }
+    void executeMove(resolved.sources, resolved.destDir);
   }
 
   function handleDragEnd(): void {

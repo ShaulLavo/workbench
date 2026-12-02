@@ -24,22 +24,20 @@
     "@singapore-editor/highlighting": "catalog:",
     "@singapore-editor/lsp": "catalog:",
     "@singapore-editor/markdown": "catalog:",
-    "@singapore-editor/minimap": "catalog:",
     "@singapore-editor/plugin-ui": "catalog:",
     "@singapore-editor/react": "catalog:",
-    "@singapore-editor/scope-lines": "catalog:",
     "ghostty-webgpu": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
-    "@tailwindcss/vite": "4.3.3",
+    "@tailwindcss/vite": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "oxc-transform-react": "catalog:",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
   }

@@ -1,0 +1,19 @@
+{
+  "path": ["packages", "apps", "examples", "scripts"],
+  "format": ["tsx", "typescript"],
+  "minLines": 10,
+  "minTokens": 100,
+  "mode": "mild",
+  "reporters": ["console"],
+  "absolute": true,
+  "gitignore": true,
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/.turbo/**",
+    "**/coverage/**",
+    "**/generated/**",
+    "**/*.generated.ts"
+  ]
+}

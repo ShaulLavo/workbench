@@ -7,6 +7,7 @@ import { compilerViolations } from "./compiler-census";
 import { withLoopbackServer } from "./loopback-server";
 import { verifyDependencyLicenses, verifyNoticeContents } from "./package-licenses";
 import { readChunkGraph } from "./packed-chunks";
+import { compareAllowances, parseBaseline } from "./quality-duplicates";
 
 const file = "fixture.tsx";
 const exception = {
@@ -178,4 +179,32 @@ test("a failed verifier closes its dynamically bound server and leaves another s
     const response = await fetch(otherUrl);
     expect(await response.text()).toBe("other");
   });
+});
+
+test("duplicate baseline validates single-line reasons and rejects growing allowances", () => {
+  const valid = parseBaseline({
+    version: 1,
+    fingerprints: { "0123456789abcdef": 2 },
+    reasons: { "0123456789abcdef": "Deferred fixture duplication." },
+  });
+  expect(valid.fingerprints["0123456789abcdef"]).toBe(2);
+  expect(() =>
+    parseBaseline({
+      version: 1,
+      fingerprints: { "0123456789abcdef": 1 },
+      reasons: {},
+    }),
+  ).toThrow(/missing a reason/);
+  expect(() =>
+    parseBaseline({
+      version: 1,
+      fingerprints: { "0123456789abcdef": 1 },
+      reasons: { "0123456789abcdef": "line1\nline2" },
+    }),
+  ).toThrow(/single-line/);
+  expect(() => compareAllowances({ "0123456789abcdef": 2 }, { "0123456789abcdef": 1 })).toThrow(
+    /increases allowance/,
+  );
+  expect(() => compareAllowances({ fedcba9876543210: 1 }, {})).toThrow(/adds allowance/);
+  expect(() => compareAllowances({ "0123456789abcdef": 1 }, { "0123456789abcdef": 2 })).not.toThrow();
 });
