@@ -1,13 +1,10 @@
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import type {
   PreviewAdapter,
   PreviewFrameEvent,
   PreviewFrameSnapshot,
   PreviewServerInfo,
-  Subscribable,
 } from "../../core/index";
-import { WorkbenchPortalProvider } from "../../ui/index";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createBridgelessPreviewController,
@@ -17,29 +14,8 @@ import {
   normalizePreviewPath,
   PreviewPane,
 } from "../index";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
+import { createSubscribable } from "../../core/subscribable";
+import { cleanupMounted, mount, rerender, rerenderBare } from "../../tests/mount";
 
 function frameSnapshot(
   port: number,
@@ -59,23 +35,8 @@ function frameSnapshot(
   };
 }
 
-function mount(element: React.ReactElement): HTMLDivElement {
-  activeHost = document.createElement("div");
-  document.body.appendChild(activeHost);
-  activeRoot = createRoot(activeHost);
-  act(() => {
-    activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>);
-  });
-  return activeHost;
-}
-
 afterEach(() => {
-  act(() => {
-    activeRoot?.unmount();
-  });
-  activeRoot = null;
-  activeHost?.remove();
-  activeHost = null;
+  cleanupMounted();
 });
 
 describe("@shaulavo/workbench-preview", () => {
@@ -625,10 +586,10 @@ describe("@shaulavo/workbench-preview", () => {
     });
     expect(frame()).toBe("http://localhost:3000/picked");
     await act(async () => {
-      activeRoot?.render(<WorkbenchPortalProvider>{view(other)}</WorkbenchPortalProvider>);
+      rerender(view(other));
     });
     await act(async () => {
-      activeRoot?.render(<WorkbenchPortalProvider>{view(adapter)}</WorkbenchPortalProvider>);
+      rerender(view(adapter));
     });
     expect(frame()).toBe("http://localhost:5173/fresh");
   });
@@ -849,7 +810,7 @@ describe("@shaulavo/workbench-preview", () => {
 
     // openInTab={false} hides the Open in Tab button cleanly.
     act(() => {
-      activeRoot?.render(<PreviewPane adapter={adapter} openInTab={false} />);
+      rerenderBare(<PreviewPane adapter={adapter} openInTab={false} />);
     });
     expect(host.querySelector('[data-testid="wb-preview-open-tab"]')).toBeNull();
   });

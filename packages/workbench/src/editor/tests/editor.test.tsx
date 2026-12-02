@@ -1,5 +1,4 @@
 import { act, StrictMode } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import type {
   ActivationFocusDecision,
   DocumentConflict,
@@ -63,48 +62,12 @@ import {
   findTriggerAtCursor,
   formatMentionToken,
 } from "../composer/index";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
-
-function mount(element: React.ReactElement): HTMLDivElement {
-  activeHost = document.createElement("div");
-  document.body.appendChild(activeHost);
-  activeRoot = createRoot(activeHost);
-  act(() => {
-    activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>);
-  });
-  return activeHost;
-}
+import { createSubscribable } from "../../core/subscribable";
+import { cleanupMounted, mount, rerender, rerenderBare, unmountMounted } from "../../tests/mount";
 
 afterEach(() => {
-  act(() => {
-    activeRoot?.unmount();
-  });
-  activeRoot = null;
-  activeHost?.remove();
-  activeHost = null;
+  cleanupMounted();
 });
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
 
 function createEditorDisk(text: string) {
   const conflict = createSubscribable<DocumentConflict | undefined>(undefined);
@@ -140,9 +103,49 @@ function createEditorDisk(text: string) {
   };
 }
 
-function replaceDraft(entry: NonNullable<ReturnType<typeof getDocumentDraft>>, text: string): void {
+type DraftEntry = NonNullable<ReturnType<typeof getDocumentDraft>>;
+
+function replaceDraft(entry: DraftEntry, text: string): void {
   const snapshot = entry.buffer.getSnapshot();
   entry.buffer.applyText(createSelectionSet([createAnchorSelection(snapshot, 0, snapshot.length)]), text);
+}
+
+/** Seeds "original" from disk, edits the draft to "mine", then lands `theirs` on disk so the draft holds a conflict. */
+function createConflictedDraft(theirs: string) {
+  const editorDisk = createEditorDisk("original");
+  const draft = seedDocumentDraft(editorDisk.adapter, "a.ts", editorDisk.disk());
+  replaceDraft(draft, "mine");
+  editorDisk.put(theirs);
+  editorDisk.notify("a.ts");
+  return { adapter: editorDisk.adapter, draft, conflict: draft.conflict! };
+}
+
+/** An empty edit result, which buffer methods return when they decline a change. */
+function declinedBufferEdit(draft: DraftEntry) {
+  const selection = createSelectionSet([createAnchorSelection(draft.buffer.getSnapshot(), 0, 0)]);
+  return draft.buffer.applyEdits(selection, []);
+}
+
+function expectDraftStillHoldsMine(draft: DraftEntry, conflict: DocumentConflict): void {
+  expect(draft.conflict).toBe(conflict);
+  expect(draft.revision).toBe("1");
+  expect(draft.buffer.isDirty()).toBe(true);
+  expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
+}
+
+async function expectTakeTheirsRetryReloads(
+  adapter: ReturnType<typeof createEditorDisk>["adapter"],
+  draft: DraftEntry,
+  conflict: DocumentConflict,
+): Promise<void> {
+  await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
+    status: "reloaded",
+  });
+  expect(draft.revision).toBe("2");
+  expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs");
+  expect(draft.conflict).toBeUndefined();
+  expect(draft.error).toBeUndefined();
+  expect(draft.buffer.isDirty()).toBe(false);
 }
 
 describe("@shaulavo/workbench-editor", () => {
@@ -488,17 +491,15 @@ describe("@shaulavo/workbench-editor", () => {
           clientX: 280,
         }),
       );
-      activeRoot?.render(
-        <WorkbenchPortalProvider>
-          <EditorTabBar
-            groupId="g2"
-            tabs={tabs}
-            selectedTabId="a"
-            onSelectTab={onSelect}
-            onCloseTab={onClose}
-            onReorderTab={onReorder}
-          />
-        </WorkbenchPortalProvider>,
+      rerender(
+        <EditorTabBar
+          groupId="g2"
+          tabs={tabs}
+          selectedTabId="a"
+          onSelectTab={onSelect}
+          onCloseTab={onClose}
+          onReorderTab={onReorder}
+        />,
       );
     });
     mockRects(host);
@@ -524,17 +525,15 @@ describe("@shaulavo/workbench-editor", () => {
 
     // Returning to g1 after the cancelled drag must NOT resurrect stale data-dragging styling on tab A.
     act(() => {
-      activeRoot?.render(
-        <WorkbenchPortalProvider>
-          <EditorTabBar
-            groupId="g1"
-            tabs={tabs}
-            selectedTabId="a"
-            onSelectTab={onSelect}
-            onCloseTab={onClose}
-            onReorderTab={onReorder}
-          />
-        </WorkbenchPortalProvider>,
+      rerender(
+        <EditorTabBar
+          groupId="g1"
+          tabs={tabs}
+          selectedTabId="a"
+          onSelectTab={onSelect}
+          onCloseTab={onClose}
+          onReorderTab={onReorder}
+        />,
       );
     });
     const restoredA = host.querySelector<HTMLElement>('[data-wb-tab][data-tab-id="a"]');
@@ -872,42 +871,21 @@ describe("@shaulavo/workbench-editor", () => {
   });
 
   it("preserves the conflict and draft when reading the disk version fails", async () => {
-    const { adapter, disk, notify, put } = createEditorDisk("original");
-    const draft = seedDocumentDraft(adapter, "a.ts", disk());
-    replaceDraft(draft, "mine");
-    put("theirs");
-    notify("a.ts");
-    const conflict = draft.conflict!;
+    const { adapter, draft, conflict } = createConflictedDraft("theirs");
     adapter.loadDocument.mockRejectedValueOnce(new Error("offline"));
 
     await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
       status: "failed",
     });
     expect(draft.error).toEqual({ operation: "take-theirs", message: "offline" });
-    expect(draft.conflict).toBe(conflict);
-    expect(draft.revision).toBe("1");
-    expect(draft.buffer.isDirty()).toBe(true);
-    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
+    expectDraftStillHoldsMine(draft, conflict);
 
-    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
-      status: "reloaded",
-    });
-    expect(draft.revision).toBe("2");
-    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs");
-    expect(draft.error).toBeUndefined();
-    expect(draft.buffer.isDirty()).toBe(false);
+    await expectTakeTheirsRetryReloads(adapter, draft, conflict);
   });
 
   it("preserves the conflict and draft when the buffer declines replacement", async () => {
-    const { adapter, disk, notify, put } = createEditorDisk("original");
-    const draft = seedDocumentDraft(adapter, "a.ts", disk());
-    replaceDraft(draft, "mine");
-    put("theirs");
-    notify("a.ts");
-    const conflict = draft.conflict!;
-    const selection = createSelectionSet([createAnchorSelection(draft.buffer.getSnapshot(), 0, 0)]);
-    const declined = draft.buffer.applyEdits(selection, []);
-    const applyEditsSpy = vi.spyOn(draft.buffer, "applyEdits").mockReturnValueOnce(declined);
+    const { adapter, draft, conflict } = createConflictedDraft("theirs");
+    const applyEditsSpy = vi.spyOn(draft.buffer, "applyEdits").mockReturnValueOnce(declinedBufferEdit(draft));
 
     await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
       status: "failed",
@@ -917,19 +895,9 @@ describe("@shaulavo/workbench-editor", () => {
       operation: "take-theirs",
       message: "The document is being updated. Try again.",
     });
-    expect(draft.conflict).toBe(conflict);
-    expect(draft.revision).toBe("1");
-    expect(draft.buffer.isDirty()).toBe(true);
-    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("mine");
+    expectDraftStillHoldsMine(draft, conflict);
 
-    await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
-      status: "reloaded",
-    });
-    expect(draft.revision).toBe("2");
-    expect(draft.buffer.getTextSnapshot().materializeFullText()).toBe("theirs");
-    expect(draft.conflict).toBeUndefined();
-    expect(draft.error).toBeUndefined();
-    expect(draft.buffer.isDirty()).toBe(false);
+    await expectTakeTheirsRetryReloads(adapter, draft, conflict);
   });
 
   it("preserves the conflict and history when clearing history is declined on an empty reload", async () => {
@@ -972,15 +940,10 @@ describe("@shaulavo/workbench-editor", () => {
   });
 
   it("completes a nonempty disk reload consistently if history cleanup is declined after text replacement", async () => {
-    const { adapter, disk, notify, put } = createEditorDisk("original");
-    const draft = seedDocumentDraft(adapter, "a.ts", disk());
-    replaceDraft(draft, "mine");
-    put("theirs is longer");
-    notify("a.ts");
-    const conflict = draft.conflict!;
-    const selection = createSelectionSet([createAnchorSelection(draft.buffer.getSnapshot(), 0, 0)]);
-    const declined = draft.buffer.applyEdits(selection, []);
-    const clearHistorySpy = vi.spyOn(draft.buffer, "clearHistory").mockReturnValueOnce(declined);
+    const { adapter, draft, conflict } = createConflictedDraft("theirs is longer");
+    const clearHistorySpy = vi
+      .spyOn(draft.buffer, "clearHistory")
+      .mockReturnValueOnce(declinedBufferEdit(draft));
 
     await expect(resolveDocumentConflict(adapter, "a.ts", conflict, "take-theirs")).resolves.toEqual({
       status: "reloaded",
@@ -1156,10 +1119,10 @@ describe("@shaulavo/workbench-editor", () => {
 
     vi.mocked(adapter.loadDocument).mockResolvedValue(undefined);
     await act(async () => {
-      activeRoot?.render(render("other.ts"));
+      rerenderBare(render("other.ts"));
     });
     await act(async () => {
-      activeRoot?.render(render("closed.ts"));
+      rerenderBare(render("closed.ts"));
     });
     expect(host.querySelector("[data-wb-editor]")?.getAttribute("data-status")).toBe("missing");
     expect(host.textContent).not.toContain("before deletion");
@@ -1193,7 +1156,7 @@ describe("@shaulavo/workbench-editor", () => {
     expect(first.adapter.loadDocument).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      activeRoot?.render(<WorkbenchPortalProvider>{render(second.adapter)}</WorkbenchPortalProvider>);
+      rerender(render(second.adapter));
     });
     expect(host.querySelectorAll('[data-status="loading"]')).toHaveLength(2);
     expect(second.adapter.loadDocument).toHaveBeenCalledTimes(1);
@@ -1624,33 +1587,24 @@ describe("@shaulavo/workbench-editor", () => {
 
       // Duplicate reveal seq=1 is ignored; monotonic seq=2 jumps to line 3 col 2.
       act(() => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            {renderDoc("a.ts", { line: 1, column: 1, seq: 1 })}
-          </WorkbenchPortalProvider>,
-        );
+        rerender(renderDoc("a.ts", { line: 1, column: 1, seq: 1 }));
       });
       expect(jumpToSpy).not.toHaveBeenCalled();
       act(() => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            {renderDoc("a.ts", { line: 3, column: 2, seq: 2 })}
-          </WorkbenchPortalProvider>,
-        );
+        rerender(renderDoc("a.ts", { line: 3, column: 2, seq: 2 }));
       });
       expect(jumpToSpy).toHaveBeenCalledTimes(1);
 
       // Swapping to b.ts fires onBeforeDetach(a.ts) before attaching b.ts on the SAME editor instance.
       act(() => {
-        activeRoot?.render(<WorkbenchPortalProvider>{renderDoc("b.ts")}</WorkbenchPortalProvider>);
+        rerender(renderDoc("b.ts"));
       });
       expect(seenEditors.size).toBe(1);
       expect(events).toEqual(["attached:a.ts", "beforeDetach:a.ts", "attached:b.ts"]);
 
       // Unmounting fires layout-effect beforeDetach + detached before editor disposal.
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       expect(events.slice(-3)).toEqual(["attached:b.ts", "beforeDetach:b.ts", "detached"]);
     } finally {
@@ -1734,17 +1688,15 @@ describe("@shaulavo/workbench-editor", () => {
     outsideBtn?.focus();
     expect(document.activeElement).toBe(outsideBtn);
     act(() => {
-      activeRoot?.render(
-        <WorkbenchPortalProvider>
-          <div>
-            <button type="button" data-testid="outside-btn">
-              Outside
-            </button>
-            <LspStatusBadge adapter={lspAdapter} />
-            <DiagnosticPeek model={peekModel} onClose={(r) => onCloseA(r)} onOpenTarget={onOpenTarget} />
-            <DiagnosticPeek model={peekModel} onClose={(r) => onCloseB(r)} />
-          </div>
-        </WorkbenchPortalProvider>,
+      rerender(
+        <div>
+          <button type="button" data-testid="outside-btn">
+            Outside
+          </button>
+          <LspStatusBadge adapter={lspAdapter} />
+          <DiagnosticPeek model={peekModel} onClose={(r) => onCloseA(r)} onOpenTarget={onOpenTarget} />
+          <DiagnosticPeek model={peekModel} onClose={(r) => onCloseB(r)} />
+        </div>,
       );
     });
     expect(document.activeElement).toBe(outsideBtn);
@@ -2823,11 +2775,11 @@ describe("@shaulavo/workbench-editor", () => {
     const attachBSpy = vi.spyOn(paneBEditor!, "attachSession");
 
     await act(async () => {
-      activeRoot?.render(<WorkbenchPortalProvider>{renderSplit("other.ts")}</WorkbenchPortalProvider>);
+      rerender(renderSplit("other.ts"));
     });
     await act(async () => {});
     await act(async () => {
-      activeRoot?.render(<WorkbenchPortalProvider>{renderSplit("shared.ts")}</WorkbenchPortalProvider>);
+      rerender(renderSplit("shared.ts"));
     });
     await act(async () => {});
 
@@ -2861,20 +2813,18 @@ describe("@shaulavo/workbench-editor", () => {
     expect(penEditor).not.toBeNull();
     const focusSpy = vi.spyOn(penEditor!, "focus");
     await act(async () => {
-      activeRoot?.render(
-        <WorkbenchPortalProvider>
-          <CodeEditor
-            adapter={adapter}
-            documentId="pen.ts"
-            highlighting={false}
-            narrowViewport={true}
-            focusDecision={{ shouldFocusEditor: true, origin: "pen" }}
-            focusSeq={2}
-            onEditorReady={(ed) => {
-              penEditor = ed;
-            }}
-          />
-        </WorkbenchPortalProvider>,
+      rerender(
+        <CodeEditor
+          adapter={adapter}
+          documentId="pen.ts"
+          highlighting={false}
+          narrowViewport={true}
+          focusDecision={{ shouldFocusEditor: true, origin: "pen" }}
+          focusSeq={2}
+          onEditorReady={(ed) => {
+            penEditor = ed;
+          }}
+        />,
       );
     });
     expect(focusSpy).toHaveBeenCalledTimes(1);

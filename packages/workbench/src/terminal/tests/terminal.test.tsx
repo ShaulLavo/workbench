@@ -1,5 +1,5 @@
 import { act, useRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { createBrowserDispatcher, detectPlatform } from "@shaulavo/hotkeys";
 import {
   createDefaultHotkeyAdapter,
@@ -11,7 +11,6 @@ import {
   type TerminalSessionInfo,
   type TerminalStreamEvent,
 } from "../../core/index";
-import { WorkbenchPortalProvider } from "../../ui/index";
 import { Terminal, type GhosttyRuntime, type LinkProvider, type TerminalTheme } from "ghostty-webgpu";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachConfiguredTerminalHotkeys } from "../terminal-view";
@@ -30,29 +29,8 @@ import {
   TerminalPanel,
   TerminalView,
 } from "../index";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
+import { createSubscribable } from "../../core/subscribable";
+import { cleanupMounted, mount, rerender, rerenderBare, unmountMounted } from "../../tests/mount";
 
 function dispatchCopyKey(target: HTMLElement, useMeta = false): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {
@@ -119,30 +97,35 @@ async function triggerContextPaste(root: HTMLDivElement, sessionId: string): Pro
   });
 }
 
-function mount(element: React.ReactElement): HTMLDivElement {
-  activeHost = document.createElement("div");
-  document.body.appendChild(activeHost);
-  activeRoot = createRoot(activeHost);
-  act(() => {
-    activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>);
-  });
-  return activeHost;
-}
-
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
 });
 
 afterEach(() => {
-  act(() => {
-    activeRoot?.unmount();
-  });
-  activeRoot = null;
-  activeHost?.remove();
-  activeHost = null;
+  cleanupMounted();
   vi.restoreAllMocks();
 });
+
+/**
+ * A `TerminalAdapter` test double: no sessions, "s1" active, no split, inert session commands and an attachment
+ * that ignores I/O. Tests override only the members their scenario drives.
+ */
+function createTestTerminalAdapter(overrides: Partial<TerminalAdapter> = {}): TerminalAdapter {
+  return {
+    sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+    activeId: createSubscribable<string | undefined>("s1"),
+    splitId: createSubscribable<string | undefined>(undefined),
+    splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
+    createSession: async () => "s1",
+    closeSession: async () => {},
+    selectSession: () => {},
+    renameSession: () => {},
+    toggleSplit: () => {},
+    attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
+    ...overrides,
+  };
+}
 
 function makeBaseTheme(): TerminalTheme {
   return {
@@ -310,18 +293,12 @@ describe("@shaulavo/workbench-terminal", () => {
     const splitId = createSubscribable<string | undefined>(undefined);
     const createSession = vi.fn(async () => "term-1");
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession,
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const host = mount(<TerminalPanel adapter={adapter} />);
     expect(host.querySelector('[data-testid="wb-terminal-empty"]')).not.toBeNull();
@@ -477,18 +454,13 @@ describe("@shaulavo/workbench-terminal", () => {
     const splitId = createSubscribable<string | undefined>(undefined);
     const renameSession = vi.fn();
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "bash-2",
-      closeSession: async () => {},
-      selectSession: () => {},
       renameSession,
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const host = mount(<TerminalPanel adapter={adapter} onError={() => {}} />);
     const tabButton = host.querySelector<HTMLButtonElement>(
@@ -566,18 +538,13 @@ describe("@shaulavo/workbench-terminal", () => {
     const onToggleCollapsed = vi.fn();
     const toggleSplit = vi.fn();
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "t4",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
       toggleSplit,
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const renderPanel = (collapsed: boolean) => (
       <TerminalPanel
@@ -597,7 +564,7 @@ describe("@shaulavo/workbench-terminal", () => {
     expect(host.querySelector('[data-testid="term-state-badge"]')?.textContent).toBe("ready");
 
     expect(host.querySelectorAll("[data-wb-terminal]")).toHaveLength(0);
-    act(() => activeRoot?.render(<WorkbenchPortalProvider>{renderPanel(false)}</WorkbenchPortalProvider>));
+    act(() => rerender(renderPanel(false)));
 
     expect(host.querySelector('[data-session-id="t1"]')?.getAttribute("data-position")).toBe("left");
     expect(host.querySelector('[data-session-id="t2"]')?.getAttribute("data-position")).toBe("right");
@@ -691,20 +658,12 @@ describe("@shaulavo/workbench-terminal", () => {
 
     const loadRuntime = vi.fn((_signal: AbortSignal) => Promise.reject(new Error("custom runtime loader")));
     const onError = vi.fn();
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([
         { id: "s1", title: "bash", status: "ready" },
       ]),
-      activeId: createSubscribable<string | undefined>("s1"),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s2",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     mount(<TerminalView adapter={adapter} sessionId="s1" loadRuntime={loadRuntime} onError={onError} />);
     await act(async () => {
@@ -718,21 +677,14 @@ describe("@shaulavo/workbench-terminal", () => {
 
   it("passes the failing sessionId to TerminalPanel onError when a keepAlive session fails to initialize", async () => {
     const activeId = createSubscribable<string | undefined>("bash");
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([
         { id: "bash", title: "bash", status: "starting" },
         { id: "dev", title: "dev", status: "starting" },
       ]),
       activeId,
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s3",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     let runtimeCalls = 0;
     const loadRuntime = vi.fn((_signal: AbortSignal) => {
@@ -773,18 +725,9 @@ describe("@shaulavo/workbench-terminal", () => {
         onEvent({ type: "replay-complete" });
         return deferred.promise;
       });
-      const adapter: TerminalAdapter = {
-        sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
-        activeId: createSubscribable<string | undefined>("s1"),
-        splitId: createSubscribable<string | undefined>(undefined),
-        splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-        createSession: async () => "s1",
-        closeSession: async () => {},
-        selectSession: () => {},
-        renameSession: () => {},
-        toggleSplit: () => {},
+      const adapter = createTestTerminalAdapter({
         attach,
-      };
+      });
       try {
         const host = mount(
           <TerminalView
@@ -844,20 +787,12 @@ describe("@shaulavo/workbench-terminal", () => {
       });
     });
     const onAbortedError = vi.fn();
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([
         { id: "s1", title: "bash", status: "ready" },
       ]),
-      activeId: createSubscribable<string | undefined>("s1"),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "s2",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     mount(
       <TerminalView
@@ -873,8 +808,7 @@ describe("@shaulavo/workbench-terminal", () => {
     });
     expect(capturedSignal?.aborted).toBe(false);
     act(() => {
-      activeRoot?.unmount();
-      activeRoot = null;
+      unmountMounted();
     });
     expect(capturedSignal?.aborted).toBe(true);
     rejectDeferred?.(new Error("aborted after unmount"));
@@ -892,18 +826,9 @@ describe("@shaulavo/workbench-terminal", () => {
       write: vi.fn(),
       detach: vi.fn(),
     }));
-    const adapter: TerminalAdapter = {
-      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
-      activeId: createSubscribable<string | undefined>("s1"),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
+    const adapter = createTestTerminalAdapter({
       attach,
-    };
+    });
     const makeHotkeys = (): HotkeyAdapter => ({
       registerCommands: () => () => {},
       getBindings: () => [],
@@ -945,25 +870,21 @@ describe("@shaulavo/workbench-terminal", () => {
       );
     }
 
-    async function rerender(element: React.ReactElement) {
-      await act(async () => activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>));
-    }
-
     mount(view(original));
     await act(flushMicrotasks);
     expect(original.getTerminalParentScope).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledOnce();
 
-    await rerender(view(replacement));
+    await act(async () => rerender(view(replacement)));
     expect(replacement.getTerminalParentScope).toHaveBeenCalledOnce();
     expect(connectionClosed).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledOnce();
 
-    await rerender(view(replacement, loadReplacement));
+    await act(async () => rerender(view(replacement, loadReplacement)));
     expect(loadReplacement).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledTimes(2);
 
-    await rerender(view(replacement, loadReplacement, 8));
+    await act(async () => rerender(view(replacement, loadReplacement, 8)));
     expect(create.mock.lastCall?.[0]?.padding).toMatchObject({ top: 8 });
     expect(attach).toHaveBeenCalledTimes(3);
   });
@@ -1199,21 +1120,17 @@ describe("@shaulavo/workbench-terminal", () => {
     const activeId = createSubscribable<string | undefined>("one");
     const splitId = createSubscribable<string | undefined>(undefined);
     const streamHandlers = new Map<string, (event: TerminalStreamEvent) => void>();
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "three",
-      closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
-      toggleSplit: () => {},
       attach: async (id, callbacks) => {
         streamHandlers.set(id, callbacks.onEvent);
         return { write: () => {}, resize: () => {}, detach: () => {} };
       },
-    };
+    });
     const onPasteFailed = vi.fn();
     const fakeRuntime = {} as GhosttyRuntime;
 
@@ -1461,11 +1378,10 @@ describe("@shaulavo/workbench-terminal", () => {
     const activeId = createSubscribable<string | undefined>("t2");
     const splitId = createSubscribable<string | undefined>(undefined);
     const closed: string[] = [];
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       async createSession() {
         nextId += 1;
         const id = `t${nextId}`;
@@ -1479,12 +1395,10 @@ describe("@shaulavo/workbench-terminal", () => {
       selectSession(id) {
         activeId.set(id);
       },
-      renameSession() {},
       toggleSplit() {
         splitId.set(splitId.getSnapshot() ? undefined : "t1");
       },
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     try {
       const root = mount(
@@ -1591,11 +1505,10 @@ describe("@shaulavo/workbench-terminal", () => {
     let resolveCloseLast: (() => void) | undefined;
     const onToggleCollapsed = vi.fn();
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession() {
         return new Promise<string>((resolve) => {
           resolveCreate = resolve;
@@ -1616,10 +1529,7 @@ describe("@shaulavo/workbench-terminal", () => {
       selectSession(id) {
         activeId.set(id);
       },
-      renameSession() {},
-      toggleSplit() {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     try {
       const root = mount(
@@ -1688,15 +1598,13 @@ describe("@shaulavo/workbench-terminal", () => {
 
       // Empty New while collapsed calls onToggleCollapsed.
       act(() => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            <TerminalPanel
-              adapter={adapter}
-              collapsed
-              onToggleCollapsed={onToggleCollapsed}
-              loadRuntime={async () => ({}) as GhosttyRuntime}
-            />
-          </WorkbenchPortalProvider>,
+        rerender(
+          <TerminalPanel
+            adapter={adapter}
+            collapsed
+            onToggleCollapsed={onToggleCollapsed}
+            loadRuntime={async () => ({}) as GhosttyRuntime}
+          />,
         );
       });
       act(() => {
@@ -1719,11 +1627,10 @@ describe("@shaulavo/workbench-terminal", () => {
     const splitId = createSubscribable<string | undefined>(undefined);
     let resolveClose: (() => void) | undefined;
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "next",
       async closeSession(id) {
         sessions.set([{ id, title: "bash 1", status: "exited" }]);
@@ -1734,10 +1641,7 @@ describe("@shaulavo/workbench-terminal", () => {
         activeId.set(undefined);
       },
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const externalInput = document.createElement("input");
     document.body.appendChild(externalInput);
@@ -1799,22 +1703,18 @@ describe("@shaulavo/workbench-terminal", () => {
     ]);
     const activeId = createSubscribable<string | undefined>("a");
     const splitId = createSubscribable<string | undefined>(undefined);
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
       createSession: async () => "c",
-      closeSession: async () => {},
       selectSession(id) {
         activeId.set(id);
       },
-      renameSession() {},
       toggleSplit() {
         splitId.set(splitId.getSnapshot() ? undefined : "a");
       },
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     try {
       const root = mount(
@@ -1889,16 +1789,8 @@ describe("@shaulavo/workbench-terminal", () => {
     const createSpy = vi
       .spyOn(Terminal, "create")
       .mockImplementation(async () => makeFakeTerminal() as unknown as Terminal);
-    const adapter: TerminalAdapter = {
-      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+    const adapter = createTestTerminalAdapter({
       activeId: createSubscribable<string | undefined>(undefined),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
       attach: async () => ({
         write: () => {},
         resize: () => {},
@@ -1906,7 +1798,7 @@ describe("@shaulavo/workbench-terminal", () => {
           events.push("detach");
         },
       }),
-    };
+    });
 
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -1991,18 +1883,9 @@ describe("@shaulavo/workbench-terminal", () => {
         { dispose: disposeSpy },
       ),
     );
-    const adapter: TerminalAdapter = {
-      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+    const adapter = createTestTerminalAdapter({
       activeId: createSubscribable<string | undefined>(undefined),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -2043,16 +1926,8 @@ describe("@shaulavo/workbench-terminal", () => {
         { dispose: disposeSpy },
       ),
     );
-    const adapter: TerminalAdapter = {
-      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
+    const adapter = createTestTerminalAdapter({
       activeId: createSubscribable<string | undefined>(undefined),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
       attach: async () => ({
         write: () => {},
         resize: () => {},
@@ -2060,7 +1935,7 @@ describe("@shaulavo/workbench-terminal", () => {
           events.push("detach");
         },
       }),
-    };
+    });
 
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -2109,22 +1984,12 @@ describe("@shaulavo/workbench-terminal", () => {
     ]);
     const activeId = createSubscribable<string | undefined>("s1");
     const splitId = createSubscribable<string | undefined>(undefined);
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({
-        write: () => {},
-        resize: () => {},
-        detach: () => {},
-      }),
-    };
+    });
 
     try {
       const host = mount(
@@ -2180,15 +2045,11 @@ describe("@shaulavo/workbench-terminal", () => {
     ]);
     const activeId = createSubscribable<string | undefined>("s1");
     const splitId = createSubscribable<string | undefined>(undefined);
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
       toggleSplit: () => splitId.set("s2"),
       attach: async (id) => {
         if (id === "s2") {
@@ -2198,7 +2059,7 @@ describe("@shaulavo/workbench-terminal", () => {
         }
         return { write: () => {}, resize: () => {}, detach: () => {} };
       },
-    };
+    });
 
     try {
       const host = mount(
@@ -2242,18 +2103,11 @@ describe("@shaulavo/workbench-terminal", () => {
       { id: "s1", title: "Shell 1", status: "ready" },
     ]);
     const activeId = createSubscribable<string | undefined>("s1");
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const attachedNodes: HTMLDivElement[] = [];
     const cleanupSpy = vi.fn();
@@ -2279,8 +2133,7 @@ describe("@shaulavo/workbench-terminal", () => {
       expect(cleanupSpy).not.toHaveBeenCalled();
 
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       expect(cleanupSpy).toHaveBeenCalledTimes(1);
     } finally {
@@ -2348,18 +2201,11 @@ describe("@shaulavo/workbench-terminal", () => {
       { id: "s1", title: "Shell 1", status: "ready" },
     ]);
     const activeId = createSubscribable<string | undefined>("s1");
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     const makeTheme = (fontSize: number) => ({
       colorScheme: "dark" as const,
@@ -2411,7 +2257,7 @@ describe("@shaulavo/workbench-terminal", () => {
     const activeId = createSubscribable<string | undefined>("s1");
     const splitId = createSubscribable<string | undefined>("s2");
     const splitPair = createSubscribable<readonly [string, string] | undefined>(["s1", "s2"]);
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
@@ -2445,8 +2291,7 @@ describe("@shaulavo/workbench-terminal", () => {
           splitPair.set([activeId.getSnapshot() ?? "s1", "s2"]);
         }
       },
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     try {
       const host = mount(
@@ -2490,8 +2335,7 @@ describe("@shaulavo/workbench-terminal", () => {
 
       // Remounting with the SAME adapter state (activeId === splitId === "s2", no splitPair) preserves s1 + s2 with s2 focused!
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       const sameStateHost = mount(
         <TerminalPanel
@@ -2517,8 +2361,7 @@ describe("@shaulavo/workbench-terminal", () => {
       // Remounting after unmounting, CLOSING the split, reopening as s3 + s2, and selecting s2 while unmounted
       // restores s3 + s2 with s2 focused (never collapses to single s2 and never restores stale s1 + s2).
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       splitId.set(undefined);
       splitPair.set(undefined);
@@ -2565,8 +2408,7 @@ describe("@shaulavo/workbench-terminal", () => {
         },
       };
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       const deferredHost = mount(
         <TerminalPanel
@@ -2611,8 +2453,7 @@ describe("@shaulavo/workbench-terminal", () => {
         },
       };
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       const twoStepHost = mount(
         <div>
@@ -2720,8 +2561,7 @@ describe("@shaulavo/workbench-terminal", () => {
 
       // Select s2 again on standard adapter and verify Rename button targets the focused right half (s2).
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       activeId.set("s1");
       splitId.set("s2");
@@ -2767,7 +2607,7 @@ describe("@shaulavo/workbench-terminal", () => {
 
       // Collapsed state sets aria-expanded="false" for upward chevron rotation.
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <TerminalPanel
             adapter={adapter}
             collapsed={true}
@@ -2798,16 +2638,13 @@ describe("@shaulavo/workbench-terminal", () => {
     ]);
     const activeId = createSubscribable<string | undefined>("s1");
     const splitId = createSubscribable<string | undefined>("s2");
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions,
       activeId,
       splitId,
       splitPair: createSubscribable<readonly [string, string] | undefined>(["s1", "s2"]),
       createSession: async () => "s3",
-      closeSession: async () => {},
       selectSession: (id) => activeId.set(id),
-      renameSession: () => {},
-      toggleSplit: () => {},
       async attach(id, { onEvent }) {
         queueMicrotask(() => {
           onEvent({ type: "ready" });
@@ -2819,7 +2656,7 @@ describe("@shaulavo/workbench-terminal", () => {
           detach: () => {},
         };
       },
-    };
+    });
 
     try {
       const host = mount(
@@ -2910,18 +2747,10 @@ describe("@shaulavo/workbench-terminal", () => {
     const attachmentWrites: string[] = [];
     let emitStream: ((event: TerminalStreamEvent) => void) | undefined;
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([
         { id: "s1", title: "sh", status: "running" },
       ]),
-      activeId: createSubscribable<string | undefined>("s1"),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
       async attach(_id, { onEvent }) {
         emitStream = onEvent;
         // Queue two ready generations + replay + split sequence + live queries BEFORE attach resolves!
@@ -2942,7 +2771,7 @@ describe("@shaulavo/workbench-terminal", () => {
           detach: () => {},
         };
       },
-    };
+    });
 
     try {
       mount(
@@ -3047,18 +2876,7 @@ describe("@shaulavo/workbench-terminal", () => {
         },
       ) as unknown as Terminal;
     });
-    const adapter: TerminalAdapter = {
-      sessions: createSubscribable<readonly TerminalSessionInfo[]>([]),
-      activeId: createSubscribable<string | undefined>("s1"),
-      splitId: createSubscribable<string | undefined>(undefined),
-      splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    const adapter = createTestTerminalAdapter();
 
     try {
       mount(
@@ -3074,29 +2892,25 @@ describe("@shaulavo/workbench-terminal", () => {
       expect(textarea.getAttribute("aria-label")).toBe("Terminal input");
 
       await act(async () => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            <TerminalView
-              adapter={adapter}
-              sessionId="s1"
-              accessibilityLabel="  Build shell  "
-              loadRuntime={async () => ({}) as GhosttyRuntime}
-            />
-          </WorkbenchPortalProvider>,
+        rerender(
+          <TerminalView
+            adapter={adapter}
+            sessionId="s1"
+            accessibilityLabel="  Build shell  "
+            loadRuntime={async () => ({}) as GhosttyRuntime}
+          />,
         );
       });
       expect(textarea.getAttribute("aria-label")).toBe("Build shell");
 
       await act(async () => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            <TerminalView
-              adapter={adapter}
-              sessionId="s1"
-              accessibilityLabel="   "
-              loadRuntime={async () => ({}) as GhosttyRuntime}
-            />
-          </WorkbenchPortalProvider>,
+        rerender(
+          <TerminalView
+            adapter={adapter}
+            sessionId="s1"
+            accessibilityLabel="   "
+            loadRuntime={async () => ({}) as GhosttyRuntime}
+          />,
         );
       });
       expect(textarea.getAttribute("aria-label")).toBe("Terminal input");
@@ -3150,18 +2964,12 @@ describe("@shaulavo/workbench-terminal", () => {
     });
     expect(hotkeys.getTerminalParentScope?.()).toEqual({ dispatcher, parent });
 
-    const adapter: TerminalAdapter = {
+    const adapter = createTestTerminalAdapter({
       sessions: track("sessions", [{ id: "s1", title: "sh", status: "running" as const }]),
       activeId: track("activeId", "s1" as string | undefined),
       splitId: track("splitId", undefined as string | undefined),
       splitPair: track("splitPair", undefined as readonly [string, string] | undefined),
-      createSession: async () => "s1",
-      closeSession: async () => {},
-      selectSession: () => {},
-      renameSession: () => {},
-      toggleSplit: () => {},
-      attach: async () => ({ write: () => {}, resize: () => {}, detach: () => {} }),
-    };
+    });
 
     try {
       const host = mount(
@@ -3192,8 +3000,7 @@ describe("@shaulavo/workbench-terminal", () => {
       expect(clearItem?.textContent).toContain("Ctrl+L");
 
       act(() => {
-        activeRoot?.unmount();
-        activeRoot = null;
+        unmountMounted();
       });
       expect(activeSubs).toEqual({ sessions: 0, activeId: 0, splitId: 0, splitPair: 0 });
     } finally {
