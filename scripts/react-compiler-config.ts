@@ -15,3 +15,27 @@ export const reactOptions = {
   jsxImportSource: jsx.importSource,
   compiler: { ...reactCompiler, logDiagnostics: true },
 } satisfies Options;
+
+export const workbenchAppViteShared = {
+  resolve: {
+    dedupe: [
+      "react",
+      "react-dom",
+      "@shaulavo/hotkeys",
+      "@base-ui/react",
+      "ghostty-webgpu",
+      "@singapore-editor/core",
+      "@singapore-editor/dom",
+      "@singapore-editor/react",
+    ],
+  },
+  optimizeDeps: {
+    include: ["@singapore-editor/core/internals"],
+    exclude: [
+      "ghostty-webgpu",
+      "@singapore-editor/markdown",
+      "@singapore-editor/tree-sitter",
+      "@singapore-editor/tree-sitter-languages",
+    ],
+  },
+};

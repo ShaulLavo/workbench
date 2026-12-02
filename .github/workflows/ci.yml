@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
@@ -30,6 +31,8 @@ jobs:
       - name: Build and pack single release candidate
         run: bun run pack:candidate -- --out-dir release-candidate
       - name: Static gates, unit tests, and tree benchmark
+        env:
+          JSCPD_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
         run: bun run gates:no-build && bun run test:unit:no-build && bun run bench:tree:gate
       - name: Install Playwright browsers (Chromium & WebKit)
         run: bunx playwright install --with-deps chromium webkit

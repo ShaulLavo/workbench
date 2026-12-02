@@ -19,7 +19,6 @@
     "@singapore-editor/gutters": "catalog:",
     "@singapore-editor/highlighting": "catalog:",
     "@singapore-editor/markdown": "catalog:",
-    "@singapore-editor/plugin-ui": "catalog:",
     "@singapore-editor/react": "catalog:",
     "ghostty-webgpu": "catalog:",
     "react": "catalog:",

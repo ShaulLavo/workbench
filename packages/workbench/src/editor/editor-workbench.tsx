@@ -1,5 +1,4 @@
 import {
-  useState,
   type FocusEventHandler,
   type KeyboardEventHandler,
   type MouseEventHandler,
@@ -17,45 +16,24 @@ import type {
   TabId,
 } from "../core/index";
 import { useSubscribable, useViewportMode } from "../core/react/index";
-import type { ThemeVersionSource } from "../tokens/index";
 import { cx } from "../ui/index";
-import type {
-  Editor,
-  EditorOptions,
-  EditorPlugin,
-  EditorScrollPosition,
-  EditorState,
-} from "@singapore-editor/dom";
-import type { FoldGutterIcon } from "@singapore-editor/gutters";
-import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
-import { CodeEditor, type EditorRevealTarget, type EditorSessionAttachment } from "./code-editor";
+import type { Editor, EditorPlugin, EditorScrollPosition, EditorState } from "@singapore-editor/dom";
+import {
+  CodeEditor,
+  type CodeEditorCommonProps,
+  type EditorRevealTarget,
+  type EditorSessionAttachment,
+} from "./code-editor";
 import { EditorTabBar, type EditorTabBarProps } from "./editor-tab-bar";
-import { useOpenDocumentDrafts } from "./groups/use-open-drafts";
+import { useDocumentFocusRequest, useOpenDocumentDrafts } from "./groups/use-open-drafts";
 
-export interface EditorWorkbenchProps {
+export interface EditorWorkbenchProps extends Omit<CodeEditorCommonProps, "themeOverride"> {
   readonly documents: EditorDocumentAdapter;
   readonly groups: EditorGroupAdapter;
   /** Optional explicit group ID to render; defaults to `groups.activeGroupId`. */
   readonly groupId?: GroupId;
   readonly active?: boolean;
-  readonly readOnly?: boolean;
-  readonly themeVersion?: ThemeVersionSource;
-  readonly fontFamily?: string;
-  readonly fontSize?: number;
-  readonly lineHeight?: number;
-  readonly gutterLeadingInset?: number;
-  readonly scrollPastEnd?: boolean;
-  readonly wordWrap?: boolean;
-  readonly wordWrapBreak?: EditorOptions["wordWrapBreak"];
-  readonly cursorLineHighlight?: EditorOptions["cursorLineHighlight"];
-  readonly narrowViewport?: boolean;
-  readonly foldIcons?: {
-    readonly expandedIcon?: FoldGutterIcon;
-    readonly collapsedIcon?: FoldGutterIcon;
-  };
   readonly includeMergeConflict?: boolean;
-  readonly highlighting?: false | HighlightingService;
-  readonly highlightingTheme?: HighlightingThemeSource;
   readonly extraPlugins?: readonly EditorPlugin[];
   readonly reveal?: EditorRevealTarget | null;
   readonly tabActions?: ReactNode;
@@ -176,14 +154,7 @@ export function EditorWorkbench({
   const group = findGroupById(snapshot.root, targetId) ?? findFirstGroup(snapshot.root);
   const selectedTab = group.tabs.find((tab) => tab.id === group.selectedTabId) ?? group.tabs[0] ?? null;
 
-  const [focusRequest, setFocusRequest] = useState<{
-    readonly documents: EditorDocumentAdapter;
-    readonly decision: ActivationFocusDecision | undefined;
-    readonly seq: number;
-  }>({ documents, decision: undefined, seq: 0 });
-  if (focusRequest.documents !== documents) {
-    setFocusRequest({ documents, decision: undefined, seq: 0 });
-  }
+  const [focusRequest, setFocusRequest] = useDocumentFocusRequest(documents);
 
   function handleSelectTab(targetGroupId: GroupId, tabId: TabId, focus: ActivationFocusDecision): void {
     const resolvedFocus =

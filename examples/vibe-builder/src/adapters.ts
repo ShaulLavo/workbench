@@ -22,7 +22,7 @@ import {
 import type { ComposerMentionItem, ComposerSlashCommand } from "@shaulavo/workbench/editor/composer";
 import { createBridgelessPreviewController } from "@shaulavo/workbench/preview";
 
-export interface AgentMessage {
+interface AgentMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
   readonly text: string;
@@ -84,9 +84,16 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     if (movedFiles.length === 0 && movedDirs.length === 0) throw new Error(`${from} no longer exists`);
     const entryKind = dirs.has(from) ? "directory" : "file";
     addParents(to);
-    for (const [p, e] of movedFiles)
-      (identities.delete(p), files.delete(p), files.set(to + p.slice(from.length), e));
-    for (const d of movedDirs) (identities.delete(d), dirs.delete(d), dirs.add(to + d.slice(from.length)));
+    for (const [p, e] of movedFiles) {
+      identities.delete(p);
+      files.delete(p);
+      files.set(to + p.slice(from.length), e);
+    }
+    for (const d of movedDirs) {
+      identities.delete(d);
+      dirs.delete(d);
+      dirs.add(to + d.slice(from.length));
+    }
     return { kind: "move", moves: [{ from, to, entryKind }] };
   }
 
@@ -152,7 +159,10 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       if (dirs.has(id)) throw new Error(`${id} is a directory`);
       const rev = ++fileRev;
       files.set(id, { text, rev });
-      if (!e) (addParents(id), tree.publishEdits([{ kind: "create", path: id, entryKind: "file" }]));
+      if (!e) {
+        addParents(id);
+        tree.publishEdits([{ kind: "create", path: id, entryKind: "file" }]);
+      }
       return { written: true, nextRevision: String(rev) };
     },
   };

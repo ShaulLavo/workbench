@@ -1,17 +1,17 @@
-import type {
-  DocumentConflict,
-  DocumentId,
-  EditorDocumentAdapter,
-  EditorGroupAdapter,
-  EditorGroupsSnapshot,
-  EditorGroupTreeNode,
-  EditorTabDescriptor,
-  GroupId,
-  LoadedDocument,
-  LspHostAdapter,
-  LspServerStatus,
-  Subscribable,
-  TabId,
+import {
+  createSubscribable,
+  type DocumentConflict,
+  type DocumentId,
+  type EditorDocumentAdapter,
+  type EditorGroupAdapter,
+  type EditorGroupsSnapshot,
+  type EditorGroupTreeNode,
+  type EditorTabDescriptor,
+  type GroupId,
+  type LoadedDocument,
+  type LspHostAdapter,
+  type LspServerStatus,
+  type TabId,
 } from "@shaulavo/workbench/core";
 import type { ComposerMentionItem, ComposerSlashCommand } from "@shaulavo/workbench/editor/composer";
 import { applyTabPlacement } from "@shaulavo/workbench/editor/groups";
@@ -37,24 +37,6 @@ export const HARNESS_IMPORTED_HIGHLIGHTING = createHighlightingService({
 import.meta.hot?.dispose(() => {
   void HARNESS_IMPORTED_HIGHLIGHTING.dispose();
 });
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
 
 interface StoredDoc {
   text: string;

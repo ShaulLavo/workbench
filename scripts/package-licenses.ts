@@ -58,7 +58,7 @@ function dependencyEdges(manifest: PackageManifest): Map<string, boolean> {
   return edges;
 }
 
-export function dependencyGraph(root: string): readonly InstalledPackage[] {
+function dependencyGraph(root: string): readonly InstalledPackage[] {
   const visited = new Set([realpathSync(root)]);
   const entry = readPackage(root);
   const packages = [entry];

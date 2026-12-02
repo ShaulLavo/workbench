@@ -1,26 +1,8 @@
-import type { PreviewAdapter, PreviewServerInfo, Subscribable } from "@shaulavo/workbench/core";
+import { createSubscribable, type PreviewAdapter, type PreviewServerInfo } from "@shaulavo/workbench/core";
 import {
   createBridgelessPreviewController,
   createPreviewBridgeController,
 } from "@shaulavo/workbench/preview";
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
 
 /** Bridged preview adapter over loopback `/preview-bridged.html` with hello handshake. */
 export function createBridgedHarnessPreviewAdapter(variant = "initial"): PreviewAdapter {

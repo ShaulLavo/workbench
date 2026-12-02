@@ -27,7 +27,7 @@ function createSpriteNode(doc: Document): SVGSVGElement {
  * Acquires a reference-counted `<svg data-wb-icon-sprite>` host mounted into `doc.body`.
  * Multiple consumers across `.`, `./icons`, and `./tree` share one sprite per `Document`.
  */
-export function acquireFileIconSprite(doc: Document): () => void {
+function acquireFileIconSprite(doc: Document): () => void {
   let record = spritesByDocument.get(doc);
   if (!record || !record.host.isConnected) {
     const host = createSpriteNode(doc);

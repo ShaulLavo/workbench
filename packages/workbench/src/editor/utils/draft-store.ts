@@ -267,7 +267,7 @@ export function utf8ByteLength(text: string): number {
 }
 
 /** Computes exact UTF-8 byte length of a normalized Singapore `DocumentTextSnapshot` without materializing. */
-export function utf8ByteLengthOfSnapshot(snapshot: DocumentTextSnapshot): number {
+function utf8ByteLengthOfSnapshot(snapshot: DocumentTextSnapshot): number {
   let bytes = 0;
   let pendingHigh = false;
   snapshot.forEachTextChunk((chunk) => {
