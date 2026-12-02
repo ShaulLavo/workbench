@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupMounted, mountBare, unmountMounted } from "./mount";
 
 const unmountedProbes: string[] = [];
@@ -16,6 +16,10 @@ function probesInDocument(): string[] {
   );
 }
 
+beforeEach(() => {
+  unmountedProbes.length = 0;
+});
+
 afterEach(() => {
   cleanupMounted();
 });
@@ -31,14 +35,18 @@ describe("mount helper isolation", () => {
     expect(probesInDocument()).toEqual(["second"]);
   });
 
-  it("starts the next test with nothing left from a double mount", () => {
+  it("leaves an empty document after the afterEach teardown of a double mount", () => {
+    mountBare(<Probe name="first" />);
+    mountBare(<Probe name="second" />);
+
+    cleanupMounted();
+
     expect(unmountedProbes).toEqual(["first", "second"]);
     expect(probesInDocument()).toEqual([]);
     expect(document.body.childElementCount).toBe(0);
   });
 
   it("removes the emptied host when a test unmounts explicitly and mounts again", () => {
-    unmountedProbes.length = 0;
     const first = mountBare(<Probe name="before-remount" />);
     unmountMounted();
     expect(unmountedProbes).toEqual(["before-remount"]);
