@@ -24,7 +24,6 @@
       "@singapore-editor/highlighting": "0.2.21",
       "@singapore-editor/lsp": "0.2.15",
       "@singapore-editor/markdown": "0.2.17",
-      "@singapore-editor/plugin-ui": "0.2.17",
       "@singapore-editor/react": "0.2.17",
       "@tailwindcss/vite": "4.3.3",
       "@tanstack/react-virtual": "3.14.28",

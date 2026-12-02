@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const fingerprintPattern = /^[0-9a-f]{16}$/;
@@ -16,22 +17,11 @@ const nativeArguments = [
 
 type JsonObject = { readonly [key: string]: unknown };
 
-interface DuplicateBaseline {
-  readonly version: 1;
-  readonly fingerprints: Readonly<Record<string, number>>;
-  readonly reasons: Readonly<Record<string, string>>;
-}
-
-type ComparisonBaseline = {
-  readonly version: 1;
-  readonly fingerprints: Readonly<Record<string, number>>;
-};
-
 function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseFingerprintMap(value: unknown, label: string): Record<string, number> {
+function parseFingerprints(value: unknown, label: string): Record<string, number> {
   if (!isObject(value)) throw new Error(`${label} must be an object`);
   const fingerprints: Record<string, number> = {};
   for (const [fingerprint, count] of Object.entries(value)) {
@@ -46,18 +36,8 @@ function parseFingerprintMap(value: unknown, label: string): Record<string, numb
   return fingerprints;
 }
 
-function parseVersionAndFingerprints(value: unknown, label: string): Record<string, number> {
-  if (!isObject(value)) throw new Error(`${label} must be an object`);
-  if (value.version !== 1) throw new Error(`${label} version must be 1`);
-  return parseFingerprintMap(value.fingerprints, `${label}.fingerprints`);
-}
-
-function parseReasons(
-  value: unknown,
-  fingerprints: Readonly<Record<string, number>>,
-): Record<string, string> {
+function validateReasons(value: unknown, fingerprints: Readonly<Record<string, number>>): void {
   if (!isObject(value)) throw new Error("baseline.reasons must be an object");
-  const reasons: Record<string, string> = {};
   for (const [fingerprint, reason] of Object.entries(value)) {
     if (!Object.hasOwn(fingerprints, fingerprint)) {
       throw new Error(`baseline.reasons has orphan fingerprint: ${fingerprint}`);
@@ -68,25 +48,26 @@ function parseReasons(
     if (/[\r\n\u2028\u2029]/.test(reason)) {
       throw new Error(`baseline reason for ${fingerprint} must be single-line`);
     }
-    reasons[fingerprint] = reason;
   }
   for (const fingerprint of Object.keys(fingerprints)) {
-    if (!Object.hasOwn(reasons, fingerprint)) {
+    if (!Object.hasOwn(value, fingerprint)) {
       throw new Error(`baseline is missing a reason for ${fingerprint}`);
     }
   }
-  return reasons;
 }
 
-export function parseBaseline(value: unknown, label = "baseline"): DuplicateBaseline {
-  const fingerprints = parseVersionAndFingerprints(value, label);
+export function parseBaseline(
+  value: unknown,
+  options: { readonly requireReasons?: boolean; readonly label?: string } = {},
+): Record<string, number> {
+  const label = options.label ?? "baseline";
   if (!isObject(value)) throw new Error(`${label} must be an object`);
-  const reasons = parseReasons(value.reasons, fingerprints);
-  return { version: 1, fingerprints, reasons };
-}
-
-function parseComparisonBaseline(value: unknown, label = "comparison baseline"): ComparisonBaseline {
-  return { version: 1, fingerprints: parseVersionAndFingerprints(value, label) };
+  if (value.version !== 1) throw new Error(`${label} version must be 1`);
+  const fingerprints = parseFingerprints(value.fingerprints, `${label}.fingerprints`);
+  if (options.requireReasons ?? true) {
+    validateReasons(value.reasons, fingerprints);
+  }
+  return fingerprints;
 }
 
 export function compareAllowances(
@@ -100,6 +81,30 @@ export function compareAllowances(
     }
     if (count > baseCount) {
       throw new Error(`duplicate baseline increases allowance ${fingerprint}: ${baseCount} -> ${count}`);
+    }
+  }
+}
+
+export function assertExactCounts(
+  checkedIn: Readonly<Record<string, number>>,
+  scanned: Readonly<Record<string, number>>,
+): void {
+  for (const [fingerprint, count] of Object.entries(checkedIn)) {
+    const actual = scanned[fingerprint] ?? 0;
+    if (actual < count) {
+      throw new Error(
+        `stale duplicate baseline allowance ${fingerprint}: checked in ${count}, scanned ${actual}; shrink .jscpd-baseline.json`,
+      );
+    }
+    if (actual > count) {
+      throw new Error(
+        `duplicate baseline undercounts ${fingerprint}: checked in ${count}, scanned ${actual}`,
+      );
+    }
+  }
+  for (const [fingerprint, actual] of Object.entries(scanned)) {
+    if (!Object.hasOwn(checkedIn, fingerprint)) {
+      throw new Error(`unbaselined duplicate ${fingerprint} (${actual} occurrences)`);
     }
   }
 }
@@ -124,7 +129,7 @@ function requireCommit(cwd: string, value: string, name: string): string {
   return value;
 }
 
-function resolveBaseRef(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+export function resolveBaseRef(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
   if (env.JSCPD_BASE_REF) {
     return requireCommit(cwd, env.JSCPD_BASE_REF, "JSCPD_BASE_REF");
   }
@@ -137,21 +142,59 @@ function resolveBaseRef(cwd: string, env: NodeJS.ProcessEnv = process.env): stri
   return requireCommit(cwd, mergeBase, "local duplicate baseline merge base");
 }
 
-function readComparisonBaseline(cwd: string, ref: string): ComparisonBaseline | null {
-  const exists = spawnSync("git", ["cat-file", "-e", `${ref}:.jscpd-baseline.json`], {
-    cwd,
-    stdio: "ignore",
-  });
-  if (exists.status !== 0) return null;
-  const source = execFileSync("git", ["show", `${ref}:.jscpd-baseline.json`], {
+function isMissingGitPath(stderr: string): boolean {
+  return stderr.includes("does not exist in") || stderr.includes("exists on disk, but not in");
+}
+
+function readComparisonBaseline(cwd: string, ref: string): Record<string, number> | null {
+  const result = spawnSync("git", ["show", `${ref}:.jscpd-baseline.json`], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
+  if (result.status !== 0) {
+    const stderr = result.stderr ?? "";
+    if (isMissingGitPath(stderr)) return null;
+    throw new Error(`Failed to read .jscpd-baseline.json at ${ref}: ${stderr.trim()}`);
+  }
   try {
-    return parseComparisonBaseline(JSON.parse(source), `comparison baseline at ${ref}`);
+    return parseBaseline(JSON.parse(result.stdout), {
+      requireReasons: false,
+      label: `comparison baseline at ${ref}`,
+    });
   } catch (error) {
     throw new Error(`Invalid .jscpd-baseline.json at comparison commit ${ref}: ${errorMessage(error)}`);
+  }
+}
+
+function scanCurrentFingerprints(cwd: string): Record<string, number> {
+  const tempDir = mkdtempSync(join(tmpdir(), "wb-jscpd-"));
+  const tempBaseline = join(tempDir, "baseline.json");
+  try {
+    const result = spawnSync(
+      "jscpd",
+      [
+        "--config",
+        ".jscpd.json",
+        "--baseline",
+        tempBaseline,
+        "--update-baseline",
+        "--silent",
+        "--fail-on-empty",
+      ],
+      { cwd, env: process.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    if (result.error) throw result.error;
+    if (result.signal) throw new Error(`jscpd scan terminated by ${result.signal}`);
+    if (result.status !== 0) {
+      throw new Error(`jscpd scan failed (${result.status}): ${(result.stderr || result.stdout).trim()}`);
+    }
+    return parseBaseline(JSON.parse(readFileSync(tempBaseline, "utf8")), {
+      requireReasons: false,
+      label: "scanned baseline",
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -166,7 +209,7 @@ function main(): void {
   const baseRef = resolveBaseRef(cwd);
   const comparison = readComparisonBaseline(cwd, baseRef);
   if (comparison !== null) {
-    compareAllowances(current.fingerprints, comparison.fingerprints);
+    compareAllowances(current, comparison);
   }
   const result = spawnSync("jscpd", nativeArguments, {
     cwd,
@@ -179,7 +222,11 @@ function main(): void {
     process.exitCode = 1;
     return;
   }
-  process.exitCode = result.status ?? 1;
+  if (result.status !== 0) {
+    process.exitCode = result.status ?? 1;
+    return;
+  }
+  assertExactCounts(current, scanCurrentFingerprints(cwd));
 }
 
 if (import.meta.main) {

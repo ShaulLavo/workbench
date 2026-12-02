@@ -18,11 +18,7 @@
         "src/editor/composer/index.ts",
         "src/editor/diff/index.ts"
       ],
-      "ignoreDependencies": [
-        "@iconify-json/catppuccin",
-        "@pierre/vscode-icons",
-        "@singapore-editor/plugin-ui"
-      ]
+      "ignoreDependencies": ["@iconify-json/catppuccin", "@pierre/vscode-icons"]
     },
     "apps/harness": {
       "entry": ["src/theme-probes.tsx", "e2e/*.spec.ts"]

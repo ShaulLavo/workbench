@@ -676,7 +676,6 @@ export function MinReactCheck(props: {
           "@singapore-editor/find": catalogPin("@singapore-editor/find"),
           "@singapore-editor/gutters": catalogPin("@singapore-editor/gutters"),
           "@singapore-editor/highlighting": catalogPin("@singapore-editor/highlighting"),
-          "@singapore-editor/plugin-ui": catalogPin("@singapore-editor/plugin-ui"),
           "@singapore-editor/react": catalogPin("@singapore-editor/react"),
           react: catalogPin("react"),
           "react-dom": catalogPin("react-dom"),
