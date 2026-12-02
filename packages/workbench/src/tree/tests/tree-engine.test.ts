@@ -1787,4 +1787,121 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(rangeBetween(compactedProj, "a/b", "d.ts")).toEqual(["a/b", "a/b/c.ts", "d.ts"]);
     expect(rangeBetween(compactedProj, "a", "d.ts")).toEqual(["d.ts"]);
   });
+
+  it("preserves already-loaded rows while a stale or reset lazy directory reloads, while showing loading on initial and error retries", async () => {
+    const rootState = createSubscribable<DirectoryLoadState>({ status: "idle" });
+    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
+    let resolveLoad: (() => void) | undefined;
+    let loadCount = 0;
+
+    const adapter: FileSystemAdapter = {
+      workspaceId: "ws-reload-keep-rows",
+      writable: createSubscribable(true),
+      listFiles: async () => [],
+      readText: async () => undefined,
+      async createFile() {},
+      async createDirectory() {},
+      async move() {
+        return { status: "completed" };
+      },
+      async remove() {},
+      lazy: {
+        getDirectoryState: () => rootState,
+        loadDirectory: async () => {
+          loadCount += 1;
+          await new Promise<void>((resolve) => {
+            resolveLoad = resolve;
+          });
+          if (loadCount === 1) {
+            rootState.set({
+              status: "loaded",
+              entries: [
+                { name: "alpha.ts", kind: "file" },
+                { name: "beta.ts", kind: "file" },
+              ],
+            });
+            return;
+          }
+          if (loadCount === 2) {
+            rootState.set({
+              status: "loaded",
+              entries: [
+                { name: "alpha.ts", kind: "file" },
+                { name: "beta.ts", kind: "file" },
+                { name: "gamma.ts", kind: "file" },
+              ],
+            });
+            return;
+          }
+          if (loadCount === 3) {
+            throw new Error("disk error");
+          }
+          rootState.set({
+            status: "loaded",
+            entries: [{ name: "recovered.ts", kind: "file" }],
+          });
+        },
+        subscribeInvalidation: (listener) => {
+          invListeners.add(listener);
+          return () => invListeners.delete(listener);
+        },
+      },
+    };
+
+    const model = new FileTreeModel();
+    const bound = bindFileSystemAdapter(model, adapter);
+
+    // 1. Initial load from idle transitions to loading until entries arrive.
+    const firstLoad = bound.ensureDirectoryLoaded("");
+    expect(model.index.getDirectoryLoadState("").status).toBe("loading");
+    expect(model.getSnapshot().rows.map((r) => r.type)).toEqual(["loading"]);
+    resolveLoad?.();
+    await firstLoad;
+    expect(model.index.getDirectoryLoadState("").status).toBe("loaded");
+    expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toEqual([
+      "alpha.ts",
+      "beta.ts",
+    ]);
+
+    // 2. Background reset invalidation on an already-loaded directory keeps existing rows visible while reloading.
+    const observedStatuses: string[] = [];
+    const unsub = model.subscribe(() => {
+      observedStatuses.push(model.index.getDirectoryLoadState("").status);
+    });
+    for (const listener of invListeners) {
+      listener({ directories: [], reset: true, operations: [] });
+    }
+    expect(model.index.getDirectoryLoadState("").status).not.toBe("loading");
+    expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toEqual([
+      "alpha.ts",
+      "beta.ts",
+    ]);
+    resolveLoad?.();
+    await bound.ensureDirectoryLoaded("");
+    unsub();
+    expect(observedStatuses).not.toContain("loading");
+    expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toEqual([
+      "alpha.ts",
+      "beta.ts",
+      "gamma.ts",
+    ]);
+
+    // 3. Reload failure transitions to error, and retrying from error transitions through loading.
+    const failingReload = bound.ensureDirectoryLoaded("", { force: true });
+    expect(model.index.getDirectoryLoadState("").status).toBe("loaded");
+    resolveLoad?.();
+    await failingReload;
+    expect(model.index.getDirectoryLoadState("").status).toBe("error");
+
+    const retryLoad = bound.ensureDirectoryLoaded("", { force: true });
+    expect(model.index.getDirectoryLoadState("").status).toBe("loading");
+    resolveLoad?.();
+    await retryLoad;
+    expect(model.index.getDirectoryLoadState("").status).toBe("loaded");
+    expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toEqual([
+      "recovered.ts",
+    ]);
+
+    bound.dispose();
+  });
 });

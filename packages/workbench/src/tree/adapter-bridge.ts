@@ -53,6 +53,7 @@ interface LazyDirectory {
   readonly getState: () => DirectoryLoadState;
   unsubscribe: () => void;
   applied?: DirectoryLoadState;
+  hasLoaded: boolean;
   generation: number;
   publication: number;
   requested: boolean;
@@ -193,6 +194,8 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   function publishLazyState(dir: string, slot: LazyDirectory, state: DirectoryLoadState): void {
     if (disposed || lazyDirs.get(dir) !== slot || slot.applied === state) return;
     slot.applied = state;
+    if (state.status === "loaded") slot.hasLoaded = true;
+    else if (state.status === "error") slot.hasLoaded = false;
     model.index.setLazyDirectoryState(dir, state);
     if (state.status === "loaded") pruneRetiredLazySubscriptions(dir);
     model.notifyIndexChange();
@@ -205,6 +208,7 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     const slot: LazyDirectory = {
       getState: () => state.getSnapshot(),
       unsubscribe: () => {},
+      hasLoaded: state.getSnapshot().status === "loaded",
       generation: 0,
       publication: 0,
       requested: false,
@@ -236,7 +240,11 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     const publication = slot.publication;
     const before = slot.getState();
     slot.runningGeneration = generation;
-    publishLazyState(dir, slot, { status: "loading" });
+    // Keep existing loaded rows visible during background invalidation reloads so the tree does not
+    // flash to a single loading row and collapse scrollHeight/scrollTop to 0.
+    if (!slot.hasLoaded) {
+      publishLazyState(dir, slot, { status: "loading" });
+    }
     let next: DirectoryLoadState;
     try {
       await lazy.loadDirectory(dir, force ? { force: true } : undefined);
@@ -358,10 +366,19 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     }
   }
 
+  function hasStaleAncestor(dir: string): boolean {
+    if (staleDirs.has("")) return true;
+    for (const anc of ancestorsOf(dir)) {
+      if (staleDirs.has(anc)) return true;
+    }
+    return false;
+  }
+
   function loadExpandedDirectories(): void {
     for (const dir of model.getSnapshot().expanded) {
       const normalized = normalizeTreePath(dir);
       if (!normalized || model.index.getConfirmedKind(normalized) !== "directory") continue;
+      if (hasStaleAncestor(normalized)) continue;
       const slot = lazyDirs.get(normalized);
       if (!slot || (staleDirs.has(normalized) && !slot.applied && !slot.inFlight)) {
         void ensureDirectoryLoaded(normalized);

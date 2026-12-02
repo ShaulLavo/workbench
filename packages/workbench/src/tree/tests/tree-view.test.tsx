@@ -2327,4 +2327,99 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(model.getSnapshot().focusedPath).toBe("beta.ts");
     expect(document.activeElement).toBe(host.querySelector('[data-testid="wb-tree-row-beta.ts"]'));
   });
+
+  it("preserves restored scrollTop across a background reset invalidation reload", async () => {
+    const manyFiles = Array.from({ length: 100 }, (_, i) => ({
+      name: `file-${String(i).padStart(3, "0")}.txt`,
+      kind: "file" as const,
+    }));
+    const rootState = createSubscribable<DirectoryLoadState>({ status: "idle" });
+    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
+    let resolveReload: (() => void) | undefined;
+    let loadCalls = 0;
+
+    const adapter: FileSystemAdapter = {
+      workspaceId: "ws-scroll-reset",
+      writable: createSubscribable(true),
+      listFiles: async () => manyFiles.map((f) => f.name),
+      readText: async () => undefined,
+      async createFile() {},
+      async createDirectory() {},
+      async move() {
+        return { status: "completed" };
+      },
+      async remove() {},
+      lazy: {
+        getDirectoryState: () => rootState,
+        loadDirectory: async () => {
+          loadCalls += 1;
+          if (loadCalls === 1) {
+            rootState.set({ status: "loaded", entries: manyFiles });
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            resolveReload = resolve;
+          });
+          rootState.set({ status: "loaded", entries: manyFiles.slice() });
+        },
+        subscribeInvalidation: (listener) => {
+          invListeners.add(listener);
+          return () => invListeners.delete(listener);
+        },
+      },
+    };
+
+    const model = new FileTreeModel();
+    const scrollChanges: number[] = [];
+    const host = mount(
+      <FileTreeView
+        model={model}
+        adapter={adapter}
+        rowHeight={26}
+        initialScrollTop={800}
+        onScrollTopChange={(top) => scrollChanges.push(top)}
+      />,
+    );
+    const scroller = host.querySelector<HTMLDivElement>("[data-wb-tree-scroller]")!;
+    let currentTop = 0;
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => model.getSnapshot().rows.length * 26,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => currentTop,
+      set: (value: number) => {
+        const max = Math.max(0, model.getSnapshot().rows.length * 26 - 400);
+        currentTop = Math.max(0, Math.min(value, max));
+      },
+      configurable: true,
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(model.getSnapshot().rows.length).toBe(100);
+    expect(scroller.scrollTop).toBe(800);
+
+    // Fire a background reset invalidation (e.g., file watcher first-open resync): rows stay mounted so scrollHeight never collapses.
+    act(() => {
+      for (const listener of invListeners) {
+        listener({ directories: [], reset: true, operations: [] });
+      }
+    });
+    expect(model.getSnapshot().rows.length).toBe(100);
+    expect(scroller.scrollHeight).toBe(2600);
+    expect(scroller.scrollTop).toBe(800);
+
+    await act(async () => {
+      resolveReload?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(model.getSnapshot().rows.length).toBe(100);
+    expect(scroller.scrollTop).toBe(800);
+    expect(scrollChanges).not.toContain(0);
+  });
 });

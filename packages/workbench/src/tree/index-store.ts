@@ -802,9 +802,8 @@ export class FileTreeIndex {
     this.confirmPendingItems(event.operationId, operations, matchesLazyItem);
     if (event.reset) {
       this.lazyStates.clear();
-      this.base = prepareFileTreeInput([]);
-      this.confirmedOverlay = null;
-      this.confirmedSnapshotCache = null;
+      const layer = this.ensureConfirmedMutable();
+      layer.loaded.clear();
       this.rebuildOptimisticOverlay();
       return;
     }
