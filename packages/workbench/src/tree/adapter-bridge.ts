@@ -53,7 +53,6 @@ interface LazyDirectory {
   readonly getState: () => DirectoryLoadState;
   unsubscribe: () => void;
   applied?: DirectoryLoadState;
-  hasLoaded: boolean;
   generation: number;
   publication: number;
   requested: boolean;
@@ -198,8 +197,6 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
   function publishLazyState(dir: string, slot: LazyDirectory, state: DirectoryLoadState): void {
     if (disposed || lazyDirs.get(dir) !== slot || slot.applied === state) return;
     slot.applied = state;
-    if (state.status === "loaded") slot.hasLoaded = true;
-    else if (state.status === "error") slot.hasLoaded = false;
     model.index.setLazyDirectoryState(dir, state);
     if (state.status === "loaded") pruneRetiredLazySubscriptions(dir);
     model.notifyIndexChange();
@@ -212,7 +209,6 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     const slot: LazyDirectory = {
       getState: () => state.getSnapshot(),
       unsubscribe: () => {},
-      hasLoaded: state.getSnapshot().status === "loaded",
       generation: 0,
       publication: 0,
       requested: false,
@@ -246,7 +242,7 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     slot.runningGeneration = generation;
     // Keep existing loaded rows visible during background invalidation reloads so the tree does not
     // flash to a single loading row and collapse scrollHeight/scrollTop to 0.
-    if (!slot.hasLoaded) {
+    if (!model.index.hasRetainedDirectory(dir)) {
       publishLazyState(dir, slot, { status: "loading" });
     }
     let next: DirectoryLoadState;
@@ -411,15 +407,6 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     }
   }
 
-  function invalidatedDirectories(event: LazyInvalidationEvent): readonly string[] {
-    if (event.reset) {
-      return Array.from(
-        new Set([""].concat(Array.from(lazyDirs.keys()), Array.from(model.getSnapshot().expanded))),
-      );
-    }
-    return event.directories.map(normalizeTreePath);
-  }
-
   function reloadInvalidatedLazyDirs(event: LazyInvalidationEvent, dirs: readonly string[]): void {
     if (event.reset) {
       void ensureDirectoryLoaded("", { force: true });
@@ -451,18 +438,29 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     }
   }
 
+  function markResetDirectoriesStale(): void {
+    markDirectoryStale("");
+    for (const dir of lazyDirs.keys()) markDirectoryStale(dir);
+    for (const dir of model.getSnapshot().expanded) {
+      const normalized = normalizeTreePath(dir);
+      if (normalized) markDirectoryStale(normalized);
+    }
+  }
+
   function handleLazyInvalidation(event: LazyInvalidationEvent): void {
     if (disposed) return;
     const wasActiveFilter = model.getSnapshot().filter.trim().length > 0;
     const operations = normalizeLazyOperations(event.operations);
-    const dirs = invalidatedDirectories(event);
+    const dirs = event.reset ? [] : event.directories.map(normalizeTreePath);
     retireChangedDirectories(operations);
-    for (const dir of dirs) markDirectoryStale(dir);
+    if (event.reset) markResetDirectoriesStale();
+    else for (const dir of dirs) markDirectoryStale(dir);
     handlingInvalidation = true;
     try {
       filterListGen += 1;
       cachedFilterPaths = filterPathsForInvalidation(event, operations, wasActiveFilter);
       model.applyLazyInvalidation({ ...event, operations }, cachedFilterPaths);
+      if (event.reset) markResetDirectoriesStale();
       reloadInvalidatedLazyDirs(event, dirs);
     } finally {
       handlingInvalidation = false;

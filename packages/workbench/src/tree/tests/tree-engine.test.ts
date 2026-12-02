@@ -2089,4 +2089,246 @@ describe("@shaulavo/workbench-tree engine", () => {
 
     bound.dispose();
   });
+
+  it("reloads moved expanded directories on reset without reusing stale destination cache or flashing loading", async () => {
+    const rootState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [
+        { name: "from", kind: "directory" },
+        { name: "from2", kind: "directory" },
+      ],
+    });
+    const slots = new Map<string, ReturnType<typeof createSubscribable<DirectoryLoadState>>>([
+      ["", rootState],
+      [
+        "from",
+        createSubscribable<DirectoryLoadState>({
+          status: "loaded",
+          entries: [{ name: "keep.ts", kind: "file" }],
+        }),
+      ],
+      [
+        "from2",
+        createSubscribable<DirectoryLoadState>({
+          status: "loaded",
+          entries: [{ name: "keep2.ts", kind: "file" }],
+        }),
+      ],
+      // Pre-populated stale destination cache and an idle destination slot.
+      [
+        "to",
+        createSubscribable<DirectoryLoadState>({
+          status: "loaded",
+          entries: [{ name: "stale.ts", kind: "file" }],
+        }),
+      ],
+      ["toIdle", createSubscribable<DirectoryLoadState>({ status: "idle" })],
+    ]);
+    const getSlot = (dir: string) => {
+      let slot = slots.get(dir);
+      if (!slot) {
+        slot = createSubscribable<DirectoryLoadState>({ status: "idle" });
+        slots.set(dir, slot);
+      }
+      return slot;
+    };
+    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
+    const releases = new Map<string, () => void>();
+    const loadedDirs: string[] = [];
+
+    const adapter: FileSystemAdapter = {
+      workspaceId: "ws-reset-move-dest",
+      writable: createSubscribable(true),
+      listFiles: async () => [],
+      readText: async () => undefined,
+      async createFile() {},
+      async createDirectory() {},
+      async move() {
+        return { status: "completed" };
+      },
+      async remove() {},
+      lazy: {
+        getDirectoryState: (dir) => getSlot(dir),
+        loadDirectory: async (dir) => {
+          loadedDirs.push(dir);
+          if (dir === "") {
+            rootState.set({
+              status: "loaded",
+              entries: [
+                { name: "to", kind: "directory" },
+                { name: "toIdle", kind: "directory" },
+              ],
+            });
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            releases.set(dir, resolve);
+          });
+          if (dir === "to") {
+            getSlot("to").set({ status: "loaded", entries: [{ name: "fresh.ts", kind: "file" }] });
+            return;
+          }
+          if (dir === "toIdle") {
+            getSlot("toIdle").set({ status: "loaded", entries: [{ name: "fresh2.ts", kind: "file" }] });
+          }
+        },
+        subscribeInvalidation: (listener) => {
+          invListeners.add(listener);
+          return () => invListeners.delete(listener);
+        },
+      },
+    };
+
+    const model = new FileTreeModel({ initialExpanded: ["from", "from2"] });
+    const bound = bindFileSystemAdapter(model, adapter);
+    await bound.ensureDirectoryLoaded("");
+    await bound.ensureDirectoryLoaded("from");
+    await bound.ensureDirectoryLoaded("from2");
+
+    const seenLoading: string[] = [];
+    const seenStale: boolean[] = [];
+    const unsub = model.subscribe(() => {
+      for (const row of model.getSnapshot().rows) {
+        if (row.type === "loading") seenLoading.push(row.directory);
+        if (row.type === "entry" && row.path === "to/stale.ts") seenStale.push(true);
+      }
+    });
+
+    for (const listener of invListeners) {
+      listener({
+        directories: [],
+        reset: true,
+        operations: [
+          { kind: "move", from: "from", to: "to" },
+          { kind: "move", from: "from2", to: "toIdle" },
+        ],
+      });
+    }
+
+    await vi.waitFor(() => {
+      expect(loadedDirs).toContain("to");
+      expect(loadedDirs).toContain("toIdle");
+    });
+
+    // While reloading, both moved directories keep their retained rows without loading rows or stale.ts.
+    expect(seenLoading).toEqual([]);
+    expect(seenStale).toEqual([]);
+    expect(model.index.hasPath("to/keep.ts")).toBe(true);
+    expect(model.index.hasPath("toIdle/keep2.ts")).toBe(true);
+
+    releases.get("to")?.();
+    releases.get("toIdle")?.();
+    await vi.waitFor(() => {
+      expect(model.index.hasPath("to/fresh.ts")).toBe(true);
+      expect(model.index.hasPath("toIdle/fresh2.ts")).toBe(true);
+    });
+    expect(model.index.hasPath("to/stale.ts")).toBe(false);
+
+    unsub();
+    bound.dispose();
+  });
+
+  it("replaces stale retained open directory files with fresh listFiles results when filtering", async () => {
+    const rootState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "open", kind: "directory" }],
+    });
+    const openState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "needle-old.ts", kind: "file" }],
+    });
+    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
+    let currentFiles = ["open/needle-old.ts"];
+    let releaseOpen: (() => void) | undefined;
+    let failOpen = false;
+
+    const adapter: FileSystemAdapter = {
+      workspaceId: "ws-filter-open-stale",
+      writable: createSubscribable(true),
+      listFiles: async () => currentFiles,
+      readText: async () => undefined,
+      async createFile() {},
+      async createDirectory() {},
+      async move() {
+        return { status: "completed" };
+      },
+      async remove() {},
+      lazy: {
+        getDirectoryState: (dir) => (dir === "" ? rootState : openState),
+        loadDirectory: async (dir) => {
+          if (dir === "") {
+            rootState.set({ status: "loaded", entries: [{ name: "open", kind: "directory" }] });
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            releaseOpen = resolve;
+          });
+          if (failOpen) throw new Error("reload failed");
+          openState.set({ status: "loaded", entries: [{ name: "needle-new.ts", kind: "file" }] });
+        },
+        subscribeInvalidation: (listener) => {
+          invListeners.add(listener);
+          return () => invListeners.delete(listener);
+        },
+      },
+    };
+
+    const model = new FileTreeModel({ initialExpanded: ["open"] });
+    const bound = bindFileSystemAdapter(model, adapter);
+    await bound.ensureDirectoryLoaded("");
+    await bound.ensureDirectoryLoaded("open");
+
+    model.setFilter("needle");
+    await vi.waitFor(() => {
+      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
+      expect(paths).toContain("open/needle-old.ts");
+    });
+
+    currentFiles = ["open/needle-new.ts"];
+    failOpen = true;
+    for (const listener of invListeners) {
+      listener({ directories: [], reset: true, operations: [] });
+    }
+
+    await vi.waitFor(() => {
+      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
+      expect(paths).toContain("open/needle-new.ts");
+      expect(paths).not.toContain("open/needle-old.ts");
+    });
+    expect(model.getEntryKind("open/needle-old.ts")).toBeUndefined();
+    expect(model.getEntryKind("open/needle-new.ts")).toBe("file");
+
+    // Even after open's directory reload fails, search still excludes the deleted file.
+    releaseOpen?.();
+    await vi.waitFor(() => {
+      expect(model.index.getDirectoryLoadState("open").status).toBe("error");
+    });
+    const pathsAfterError = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
+    expect(pathsAfterError).toContain("open/needle-new.ts");
+    expect(pathsAfterError).not.toContain("open/needle-old.ts");
+    expect(model.getEntryKind("open/needle-old.ts")).toBeUndefined();
+
+    bound.dispose();
+  });
+
+  it("prunes wide collapsed directories cleanly on reset", () => {
+    const index = new FileTreeIndex();
+    index.setLazyDirectoryState("", {
+      status: "loaded",
+      entries: [{ name: "wide", kind: "directory" }],
+    });
+    const wideEntries = Array.from({ length: 5000 }, (_, i) => ({
+      name: `file-${String(i).padStart(4, "0")}.ts`,
+      kind: "file" as const,
+    }));
+    index.setLazyDirectoryState("wide", { status: "loaded", entries: wideEntries });
+    expect(index.getChildren("wide")).toHaveLength(5000);
+
+    index.applyLazyInvalidation({ directories: [], reset: true, operations: [] }, [], new Set([""]));
+    expect(index.getChildren("wide")).toEqual([]);
+    expect(index.hasPath("wide")).toBe(true);
+    expect(index.hasPath("wide/file-0000.ts")).toBe(false);
+    expect(index.hasRetainedDirectory("wide")).toBe(false);
+    expect(index.hasRetainedDirectory("")).toBe(true);
+  });
 });

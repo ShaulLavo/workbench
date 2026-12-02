@@ -164,16 +164,15 @@ function compactDirectoryChain(
 
 function childrenForFilter(index: FileTreeIndex, filterIndex: FileTreeIndex | null | undefined, dir: string) {
   const primary = index.getChildren(dir);
-  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return primary;
+  if (!filterIndex || index.isDirectoryConfirmedLoaded(dir)) return primary;
   const extra = filterIndex.getChildren(dir);
   if (primary.length === 0) return extra;
-  if (extra.length === 0) return primary;
-  const seen = new Set(primary.map((entry) => entry.name));
-  const merged = primary.slice();
-  for (const entry of extra) {
-    if (!seen.has(entry.name)) merged.push(entry);
+  const seen = new Set(extra.map((entry) => entry.name));
+  const merged = extra.slice();
+  for (const entry of primary) {
+    if (entry.kind === "directory" && !seen.has(entry.name)) merged.push(entry);
   }
-  return merged.sort(compareDirEntries);
+  return merged.length === extra.length ? extra : merged.sort(compareDirEntries);
 }
 
 function computeFilterSets(
@@ -259,7 +258,7 @@ export function computeTreeProjection(
   const rawFilter = options?.filter?.trim() ?? "";
   const needle = rawFilter.toLocaleLowerCase();
   const git = options?.git;
-  const filterIndex = options?.filterIndex;
+  const filterIndex = options?.filterIndex ? index.applyPendingOptimistic(options.filterIndex) : null;
   const filterSets = needle
     ? computeFilterSets(index, needle, git, options?.includeIgnoredInFilter ?? false, filterIndex)
     : null;
@@ -853,6 +852,11 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   /** Resolves an entry's kind from the primary index or active lazy filter index. */
   getEntryKind(path: string): EntryKind | undefined {
+    if (this.filterIndex && !this.index.isDirectoryConfirmedLoaded(parentOf(path))) {
+      const filtered = this.index.applyPendingOptimistic(this.filterIndex).getKind(path);
+      if (filtered) return filtered;
+      return this.index.getKind(path) === "directory" ? "directory" : undefined;
+    }
     return this.index.getKind(path) ?? this.filterIndex?.getKind(path);
   }
 

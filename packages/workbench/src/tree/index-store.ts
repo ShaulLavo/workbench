@@ -449,9 +449,16 @@ function deleteLazyStatesUnder(lazyStates: Map<string, DirectoryLoadState>, root
   }
 }
 
+function deletePathsUnder(paths: Set<string>, rootPath: string): void {
+  for (const key of Array.from(paths)) {
+    if (isSameOrInside(key, rootPath)) paths.delete(key);
+  }
+}
+
 function moveSubtreeInLayerPreservingLoaded(
   layer: MutableLayer,
   lazyStates: Map<string, DirectoryLoadState>,
+  retainedDirs: Set<string>,
   from: string,
   to: string,
 ): void {
@@ -459,23 +466,27 @@ function moveSubtreeInLayerPreservingLoaded(
   if (subtree.length === 0) return;
 
   const loadedRelDirs = new Set<string>();
+  const retainedRelDirs = new Set<string>();
   const savedLazyStates = new Map<string, DirectoryLoadState>();
   for (const item of subtree) {
     if (item.kind !== "directory") continue;
     const srcPath = item.rel ? `${from}/${item.rel}` : from;
     if (layer.loaded.has(srcPath)) loadedRelDirs.add(item.rel);
+    if (retainedDirs.has(srcPath)) retainedRelDirs.add(item.rel);
     const lazyState = lazyStates.get(srcPath);
     if (lazyState) savedLazyStates.set(item.rel, lazyState);
   }
 
   deleteSubtreeInLayer(layer, from);
   deleteLazyStatesUnder(lazyStates, from);
+  deletePathsUnder(retainedDirs, from);
 
   for (const item of subtree) {
     const destPath = item.rel ? `${to}/${item.rel}` : to;
     createPathInLayer(layer, destPath, item.kind);
     if (item.kind !== "directory") continue;
     if (!loadedRelDirs.has(item.rel)) layer.loaded.delete(destPath);
+    if (retainedRelDirs.has(item.rel)) retainedDirs.add(destPath);
     const savedState = savedLazyStates.get(item.rel);
     if (savedState) lazyStates.set(destPath, savedState);
   }
@@ -486,34 +497,39 @@ const ROOT_ONLY: ReadonlySet<string> = new Set([""]);
 function applyCommittedLazyOperation(
   batch: MutableLayer,
   lazyStates: Map<string, DirectoryLoadState>,
+  retainedDirs: Set<string>,
   op: LazyInvalidationOperation,
 ): void {
   if (op.kind === "move") {
-    moveSubtreeInLayerPreservingLoaded(batch, lazyStates, op.from, op.to);
+    moveSubtreeInLayerPreservingLoaded(batch, lazyStates, retainedDirs, op.from, op.to);
     return;
   }
   if (op.kind !== "remove") return;
   deleteSubtreeInLayer(batch, op.path);
   deleteLazyStatesUnder(lazyStates, op.path);
+  deletePathsUnder(retainedDirs, op.path);
 }
 
 function applyCommittedLazyOperations(
   layer: MutableLayer,
   lazyStates: Map<string, DirectoryLoadState>,
+  retainedDirs: Set<string>,
   operations: readonly LazyInvalidationOperation[],
 ): void {
   if (operations.length === 0) return;
   batchChildren(layer, (batch) => {
-    for (const op of operations) applyCommittedLazyOperation(batch, lazyStates, op);
+    for (const op of operations) applyCommittedLazyOperation(batch, lazyStates, retainedDirs, op);
   });
 }
 
 function pruneCollapsedSubtrees(layer: MutableLayer, retainedDirs: ReadonlySet<string>): void {
   for (const dir of Array.from(layer.children.keys())) {
-    if (retainedDirs.has(dir) || !layer.children.has(dir)) continue;
+    if (retainedDirs.has(dir)) continue;
     const entries = layer.children.get(dir);
-    if (!entries || entries.length === 0) continue;
-    for (const entry of entries.slice()) {
+    if (!entries) continue;
+    layer.children.delete(dir);
+    layer.edits?.delete(dir);
+    for (const entry of entries) {
       deleteSubtreeInLayer(layer, joinPath(dir, entry.name));
     }
   }
@@ -528,6 +544,7 @@ export class FileTreeIndex {
   private confirmedOverlay: MutableLayer | null = null;
   private optimisticOverlay: MutableLayer | null = null;
   private readonly lazyStates = new Map<string, DirectoryLoadState>();
+  private readonly retainedDirs = new Set<string>();
   private readonly pendingOptimistic = new Map<TreeOperationId, PendingBatch>();
   private operationPrefix: string | undefined;
   private operationSequence = 0;
@@ -667,11 +684,42 @@ export class FileTreeIndex {
     return { status: "idle" };
   }
 
+  hasRetainedDirectory(dirPath: string): boolean {
+    const normalized = normalizeTreePath(dirPath);
+    return isTreePath(normalized) && this.retainedDirs.has(normalized);
+  }
+
+  isDirectoryConfirmedLoaded(dirPath: string): boolean {
+    const lazy = this.lazyStates.get(dirPath);
+    if (lazy) return lazy.status === "loaded";
+    return this.confirmedLoaded().has(dirPath);
+  }
+
+  /** Returns `target` overlaid with this index's unconfirmed optimistic mutations. */
+  applyPendingOptimistic(target: FileTreeIndex): FileTreeIndex {
+    if (this.pendingOptimistic.size === 0) return target;
+    let layer: MutableLayer | null = null;
+    for (const entry of this.pendingOptimistic.values()) {
+      if (entry.confirmedCount === entry.items.length) continue;
+      layer ??= cloneLayer(target.activeChildren(), target.activeKinds(), target.activeLoaded());
+      applyMutationsToLayer(layer, entry.items.slice(entry.confirmedCount));
+    }
+    if (!layer) return target;
+    return new FileTreeIndex({
+      revision: target.revision,
+      childrenByDir: layer.children,
+      kindByPath: layer.kinds,
+      loadedDirectoryPaths: layer.loaded,
+      entryCount: layer.kinds.size,
+    });
+  }
+
   /** Replaces confirmed state with a pre-built input without re-indexing. */
   replacePreparedInput(prepared: PreparedFileTreeInput): void {
     this.base = prepared;
     this.confirmedOverlay = null;
     this.confirmedSnapshotCache = null;
+    this.retainedDirs.clear();
     this.rebuildOptimisticOverlay();
   }
 
@@ -795,6 +843,7 @@ export class FileTreeIndex {
     if (!isTreePath(normalized) || this.isStaleLazyDirectoryTarget(normalized)) return;
     if (state.status !== "loaded") {
       this.lazyStates.set(normalized, state);
+      if (state.status === "error") this.retainedDirs.delete(normalized);
       return;
     }
 
@@ -815,10 +864,12 @@ export class FileTreeIndex {
       const oldPath = joinPath(normalized, old.name);
       deleteSubtreeInLayer(layer, oldPath);
       this.deleteLazyStatesUnder(oldPath);
+      deletePathsUnder(this.retainedDirs, oldPath);
     }
 
     const sorted = Array.from(nextKindByName.values()).sort(compareDirEntries);
     this.lazyStates.set(normalized, { status: "loaded", entries: sorted });
+    this.retainedDirs.add(normalized);
     layer.children.set(normalized, sorted);
     layer.loaded.add(normalized);
     if (normalized) layer.kinds.set(normalized, "directory");
@@ -840,11 +891,14 @@ export class FileTreeIndex {
   ): void {
     this.confirmPendingItems(event.operationId, operations, matchesLazyItem);
     const layer = this.ensureConfirmedMutable();
-    applyCommittedLazyOperations(layer, this.lazyStates, operations);
+    applyCommittedLazyOperations(layer, this.lazyStates, this.retainedDirs, operations);
     if (event.reset) {
       this.lazyStates.clear();
       layer.loaded.clear();
       pruneCollapsedSubtrees(layer, retainedDirectories);
+      for (const dir of Array.from(this.retainedDirs)) {
+        if (!retainedDirectories.has(dir)) this.retainedDirs.delete(dir);
+      }
       this.rebuildOptimisticOverlay();
       return;
     }
