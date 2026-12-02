@@ -269,7 +269,7 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     }
     if (disposed || lazyDirs.get(dir) !== slot) return;
     if (generation !== slot.generation) {
-      slot.requested ||= dir === "" || model.isExpanded(dir);
+      slot.requested ||= (dir === "" || model.isExpanded(dir)) && !hasStaleAncestor(dir);
       return;
     }
     if (next.status === "loaded") {
@@ -285,15 +285,35 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     force: boolean,
   ): Promise<void> {
     while (slot.requested && !disposed && lazyDirs.get(dir) === slot) {
+      if (dir !== "" && hasStaleAncestor(dir)) {
+        slot.requested = false;
+        return;
+      }
       slot.requested = false;
       await loadLazyDirectory(lazy, dir, slot, force || staleDirs.has(dir));
     }
+  }
+
+  async function waitForStaleAncestors(dir: string): Promise<boolean> {
+    const chain = [""].concat(ancestorsOf(dir));
+    for (const anc of chain) {
+      if (disposed) return false;
+      if (!staleDirs.has(anc)) continue;
+      await ensureDirectoryLoaded(anc, { force: true });
+      if (disposed || staleDirs.has(anc)) return false;
+    }
+    return model.index.getConfirmedKind(dir) === "directory";
   }
 
   function ensureDirectoryLoaded(dirPath: string, options?: { readonly force?: boolean }): Promise<void> {
     const lazy = adapter.lazy;
     const dir = normalizeTreePath(dirPath);
     if (!lazy || disposed || !isTreePath(dir)) return Promise.resolve();
+    if (dir !== "" && hasStaleAncestor(dir)) {
+      return waitForStaleAncestors(dir).then((survives) =>
+        survives ? ensureDirectoryLoaded(dir, options) : undefined,
+      );
+    }
     const slot = subscribeLazyDir(dir, lazy);
     if (slot.inFlight) {
       if (slot.generation !== slot.runningGeneration) slot.requested = true;

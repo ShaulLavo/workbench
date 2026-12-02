@@ -22,7 +22,7 @@ import {
   type RawTreeEntry,
   type TreeMutationItem,
 } from "./index-store.js";
-import { ancestorsOf, compareDirEntries, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
+import { ancestorsOf, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
 
 export type TreeDraft =
   | { readonly mode: "create"; readonly kind: EntryKind; readonly parent: string }
@@ -155,17 +155,8 @@ function compactDirectoryChain(
 }
 
 function childrenForFilter(index: FileTreeIndex, filterIndex: FileTreeIndex | null | undefined, dir: string) {
-  const primary = index.getChildren(dir);
-  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return primary;
-  const extra = filterIndex.getChildren(dir);
-  if (primary.length === 0) return extra;
-  if (extra.length === 0) return primary;
-  const seen = new Set(primary.map((entry) => entry.name));
-  const merged = primary.slice();
-  for (const entry of extra) {
-    if (!seen.has(entry.name)) merged.push(entry);
-  }
-  return merged.sort(compareDirEntries);
+  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return index.getChildren(dir);
+  return filterIndex.getChildren(dir);
 }
 
 function computeFilterSets(
@@ -239,7 +230,7 @@ export function computeTreeProjection(
   const rawFilter = options?.filter?.trim() ?? "";
   const needle = rawFilter.toLocaleLowerCase();
   const git = options?.git;
-  const filterIndex = options?.filterIndex;
+  const filterIndex = options?.filterIndex ? index.overlayPendingOptimistic(options.filterIndex) : null;
   const filterSets = needle
     ? computeFilterSets(index, needle, git, options?.includeIgnoredInFilter ?? false, filterIndex)
     : null;

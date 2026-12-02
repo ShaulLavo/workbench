@@ -578,6 +578,20 @@ export class FileTreeIndex {
     this.optimisticOverlay = layer;
   }
 
+  /** Returns `target` overlaid with this index's unconfirmed optimistic mutations, or `target` when none exist. */
+  overlayPendingOptimistic(target: FileTreeIndex): FileTreeIndex {
+    let layer: MutableLayer | null = null;
+    for (const entry of this.pendingOptimistic.values()) {
+      if (entry.confirmedCount === entry.items.length) continue;
+      layer ??= cloneLayer(target.confirmedChildren(), target.confirmedKinds(), target.confirmedLoaded());
+      applyMutationsToLayer(layer, entry.items.slice(entry.confirmedCount));
+    }
+    if (!layer) return target;
+    const overlaid = new FileTreeIndex(target.base);
+    overlaid.confirmedOverlay = layer;
+    return overlaid;
+  }
+
   getChildren(dirPath: string): readonly DirEntry[] {
     return this.activeChildren().get(dirPath) ?? [];
   }
@@ -800,13 +814,6 @@ export class FileTreeIndex {
     operations: readonly LazyInvalidationOperation[] = normalizeLazyOperations(event.operations),
   ): void {
     this.confirmPendingItems(event.operationId, operations, matchesLazyItem);
-    if (event.reset) {
-      this.lazyStates.clear();
-      const layer = this.ensureConfirmedMutable();
-      layer.loaded.clear();
-      this.rebuildOptimisticOverlay();
-      return;
-    }
     const layer = this.ensureConfirmedMutable();
     batchChildren(layer, (batch) => {
       for (const op of operations) {
@@ -817,6 +824,12 @@ export class FileTreeIndex {
         }
       }
     });
+    if (event.reset) {
+      this.lazyStates.clear();
+      layer.loaded.clear();
+      this.rebuildOptimisticOverlay();
+      return;
+    }
     for (const dir of event.directories) {
       const normalized = normalizeTreePath(dir);
       this.lazyStates.delete(normalized);
