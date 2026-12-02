@@ -2267,4 +2267,73 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(model.index.getConfirmedKind("a")).toBe("file");
     bound.dispose();
   });
+
+  it("hides deleted files cached inside a loaded subdirectory when its collapsed parent is invalidated", async () => {
+    const rootState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "folder", kind: "directory" }],
+    });
+    const folderState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "needle-dir", kind: "directory" }],
+    });
+    const nestedState = createSubscribable<DirectoryLoadState>({
+      status: "loaded",
+      entries: [{ name: "deleted.txt", kind: "file" }],
+    });
+    const invListeners = new Set<(event: LazyInvalidationEvent) => void>();
+    let currentFiles = ["folder/needle-dir/deleted.txt"];
+
+    const adapter: FileSystemAdapter = {
+      workspaceId: "ws-stale-parent-descendant",
+      writable: createSubscribable(true),
+      listFiles: async () => currentFiles.slice(),
+      readText: async () => undefined,
+      async createFile() {},
+      async createDirectory() {},
+      async move() {
+        return { status: "completed" };
+      },
+      async remove() {},
+      lazy: {
+        getDirectoryState: (dir) => {
+          if (dir === "folder") return folderState;
+          if (dir === "folder/needle-dir") return nestedState;
+          return rootState;
+        },
+        loadDirectory: async () => {},
+        subscribeInvalidation: (listener) => {
+          invListeners.add(listener);
+          return () => invListeners.delete(listener);
+        },
+      },
+    };
+
+    const model = new FileTreeModel({ initialExpanded: ["folder", "folder/needle-dir"] });
+    const bound = bindFileSystemAdapter(model, adapter);
+    await bound.ensureDirectoryLoaded("");
+    await bound.ensureDirectoryLoaded("folder");
+    await bound.ensureDirectoryLoaded("folder/needle-dir");
+    expect(model.index.hasPath("folder/needle-dir/deleted.txt")).toBe(true);
+
+    // Collapse folder, filter for "needle", remove needle-dir on disk, and send a non-reset invalidation for folder.
+    model.setExpanded("folder", false);
+    model.setFilter("needle");
+    await vi.waitFor(() =>
+      expect(model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type))).toContain(
+        "folder/needle-dir/deleted.txt",
+      ),
+    );
+
+    currentFiles = [];
+    for (const listener of invListeners) {
+      listener({ directories: ["folder"], reset: false, operations: [] });
+    }
+    await vi.waitFor(() => {
+      const paths = model.getSnapshot().rows.map((r) => (r.type === "entry" ? r.path : r.type));
+      expect(paths).not.toContain("folder/needle-dir/deleted.txt");
+    });
+
+    bound.dispose();
+  });
 });

@@ -154,9 +154,16 @@ function compactDirectoryChain(
   return { segments, path: currentPath, open: currentOpen };
 }
 
-function childrenForFilter(index: FileTreeIndex, filterIndex: FileTreeIndex | null | undefined, dir: string) {
+function childrenForFilter(
+  index: FileTreeIndex,
+  filterIndex: FileTreeIndex | null | undefined,
+  dir: string,
+  staleAncestor: boolean,
+) {
   const primary = index.getChildren(dir);
-  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return primary;
+  if (!filterIndex || (!staleAncestor && index.getDirectoryLoadState(dir).status === "loaded")) {
+    return primary;
+  }
   const fresh = filterIndex.getChildren(dir);
   // A file-only listFiles() cannot tell whether an omitted directory is empty or deleted,
   // so keep retained directory entries while letting fresh filterIndex replace all files.
@@ -182,18 +189,19 @@ function computeFilterSets(
   const contextDirs = new Set<string>();
   const ignoredDirs = !includeIgnored ? git?.ignoredDirectories : undefined;
 
-  const walk = (dir: string): void => {
-    for (const entry of childrenForFilter(index, filterIndex, dir)) {
+  const walk = (dir: string, staleAncestor: boolean): void => {
+    const dirStale = staleAncestor || index.getDirectoryLoadState(dir).status !== "loaded";
+    for (const entry of childrenForFilter(index, filterIndex, dir, staleAncestor)) {
       const path = joinPath(dir, entry.name);
       if (ignoredDirs?.has(path)) continue;
       if (path.toLocaleLowerCase().includes(needle) || entry.name.toLocaleLowerCase().includes(needle)) {
         matched.add(path);
         for (const anc of ancestorsOf(path)) contextDirs.add(anc);
       }
-      if (entry.kind === "directory") walk(path);
+      if (entry.kind === "directory") walk(path, dirStale);
     }
   };
-  walk("");
+  walk("", false);
   return { matched, contextDirs };
 }
 
@@ -283,7 +291,12 @@ export function computeTreeProjection(
     }
   };
 
-  const appendDir = (dir: string, depth: number, ancestors: readonly string[]): void => {
+  const appendDir = (
+    dir: string,
+    depth: number,
+    ancestors: readonly string[],
+    staleAncestor: boolean,
+  ): void => {
     if (!filterSets && draft?.mode === "create" && draft.parent === dir) {
       draftRowIndex = rows.length;
       rows.push({
@@ -321,7 +334,10 @@ export function computeTreeProjection(
       return;
     }
 
-    const children = filterSets ? childrenForFilter(index, filterIndex, dir) : index.getChildren(dir);
+    const dirStale = staleAncestor || loadState.status !== "loaded";
+    const children = filterSets
+      ? childrenForFilter(index, filterIndex, dir, staleAncestor)
+      : index.getChildren(dir);
     for (const entry of children) {
       const startPath = joinPath(dir, entry.name);
       if (filterSets && !filterSets.matched.has(startPath) && !filterSets.contextDirs.has(startPath)) {
@@ -372,12 +388,12 @@ export function computeTreeProjection(
       });
 
       if (chain.open) {
-        appendDir(chain.path, depth + 1, ancestors.concat([chain.path]));
+        appendDir(chain.path, depth + 1, ancestors.concat([chain.path]), dirStale);
       }
     }
   };
 
-  appendDir("", 0, []);
+  appendDir("", 0, [], false);
   return {
     rows,
     entries,

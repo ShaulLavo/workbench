@@ -494,6 +494,20 @@ function moveSubtreeInLayerPreservingLoaded(
   }
 }
 
+function applyCommittedLazyOperation(
+  batch: MutableLayer,
+  lazyStates: Map<string, DirectoryLoadState>,
+  op: LazyInvalidationOperation,
+): void {
+  if (op.kind === "move") {
+    moveSubtreeInLayerPreservingLoaded(batch, lazyStates, op.from, op.to);
+    return;
+  }
+  if (op.kind !== "remove") return;
+  deleteSubtreeInLayer(batch, op.path);
+  deleteLazyStatesUnder(lazyStates, op.path);
+}
+
 function applyCommittedLazyOperations(
   layer: MutableLayer,
   lazyStates: Map<string, DirectoryLoadState>,
@@ -501,15 +515,7 @@ function applyCommittedLazyOperations(
 ): void {
   if (operations.length === 0) return;
   batchChildren(layer, (batch) => {
-    for (const op of operations) {
-      if (op.kind === "move") {
-        moveSubtreeInLayerPreservingLoaded(batch, lazyStates, op.from, op.to);
-        continue;
-      }
-      if (op.kind !== "remove") continue;
-      deleteSubtreeInLayer(batch, op.path);
-      deleteLazyStatesUnder(lazyStates, op.path);
-    }
+    for (const op of operations) applyCommittedLazyOperation(batch, lazyStates, op);
   });
 }
 
