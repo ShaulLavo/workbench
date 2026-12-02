@@ -1,9 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { EditorDocumentAdapter } from "@shaulavo/workbench/core";
 
-test("vibe-builder starter kit runs the complete workbench loop", async ({
-  page,
-}, testInfo) => {
+test("vibe-builder starter kit runs the complete workbench loop", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (msg) => {
