@@ -22,7 +22,15 @@ import {
   type RawTreeEntry,
   type TreeMutationItem,
 } from "./index-store.js";
-import { ancestorsOf, compareDirEntries, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
+import {
+  ancestorsOf,
+  compareDirEntries,
+  isInside,
+  joinPath,
+  isSameOrInside,
+  normalizeTreePath,
+  parentOf,
+} from "./paths.js";
 
 export type TreeDraft =
   | { readonly mode: "create"; readonly kind: EntryKind; readonly parent: string }
@@ -156,16 +164,15 @@ function compactDirectoryChain(
 
 function childrenForFilter(index: FileTreeIndex, filterIndex: FileTreeIndex | null | undefined, dir: string) {
   const primary = index.getChildren(dir);
-  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return primary;
+  if (!filterIndex || index.isDirectoryConfirmedLoaded(dir)) return primary;
   const extra = filterIndex.getChildren(dir);
   if (primary.length === 0) return extra;
-  if (extra.length === 0) return primary;
-  const seen = new Set(primary.map((entry) => entry.name));
-  const merged = primary.slice();
-  for (const entry of extra) {
-    if (!seen.has(entry.name)) merged.push(entry);
+  const seen = new Set(extra.map((entry) => entry.name));
+  const merged = extra.slice();
+  for (const entry of primary) {
+    if (entry.kind === "directory" && !seen.has(entry.name)) merged.push(entry);
   }
-  return merged.sort(compareDirEntries);
+  return merged.length === extra.length ? extra : merged.sort(compareDirEntries);
 }
 
 function computeFilterSets(
@@ -227,19 +234,30 @@ export function computeRowSelectionEdge(
   return "single";
 }
 
-/** Projects the tree index, expansion set, filter, draft, and git state into a cached structural projection. */
-export function computeTreeProjection(
+function visibleExpandedDirectories(expanded: ReadonlySet<string>): ReadonlySet<string> {
+  const visible = new Set<string>([""]);
+  for (const dir of expanded) {
+    const normalized = normalizeTreePath(dir);
+    if (!normalized) continue;
+    if (ancestorsOf(normalized).every((anc) => expanded.has(anc))) {
+      visible.add(normalized);
+    }
+  }
+  return visible;
+}
+
+function buildTreeProjection(
   index: FileTreeIndex,
   expanded: ReadonlySet<string>,
-  draft?: TreeDraft,
-  options?: VisibleTreeOptions,
+  draft: TreeDraft | undefined,
+  options: VisibleTreeOptions | undefined,
+  filterIndex: FileTreeIndex | null | undefined,
   recoveryError?: string,
 ): TreeProjection {
   const compact = options?.compactFolders ?? true;
   const rawFilter = options?.filter?.trim() ?? "";
   const needle = rawFilter.toLocaleLowerCase();
   const git = options?.git;
-  const filterIndex = options?.filterIndex;
   const filterSets = needle
     ? computeFilterSets(index, needle, git, options?.includeIgnoredInFilter ?? false, filterIndex)
     : null;
@@ -384,6 +402,18 @@ export function computeTreeProjection(
     rowIndexByPath,
     entryIndexByPath,
   };
+}
+
+/** Projects the tree index, expansion set, filter, draft, and git state into a cached structural projection. */
+export function computeTreeProjection(
+  index: FileTreeIndex,
+  expanded: ReadonlySet<string>,
+  draft?: TreeDraft,
+  options?: VisibleTreeOptions,
+  recoveryError?: string,
+): TreeProjection {
+  const filterIndex = options?.filterIndex ? index.applyPendingOptimistic(options.filterIndex) : null;
+  return buildTreeProjection(index, expanded, draft, options, filterIndex, recoveryError);
 }
 
 /** Projects the tree index, expansion set, filter, draft, and git state into flat virtualizable structural rows. */
@@ -615,6 +645,11 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   private focusedPath: string | undefined;
   private filter = "";
   private filterIndex: FileTreeIndex | null = null;
+  private overlaidFilterCache: {
+    readonly base: FileTreeIndex;
+    readonly version: number;
+    readonly index: FileTreeIndex;
+  } | null = null;
   private draft: TreeDraft | undefined;
   private git: FileTreeGitState | undefined;
   private compactFolders: boolean;
@@ -654,7 +689,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.focusedPath = undefined;
     this.focusModality = "pointer";
     this.filter = "";
-    this.filterIndex = null;
+    this.setFilterIndex(null);
     this.draft = undefined;
     this.git = undefined;
     this.emit();
@@ -704,19 +739,38 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     this.emit();
   }
 
+  private setFilterIndex(next: FileTreeIndex | null): void {
+    this.filterIndex = next;
+    this.overlaidFilterCache = null;
+  }
+
+  private activeFilterIndex(): FileTreeIndex | null {
+    const base = this.filterIndex;
+    if (!base) {
+      this.overlaidFilterCache = null;
+      return null;
+    }
+    const version = this.index.optimisticVersion;
+    const cached = this.overlaidFilterCache;
+    if (cached && cached.base === base && cached.version === version) return cached.index;
+    const index = this.index.applyPendingOptimistic(base);
+    this.overlaidFilterCache = { base, version, index };
+    return index;
+  }
+
   getSnapshot = (): FileTreeStateSnapshot => {
     if (this.snapshot) return this.snapshot;
     if (!this.projection) {
-      this.projection = computeTreeProjection(
+      this.projection = buildTreeProjection(
         this.index,
         this.expanded,
         this.draft,
         {
           compactFolders: this.compactFolders,
           filter: this.filter,
-          filterIndex: this.filterIndex,
           git: this.git,
         },
+        this.activeFilterIndex(),
         this.source?.indexedRecovery?.error,
       );
     }
@@ -819,7 +873,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   setFilter(next: string): void {
     if (this.filter === next) return;
     this.filter = next;
-    if (next.trim().length === 0) this.filterIndex = null;
+    if (next.trim().length === 0) this.setFilterIndex(null);
     this.emit();
   }
 
@@ -827,13 +881,19 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   setFilterPaths(paths: readonly string[] | undefined): void {
     const nextIndex = paths ? new FileTreeIndex(prepareFileTreeInput(paths)) : null;
     if (nextIndex === null && this.filterIndex === null) return;
-    this.filterIndex = nextIndex;
+    this.setFilterIndex(nextIndex);
     if (this.filter.trim().length > 0) this.emit();
   }
 
   /** Resolves an entry's kind from the primary index or active lazy filter index. */
   getEntryKind(path: string): EntryKind | undefined {
-    return this.index.getKind(path) ?? this.filterIndex?.getKind(path);
+    const filterIndex = this.activeFilterIndex();
+    if (filterIndex && !this.index.isDirectoryConfirmedLoaded(parentOf(path))) {
+      const filtered = filterIndex.getKind(path);
+      if (filtered) return filtered;
+      return this.index.getKind(path) === "directory" ? "directory" : undefined;
+    }
+    return this.index.getKind(path) ?? filterIndex?.getKind(path);
   }
 
   setDraft(draft: TreeDraft | undefined): void {
@@ -983,9 +1043,13 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   applyLazyInvalidation(event: LazyInvalidationEvent, filterPaths: readonly string[] | undefined): void {
     const operations = event.operations;
-    this.filterIndex = filterPaths ? FileTreeIndex.fromPaths(filterPaths) : null;
-    this.index.applyLazyInvalidation(event, operations);
+    this.setFilterIndex(filterPaths ? FileTreeIndex.fromPaths(filterPaths) : null);
     if (operations.length > 0) this.rebasePathState(createPathRebaser(operations), true);
+    this.index.applyLazyInvalidation(
+      event,
+      operations,
+      event.reset ? visibleExpandedDirectories(this.expanded) : undefined,
+    );
     this.emit();
   }
 
