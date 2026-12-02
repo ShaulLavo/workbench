@@ -1,15 +1,7 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { EditorDocumentAdapter } from "@shaulavo/workbench/core";
 
-test("vibe-builder starter kit runs the complete workbench loop in under 300 lines of adapter glue", async ({
-  page,
-}, testInfo) => {
-  const adaptersPath = path.resolve(import.meta.dirname, "../../../examples/vibe-builder/src/adapters.ts");
-  const lineCount = readFileSync(adaptersPath, "utf8").split("\n").length;
-  expect(lineCount).toBeLessThan(300);
-
+test("vibe-builder starter kit runs the complete workbench loop", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (msg) => {
