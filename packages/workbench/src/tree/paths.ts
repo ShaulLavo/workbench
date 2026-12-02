@@ -88,7 +88,7 @@ export function renameSelection(name: string): readonly [number, number] {
 
 export type EntryNameProblem = "empty" | "slash" | "dot" | "duplicate";
 
-/** Validates an inline create/rename entry name against path-safety rules and sibling collisions. */
+/** Validates an inline create/rename entry name with the `isTreePathSegment` rule plus sibling collisions. */
 export function validateEntryName(
   rawName: string,
   siblingNames: ReadonlySet<string>,
@@ -96,8 +96,8 @@ export function validateEntryName(
 ): EntryNameProblem | undefined {
   const trimmed = rawName.trim();
   if (!trimmed) return "empty";
-  if (trimmed.includes("/") || trimmed.includes("\\")) return "slash";
-  if (trimmed === "." || trimmed === "..") return "dot";
+  if (trimmed.includes("/")) return "slash";
+  if (trimmed === "." || trimmed === ".." || trimmed.includes("\0")) return "dot";
   if (trimmed !== currentName && siblingNames.has(trimmed)) return "duplicate";
   return undefined;
 }

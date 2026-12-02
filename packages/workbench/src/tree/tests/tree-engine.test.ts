@@ -1125,6 +1125,8 @@ describe("@shaulavo/workbench-tree engine", () => {
     expect(splitFilename(".gitignore")).toEqual({ stem: ".gitignore", ext: "" });
     expect(renameSelection("App.tsx")).toEqual([0, 3]);
     expect(validateEntryName("a/b", new Set())).toBe("slash");
+    expect(validateEntryName("a\\b", new Set())).toBeUndefined();
+    expect(validateEntryName("a\0b", new Set())).toBe("dot");
     expect(validateEntryName("..", new Set())).toBe("dot");
     expect(validateEntryName("App.tsx", new Set(["App.tsx"]))).toBe("duplicate");
     expect(validateEntryName("App.tsx", new Set(["App.tsx"]), "App.tsx")).toBeUndefined();

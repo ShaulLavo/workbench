@@ -1290,20 +1290,16 @@ async function drainOverlappingOps(
   }
 }
 
-function abortReason(signal: AbortSignal): unknown {
-  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
-}
-
 /** Settles when every `waits` entry settles, or rejects as soon as `signal` aborts; leaves no listener. */
 function settledOrAborted(waits: readonly Promise<void>[], signal: AbortSignal | undefined): Promise<void> {
   const settled = Promise.allSettled(waits).then(() => undefined);
   if (!signal) return settled;
   return new Promise<void>((resolve, reject) => {
     if (signal.aborted) {
-      reject(abortReason(signal));
+      reject(signal.reason);
       return;
     }
-    const onAbort = (): void => reject(abortReason(signal));
+    const onAbort = (): void => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
     void settled.then(() => {
       signal.removeEventListener("abort", onAbort);
@@ -1344,6 +1340,7 @@ export async function lockDocumentPaths(
     // oxlint-disable-next-line no-await-in-loop -- serialize overlapping moves strictly
     await settledOrAborted(blockingLocks, signal);
   }
+  signal?.throwIfAborted();
 
   const { promise: done, resolve } = Promise.withResolvers<void>();
   const myLock: ActivePathLock = { roots: normalized, done, resolve };

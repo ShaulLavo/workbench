@@ -2145,9 +2145,10 @@ describe("@shaulavo/workbench-editor", () => {
       const draining = new AbortController();
       const reserved = lockDocumentPaths(adapter, ["a"], { signal: draining.signal });
       await Promise.resolve();
+      // Queued behind the reservation, so only the abort's wakeup lets it proceed.
+      const next = lockDocumentPaths(adapter, ["a"]);
       draining.abort(new Error("revoked"));
       await expect(reserved).rejects.toThrow("revoked");
-      const next = lockDocumentPaths(adapter, ["a"]);
       finishSave?.();
       await expect(saving).resolves.toEqual({ status: "saved" });
       (await next).release();
