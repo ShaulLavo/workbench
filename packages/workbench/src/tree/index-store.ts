@@ -301,6 +301,14 @@ function isValidMove(from: string, to: string): boolean {
   return Boolean(from && to && isTreePath(from) && isTreePath(to) && !isSameOrInside(to, from));
 }
 
+function hasUnloadedAncestor(layer: MutableLayer, path: string): boolean {
+  if (!layer.loaded.has("")) return true;
+  for (const anc of ancestorsOf(path)) {
+    if (!layer.loaded.has(anc)) return true;
+  }
+  return false;
+}
+
 function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): void {
   if (mutation.kind === "create") {
     createPathInLayer(layer, normalizeTreePath(mutation.path), mutation.entryKind);
@@ -318,9 +326,11 @@ function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): 
   for (const item of subtree) {
     if (item.kind !== "directory") continue;
     const srcPath = item.rel ? `${from}/${item.rel}` : from;
-    if (layer.loaded.has(srcPath)) loadedRelDirs.add(item.rel);
+    if (layer.loaded.has(srcPath) && !hasUnloadedAncestor(layer, srcPath)) {
+      loadedRelDirs.add(item.rel);
+    }
   }
-  const sourceWasLoaded = layer.loaded.has(from);
+  const sourceWasLoaded = layer.loaded.has(from) && !hasUnloadedAncestor(layer, from);
   if (mutation.kind === "move") deleteSubtreeInLayer(layer, from);
   if (subtree.length === 0) {
     if (mutation.kind === "duplicate" || !layer.kinds.has(to)) {
@@ -476,7 +486,8 @@ function moveSubtreeInLayerPreservingLoaded(
   for (const item of subtree) {
     if (item.kind !== "directory") continue;
     const srcPath = item.rel ? `${from}/${item.rel}` : from;
-    if (layer.loaded.has(srcPath)) loadedRelDirs.add(item.rel);
+    if (!layer.loaded.has(srcPath) || hasUnloadedAncestor(layer, srcPath)) continue;
+    loadedRelDirs.add(item.rel);
     const lazyState = lazyStates.get(srcPath);
     if (lazyState) savedLazyStates.set(item.rel, lazyState);
   }

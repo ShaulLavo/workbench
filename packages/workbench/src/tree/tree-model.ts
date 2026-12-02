@@ -22,7 +22,15 @@ import {
   type RawTreeEntry,
   type TreeMutationItem,
 } from "./index-store.js";
-import { ancestorsOf, compareDirEntries, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
+import {
+  ancestorsOf,
+  compareDirEntries,
+  isInside,
+  joinPath,
+  isSameOrInside,
+  normalizeTreePath,
+  parentOf,
+} from "./paths.js";
 
 export type TreeDraft =
   | { readonly mode: "create"; readonly kind: EntryKind; readonly parent: string }
@@ -852,7 +860,24 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   /** Resolves an entry's kind from the primary index or active lazy filter index. */
   getEntryKind(path: string): EntryKind | undefined {
-    return this.index.getKind(path) ?? this.filterIndex?.getKind(path);
+    const normalized = normalizeTreePath(path);
+    if (this.filterIndex && this.hasStaleAncestorDirectory(normalized)) {
+      const overlaid = this.index.overlayPendingOptimistic(this.filterIndex);
+      const freshKind = overlaid.getKind(normalized);
+      if (freshKind) return freshKind;
+      return this.index.getKind(normalized) === "directory" ? "directory" : undefined;
+    }
+    return this.index.getKind(normalized) ?? this.filterIndex?.getKind(normalized);
+  }
+
+  private hasStaleAncestorDirectory(path: string): boolean {
+    if (!path) return false;
+    const parent = parentOf(path);
+    if (this.index.getDirectoryLoadState(parent).status !== "loaded") return true;
+    for (const anc of ancestorsOf(parent)) {
+      if (this.index.getDirectoryLoadState(anc).status !== "loaded") return true;
+    }
+    return false;
   }
 
   setDraft(draft: TreeDraft | undefined): void {
