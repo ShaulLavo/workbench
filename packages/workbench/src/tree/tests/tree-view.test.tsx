@@ -1,5 +1,4 @@
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import type {
   DirectoryLoadState,
   FileSystemAdapter,
@@ -13,47 +12,11 @@ import { WorkbenchPortalProvider } from "../../ui/index";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bindFileSystemAdapter, FileTreeModel, prepareFileTreeInput } from "../index";
 import { FileTreeView, type FileTreeViewHandle } from "../react";
+import { createSubscribable } from "../../core/subscribable";
+import { cleanupMounted, mount, rerender } from "../../tests/mount";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
 let heightSpy: ReturnType<typeof vi.spyOn> | null = null;
 let widthSpy: ReturnType<typeof vi.spyOn> | null = null;
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
-function mount(element: React.ReactElement): HTMLDivElement {
-  activeHost = document.createElement("div");
-  document.body.appendChild(activeHost);
-  activeRoot = createRoot(activeHost);
-  act(() => {
-    activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>);
-  });
-  return activeHost;
-}
-
-function rerender(element: React.ReactElement): void {
-  act(() => {
-    activeRoot?.render(<WorkbenchPortalProvider>{element}</WorkbenchPortalProvider>);
-  });
-}
 
 function createDeferredClosedDirAdapter() {
   const slots = new Map<string, { state: DirectoryLoadState; listeners: Set<() => void> }>();
@@ -217,12 +180,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => {
-    activeRoot?.unmount();
-  });
-  activeRoot = null;
-  activeHost?.remove();
-  activeHost = null;
+  cleanupMounted();
   heightSpy?.mockRestore();
   widthSpy?.mockRestore();
 });
@@ -254,7 +212,7 @@ describe("@shaulavo/workbench-tree React view", () => {
       );
       expect(requestResync).toHaveBeenCalledTimes(2);
       expect(model.getSnapshot().rows.some((row) => row.type === "error")).toBe(false);
-      rerender(<div />);
+      act(() => rerender(<div />));
       snapshot.set({ ...loaded, revision: 3 });
       expect(model.index.revision).toBe(3);
     } finally {
@@ -285,7 +243,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(oldRow).not.toBeNull();
     act(() => model.setSelectedPaths(["old.ts"], { focusedPath: "old.ts" }));
 
-    rerender(<FileTreeView model={model} adapter={second.adapter} />);
+    act(() => rerender(<FileTreeView model={model} adapter={second.adapter} />));
     expect(host.querySelector('[data-testid="wb-tree-row-old.ts"]')).toBeNull();
     expect(model.getSelectedPaths()).toEqual([]);
     act(() =>
@@ -323,7 +281,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     }
 
     rename("first.ts", "new-first.ts");
-    rerender(view("second"));
+    act(() => rerender(view("second")));
     rename("second.ts", "new-second.ts");
     expect(model.index.getPendingOptimistic()).toHaveLength(2);
     await act(async () => first.reject(new Error("first failed")));
@@ -771,11 +729,7 @@ describe("@shaulavo/workbench-tree React view", () => {
     const host = mount(<FileTreeView model={model} adapter={adapter} readOnly={false} />);
     flipReadOnly = () => {
       act(() => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            <FileTreeView model={model} adapter={adapter} readOnly />
-          </WorkbenchPortalProvider>,
-        );
+        rerender(<FileTreeView model={model} adapter={adapter} readOnly />);
       });
     };
 
@@ -822,21 +776,13 @@ describe("@shaulavo/workbench-tree React view", () => {
       expect(directSlots[1]?.style.transform).toContain("translate3d(0, 26px, 0)");
 
       act(() => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            <FileTreeView model={model} directDomUpdates={false} showFilter={false} />
-          </WorkbenchPortalProvider>,
-        );
+        rerender(<FileTreeView model={model} directDomUpdates={false} showFilter={false} />);
       });
       const reactSlots = host.querySelectorAll<HTMLDivElement>(".wb-tree-slot");
       expect(reactSlots[1]?.style.transform).toBe("translateY(26px)");
 
       act(() => {
-        activeRoot?.render(
-          <WorkbenchPortalProvider>
-            <FileTreeView model={model} directDomUpdates={true} showFilter={false} />
-          </WorkbenchPortalProvider>,
-        );
+        rerender(<FileTreeView model={model} directDomUpdates={true} showFilter={false} />);
       });
       const backOnSlots = host.querySelectorAll<HTMLDivElement>(".wb-tree-slot");
       expect(backOnSlots[1]?.style.transform).toContain("translate3d(0, 26px, 0)");
@@ -2192,7 +2138,9 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(getClosedLoads()).toBe(1);
 
     // Re-rendering with a distinct onError callback mid-load must not cancel or restart rename loading.
-    rerender(<FileTreeView model={model} adapter={adapter} ref={handleRef} onError={secondOnError} />);
+    act(() =>
+      rerender(<FileTreeView model={model} adapter={adapter} ref={handleRef} onError={secondOnError} />),
+    );
     expect(getClosedLoads()).toBe(1);
 
     await act(async () => {

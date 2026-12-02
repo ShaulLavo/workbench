@@ -1,5 +1,5 @@
 import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import {
   createSubscribable,
@@ -31,34 +31,15 @@ import {
   WorkbenchPortalProvider,
   WorkbenchShell,
 } from "../index";
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-function mount(element: React.ReactElement): HTMLDivElement {
-  activeHost = document.createElement("div");
-  document.body.appendChild(activeHost);
-  activeRoot = createRoot(activeHost);
-  act(() => {
-    activeRoot?.render(element);
-  });
-  return activeHost;
-}
+import { cleanupMounted, mountBare, rerenderBare, unmountMounted } from "../../tests/mount";
 
 afterEach(() => {
-  act(() => {
-    activeRoot?.unmount();
-  });
-  activeRoot = null;
-  activeHost?.remove();
-  activeHost = null;
+  cleanupMounted();
 });
 
 describe("@shaulavo/workbench-ui", () => {
   it("mounts Base UI dialogs inside the scoped WorkbenchPortalProvider root", () => {
-    const host = mount(
+    const host = mountBare(
       <WorkbenchShell theme="demo" colorScheme="dark" density="compact">
         <ConfirmDialog
           open
@@ -84,7 +65,7 @@ describe("@shaulavo/workbench-ui", () => {
     const onOpenChange = vi.fn((open: boolean, reason?: string) => {
       if (!open) reasons.push(reason);
     });
-    const host = mount(
+    const host = mountBare(
       <WorkbenchPortalProvider>
         <button type="button" data-testid="outside-btn">
           Outside
@@ -118,7 +99,7 @@ describe("@shaulavo/workbench-ui", () => {
     const onDiscard = vi.fn();
     const onCancel = vi.fn();
 
-    const host = mount(
+    const host = mountBare(
       <WorkbenchPortalProvider>
         <UnsavedChangesDialog
           open
@@ -144,7 +125,7 @@ describe("@shaulavo/workbench-ui", () => {
   it("filters CommandPalette items and runs the selected item on Enter", () => {
     const ran: string[] = [];
     const onOpenChange = vi.fn();
-    const host = mount(
+    const host = mountBare(
       <WorkbenchPortalProvider>
         <CommandPalette
           open
@@ -191,7 +172,7 @@ describe("@shaulavo/workbench-ui", () => {
       );
     }
 
-    const host = mount(<Harness open />);
+    const host = mountBare(<Harness open />);
     const input = host.querySelector<HTMLInputElement>('[data-testid="wb-command-palette-input"]');
     expect(host.querySelector('[data-testid="wb-palette-item-save"]')).not.toBeNull();
 
@@ -204,10 +185,10 @@ describe("@shaulavo/workbench-ui", () => {
 
     // Reopening with the same referentially stable `commands` array hides the disabled command.
     act(() => {
-      activeRoot?.render(<Harness open={false} />);
+      rerenderBare(<Harness open={false} />);
     });
     act(() => {
-      activeRoot?.render(<Harness open />);
+      rerenderBare(<Harness open />);
     });
     expect(host.querySelector('[data-testid="wb-palette-item-save"]')).toBeNull();
   });
@@ -219,7 +200,7 @@ describe("@shaulavo/workbench-ui", () => {
       return <FilterField aria-label="Filter" value={val} onValueChange={setVal} onArrowDown={onArrowDown} />;
     }
 
-    const host = mount(<Harness />);
+    const host = mountBare(<Harness />);
     const input = host.querySelector<HTMLInputElement>("input");
     expect(input?.value).toBe("abc");
 
@@ -238,7 +219,7 @@ describe("@shaulavo/workbench-ui", () => {
     const onCommit = vi.fn();
     const onCancel = vi.fn();
 
-    const host = mount(
+    const host = mountBare(
       <InlineRenameInput
         initialValue="app.tsx"
         initialSelection={[0, 3]}
@@ -262,7 +243,7 @@ describe("@shaulavo/workbench-ui", () => {
 
   it("resizes and toggles panes via Splitter keyboard controls", () => {
     const committed: GlobalPaneGeometry[] = [];
-    const host = mount(
+    const host = mountBare(
       <Splitter
         splitter="explorer"
         label="Resize explorer"
@@ -288,7 +269,7 @@ describe("@shaulavo/workbench-ui", () => {
   it("keeps Home idempotent at minimum bounds and lets grow arrows open closed panes", () => {
     const events: Array<{ readonly geometry: GlobalPaneGeometry; readonly keyAction?: string }> = [];
     const closedTerminal: GlobalPaneGeometry = { ...DEFAULT_PANE_GEOMETRY, terminalOpen: false };
-    const host = mount(
+    const host = mountBare(
       <Splitter
         splitter="terminal"
         label="Resize terminal"
@@ -323,7 +304,7 @@ describe("@shaulavo/workbench-ui", () => {
 
     // On a wide viewport (2560px), Home and shrink ArrowRight must agree on the preview minimum (15%).
     const previewEvents: GlobalPaneGeometry[] = [];
-    const previewHost = mount(
+    const previewHost = mountBare(
       <Splitter
         splitter="preview"
         label="Resize preview"
@@ -350,7 +331,7 @@ describe("@shaulavo/workbench-ui", () => {
   it("ignores secondary pointer events until the initiating pointer ends the drag", () => {
     const commits: Array<{ readonly geometry: GlobalPaneGeometry; readonly dragGrowthPx?: number }> = [];
     const draggingStates: boolean[] = [];
-    const host = mount(
+    const host = mountBare(
       <Splitter
         splitter="explorer"
         label="Resize explorer"
@@ -430,7 +411,7 @@ describe("@shaulavo/workbench-ui", () => {
 
   it("aborts drag start cleanly when setPointerCapture throws", () => {
     const draggingStates: boolean[] = [];
-    const host = mount(
+    const host = mountBare(
       <Splitter
         splitter="explorer"
         label="Resize explorer"
@@ -475,7 +456,7 @@ describe("@shaulavo/workbench-ui", () => {
       const preview = vi.fn();
       const commit = vi.fn();
       const dragging = vi.fn();
-      const host = mount(
+      const host = mountBare(
         <Splitter
           splitter="explorer"
           label="Resize explorer"
@@ -501,7 +482,7 @@ describe("@shaulavo/workbench-ui", () => {
 
       act(() => {
         dispatch("pointermove", 400);
-        if (end === "unmount") activeRoot?.render(null);
+        if (end === "unmount") rerenderBare(null);
         else dispatch(end, 400);
       });
       expect(commit).not.toHaveBeenCalled();
@@ -524,7 +505,7 @@ describe("@shaulavo/workbench-ui", () => {
     const view = (layout: LayoutAdapter) => (
       <DesktopSplitGrid layout={layout} editor="Editor" explorer="Explorer" />
     );
-    const host = mount(view(first));
+    const host = mountBare(view(first));
     const splitter = () => host.querySelector('[data-wb-splitter="explorer"]');
     act(() => {
       splitter()?.dispatchEvent(
@@ -532,7 +513,7 @@ describe("@shaulavo/workbench-ui", () => {
       );
     });
     expect(host.querySelector("[data-wb-split-grid]")?.getAttribute("data-wb-dragging")).toBe("true");
-    act(() => activeRoot?.render(view(next)));
+    act(() => rerenderBare(view(next)));
     expect(host.querySelector("[data-wb-split-grid]")?.hasAttribute("data-wb-dragging")).toBe(false);
     act(() => {
       splitter()?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: 320 }));
@@ -551,7 +532,7 @@ describe("@shaulavo/workbench-ui", () => {
       mobileActivePane: createSubscribable<WorkbenchPaneId>("editor"),
       setMobileActivePane: () => {},
     };
-    const host = mount(<DesktopSplitGrid layout={layout} editor="Editor" preview="Preview" />);
+    const host = mountBare(<DesktopSplitGrid layout={layout} editor="Editor" preview="Preview" />);
     const preview = host.querySelector<HTMLElement>('[data-wb-pane="preview"]');
     const splitter = host.querySelector('[data-wb-splitter="preview"]');
     const dispatch = (type: string, clientX: number) =>
@@ -582,7 +563,7 @@ describe("@shaulavo/workbench-ui", () => {
 
   it("hides MobilePaneShell switcher while keyboardOpen is true", () => {
     const onSelectPane = vi.fn();
-    const host = mount(
+    const host = mountBare(
       <MobilePaneShell
         activePane="editor"
         onSelectPane={onSelectPane}
@@ -614,7 +595,7 @@ describe("@shaulavo/workbench-ui", () => {
       );
     }
 
-    const host = mount(<Harness />);
+    const host = mountBare(<Harness />);
     const explorerTab = host.querySelector<HTMLButtonElement>('[data-testid="mobile-pane-explorer"]');
     const editorTab = host.querySelector<HTMLButtonElement>('[data-testid="mobile-pane-editor"]');
     const panel = host.querySelector<HTMLDivElement>('[role="tabpanel"]');
@@ -634,7 +615,7 @@ describe("@shaulavo/workbench-ui", () => {
     const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
     const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(320);
     try {
-      const host = mount(
+      const host = mountBare(
         <SearchPanel
           query="app"
           onQueryChange={vi.fn()}
@@ -666,7 +647,7 @@ describe("@shaulavo/workbench-ui", () => {
       throw new Error("boom");
     }
 
-    const host = mount(
+    const host = mountBare(
       <div>
         <ToolPane title="Files" state={{ pending: true, empty: true }}>
           <div>loaded</div>
@@ -685,7 +666,7 @@ describe("@shaulavo/workbench-ui", () => {
 
   it("pushes, deduplicates, and dismisses toasts inside the scoped portal", () => {
     const store = createToastStore();
-    const host = mount(
+    const host = mountBare(
       <WorkbenchPortalProvider>
         <ToastHost store={store} />
       </WorkbenchPortalProvider>,
@@ -779,7 +760,7 @@ describe("@shaulavo/workbench-ui", () => {
 
     try {
       // Flow layout keeps normal flow (paddingTop/paddingBottom + marginTop + estimated height) even if directDomUpdates={true} is passed.
-      const flowHost = mount(
+      const flowHost = mountBare(
         <VirtualList
           items={items}
           getKey={(item) => item.id}
@@ -801,7 +782,7 @@ describe("@shaulavo/workbench-ui", () => {
 
       // Switching runtime modes (absolute direct -> flow -> absolute non-direct -> absolute direct) leaves zero stale inline styles.
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <VirtualList
             items={items}
             getKey={(item) => item.id}
@@ -825,7 +806,7 @@ describe("@shaulavo/workbench-ui", () => {
       expect(scroller).not.toBeNull();
       if (scroller) scroller.scrollTop = 1000;
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <VirtualList
             items={items}
             getKey={(item) => item.id}
@@ -847,7 +828,7 @@ describe("@shaulavo/workbench-ui", () => {
 
       // Toggling measureItems off on absolute directDomUpdates={false} replaces row DOM nodes so ResizeObserver detaches.
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <VirtualList
             items={items}
             getKey={(item) => item.id}
@@ -864,7 +845,7 @@ describe("@shaulavo/workbench-ui", () => {
       );
       expect(observedRows.size).toBeGreaterThan(0);
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <VirtualList
             items={items}
             getKey={(item) => item.id}
@@ -884,7 +865,7 @@ describe("@shaulavo/workbench-ui", () => {
       expect(absOffRows[1]?.style.transform).toBe("translateY(26px)");
 
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <VirtualList
             items={items}
             getKey={(item) => item.id}
@@ -902,9 +883,9 @@ describe("@shaulavo/workbench-ui", () => {
 
       // Fresh mount with an offscreen activeIndex scrolls the scroller immediately during initial mount.
       act(() => {
-        activeRoot?.unmount();
+        unmountMounted();
       });
-      const activeHost = mount(
+      const activeHost = mountBare(
         <VirtualList
           items={items}
           getKey={(item) => item.id}
@@ -1022,7 +1003,7 @@ describe("@shaulavo/workbench-ui", () => {
       expect(ssrHtml).toContain('data-scheme="light"');
 
       // Mounted client converges to phone + dark without mutating SSR defaults.
-      const host = mount(<Probe />);
+      const host = mountBare(<Probe />);
       const probe = host.querySelector<HTMLElement>('[data-testid="ssr-probe"]');
       expect(probe?.dataset.viewport).toBe("phone");
       expect(probe?.dataset.scheme).toBe("dark");
@@ -1040,7 +1021,7 @@ describe("@shaulavo/workbench-ui", () => {
     const stopOutside = observeWorkbenchTheme(outside, onOutside);
 
     try {
-      const host = mount(
+      const host = mountBare(
         <WorkbenchShell colorScheme="light" syncDocumentAttributes={false}>
           <div data-testid="inside-shell" />
         </WorkbenchShell>,
@@ -1049,7 +1030,7 @@ describe("@shaulavo/workbench-ui", () => {
       stopInside = observeWorkbenchTheme(inside, onInside);
 
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <WorkbenchShell colorScheme="dark" syncDocumentAttributes={false}>
             <div data-testid="inside-shell" />
           </WorkbenchShell>,
@@ -1102,7 +1083,7 @@ describe("@shaulavo/workbench-ui", () => {
       },
     ];
     try {
-      const host = mount(
+      const host = mountBare(
         <SearchPanel
           query="alpha"
           onQueryChange={() => {}}
@@ -1162,7 +1143,7 @@ describe("@shaulavo/workbench-ui", () => {
       );
     }
 
-    mount(<Harness />);
+    mountBare(<Harness />);
     const input = document.body.querySelector<HTMLInputElement>('[data-testid="wb-command-palette-input"]')!;
     expect(input.value).toBe(">");
     // With filterItems=false, pre-ranked items stay visible even though their labels do not contain ">".
@@ -1171,7 +1152,7 @@ describe("@shaulavo/workbench-ui", () => {
 
     // Uncontrolled initialQuery seeds the input when opening.
     act(() => {
-      activeRoot?.render(
+      rerenderBare(
         <CommandPalette
           open
           onOpenChange={() => {}}
@@ -1203,7 +1184,7 @@ describe("@shaulavo/workbench-ui", () => {
       },
     ];
     try {
-      const host = mount(
+      const host = mountBare(
         <SearchPanel
           query="alpha"
           onQueryChange={vi.fn()}
@@ -1260,7 +1241,7 @@ describe("@shaulavo/workbench-ui", () => {
 
       // Late error after matches arrived keeps the match list mounted and shows an alert banner.
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <SearchPanel
             query="alpha"
             onQueryChange={vi.fn()}
@@ -1321,7 +1302,7 @@ describe("@shaulavo/workbench-ui", () => {
       );
     }
 
-    const host = mount(<Harness mode="desktop" />);
+    const host = mountBare(<Harness mode="desktop" />);
     const iframeBefore = host.querySelector('[data-testid="pane-preview-iframe"]');
     expect(iframeBefore).not.toBeNull();
 
@@ -1345,7 +1326,7 @@ describe("@shaulavo/workbench-ui", () => {
 
     // Switching desktop -> phone -> desktop keeps the exact same iframe DOM node mounted (0 reloads).
     act(() => {
-      activeRoot?.render(<Harness mode="phone" />);
+      rerenderBare(<Harness mode="phone" />);
     });
     expect(host.querySelector("[data-wb-pane-switcher]")).not.toBeNull();
     expect(host.querySelector('[data-testid="pane-preview-iframe"]')).toBe(iframeBefore);
@@ -1356,7 +1337,7 @@ describe("@shaulavo/workbench-ui", () => {
     expect(host.querySelector<HTMLElement>('[data-wb-pane="explorer"]')?.hidden).toBe(true);
 
     act(() => {
-      activeRoot?.render(<Harness mode="desktop" />);
+      rerenderBare(<Harness mode="desktop" />);
     });
     expect(host.querySelector("[data-wb-pane-switcher]")).toBeNull();
     expect(host.querySelector('[data-testid="pane-preview-iframe"]')).toBe(iframeBefore);
@@ -1379,7 +1360,7 @@ describe("@shaulavo/workbench-ui", () => {
       { id: "preview", slot: "preview" as const, label: "Preview" },
     ];
 
-    const host = mount(
+    const host = mountBare(
       <DesktopSplitGrid
         layout={layout}
         mode="phone"

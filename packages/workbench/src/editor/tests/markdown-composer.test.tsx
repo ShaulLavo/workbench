@@ -1,5 +1,4 @@
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import {
   createEditorTextBuffer,
   createStringTextSnapshot,
@@ -20,6 +19,7 @@ import {
   type HighlightingThemeSource,
 } from "@singapore-editor/highlighting";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanupMounted, mountBare, rerenderBare } from "../../tests/mount";
 
 const noDisposal: EditorDisposable = { dispose: () => undefined };
 
@@ -47,6 +47,56 @@ function createTestPluginContext(overrides: Partial<EditorPluginContext> = {}): 
   };
   const context = { ...defaults, ...overrides };
   return context;
+}
+
+interface RegisteredInlineProvider {
+  readonly provider: EditorInlineReplacementProvider;
+  readonly priority: number;
+}
+
+/** Activates `plugin` with a test context and returns the inline replacement provider it registers. */
+function activateInlineReplacementPlugin(
+  plugin: EditorPlugin,
+  overrides: Partial<EditorPluginContext> = {},
+): RegisteredInlineProvider {
+  let registered: RegisteredInlineProvider | undefined;
+  plugin.activate(
+    createTestPluginContext({
+      ...overrides,
+      registerInlineReplacementProvider(provider, options) {
+        registered = { provider, priority: options?.priority ?? 0 };
+        return { dispose() {}, invalidate() {} };
+      },
+    }),
+  );
+  if (!registered) throw new Error("plugin did not register an inline replacement provider");
+  return registered;
+}
+
+interface HeadingViewProvider {
+  createContribution(view: unknown): unknown;
+}
+
+/** Activates the composer's Markdown plugin (inline provider plus heading view contribution) and its mention plugin. */
+function activateComposerHeadingPlugins(editorRec: FakeEditorRecord) {
+  let headingProvider: HeadingViewProvider | undefined;
+  const markdownInline = activateInlineReplacementPlugin(editorRec.plugins[0]!, {
+    registerViewContribution(provider) {
+      headingProvider = provider as unknown as HeadingViewProvider;
+      return { dispose() {} };
+    },
+  });
+  const mentionInline = activateInlineReplacementPlugin(editorRec.plugins[1]!);
+  if (!headingProvider) throw new Error("Markdown plugin did not register a heading view contribution");
+  return { markdownInline, mentionInline, headingProvider };
+}
+
+/** Runs the provider and gives specs without their own priority the provider's registered priority, as the editor does. */
+function prioritizedSpecs(
+  { provider, priority }: RegisteredInlineProvider,
+  context: Parameters<EditorInlineReplacementProvider>[0],
+) {
+  return provider(context).map((spec) => ({ ...spec, priority: spec.priority ?? priority }));
 }
 
 interface FakeEditorRecord {
@@ -188,34 +238,14 @@ import {
   isMentionLeadBoundary,
 } from "../composer/mentions";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
-
-function mount(element: React.ReactElement): HTMLDivElement {
-  activeHost = document.createElement("div");
-  document.body.appendChild(activeHost);
-  activeRoot = createRoot(activeHost);
-  act(() => {
-    activeRoot?.render(element);
-  });
-  return activeHost;
-}
-
 afterEach(() => {
-  act(() => {
-    activeRoot?.unmount();
-  });
-  activeRoot = null;
-  activeHost?.remove();
-  activeHost = null;
+  cleanupMounted();
   fakeEditors.length = 0;
 });
 
 describe("MarkdownComposer Phase 1A contracts", () => {
   it("assigns distinct documentIds to two independent composer instances", () => {
-    mount(
+    mountBare(
       <>
         <MarkdownComposer defaultValue="First" />
         <MarkdownComposer defaultValue="Second" />
@@ -235,7 +265,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     ];
     const slashCommands = [{ id: "fix", name: "fix", description: "Fix issue", insertText: "/fix " }];
 
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         ref={ref}
         defaultValue={"Line 1 intro\nInspect @clos"}
@@ -284,7 +314,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   });
 
   it("caches inline replacement scans by (textSnapshot, knownPathsVersion), invalidates in place, and distinguishes mentionItems=[] from undefined", () => {
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="Check @src/a.ts and @src/b.ts"
         mentionItems={[{ id: "a", path: "src/a.ts" }]}
@@ -344,7 +374,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     // Re-rendering with a fresh but set-equal mentionItems array neither churns plugins nor invalidates cache.
     act(() => {
-      activeRoot?.render(
+      rerenderBare(
         <MarkdownComposer
           defaultValue="Check @src/a.ts and @src/b.ts"
           mentionItems={[{ id: "a-copy", path: "src/a.ts" }]}
@@ -364,7 +394,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     // Adding src/b.ts invalidates the mention provider in place and reuses the cached snapshot read.
     act(() => {
-      activeRoot?.render(
+      rerenderBare(
         <MarkdownComposer
           defaultValue="Check @src/a.ts and @src/b.ts"
           mentionItems={[
@@ -395,7 +425,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     // Passing explicit empty mentionItems={[]} un-chips @src/a.ts instead of falling back to heuristic matching.
     act(() => {
-      activeRoot?.render(<MarkdownComposer defaultValue="Check @src/a.ts and @src/b.ts" mentionItems={[]} />);
+      rerenderBare(<MarkdownComposer defaultValue="Check @src/a.ts and @src/b.ts" mentionItems={[]} />);
     });
     expect(invalidations).toBe(2);
     const specsEmpty = mentionProvider!({
@@ -408,7 +438,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     // Passing mentionItems={undefined} restores heuristic matching for both paths.
     act(() => {
-      activeRoot?.render(
+      rerenderBare(
         <MarkdownComposer defaultValue="Check @src/a.ts and @src/b.ts" mentionItems={undefined} />,
       );
     });
@@ -425,7 +455,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   });
 
   it("never calls materializeFullText during typing without onChange even when promptHistory is configured", () => {
-    const host = mount(<MarkdownComposer defaultValue="" promptHistory={["previous prompt"]} />);
+    const host = mountBare(<MarkdownComposer defaultValue="" promptHistory={["previous prompt"]} />);
     const editorRec = fakeEditors[0]!;
     const surface = host.querySelector<HTMLDivElement>(".wb-composer-surface")!;
 
@@ -462,7 +492,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const extraPlugins = [customPlugin];
 
     try {
-      mount(
+      mountBare(
         <MarkdownComposer
           defaultValue="# Title\n**bold** @src/App.tsx"
           presentation="reveal"
@@ -509,7 +539,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
       // Switching across reveal -> visual -> source keeps EVERY plugin identity stable (reconfigured in place).
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <MarkdownComposer
             defaultValue="# Title\n**bold** @src/App.tsx"
             presentation="visual"
@@ -522,7 +552,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       expect(editorRec.plugins).toEqual([syntaxPlugin, markdownPlugin, mentionPlugin, customPlugin]);
 
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <MarkdownComposer
             defaultValue="# Title\n**bold** @src/App.tsx"
             presentation="source"
@@ -556,7 +586,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       selections: [],
     };
 
-    mount(
+    mountBare(
       <MarkdownComposer
         defaultValue={sample}
         presentation="reveal"
@@ -630,7 +660,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
       // 2. "visual" mode: reconfigures in place without swapping plugins; Markdown markers stay hidden under caret.
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <MarkdownComposer
             defaultValue={sample}
             presentation="visual"
@@ -646,7 +676,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
       // 3. "source" mode: unmounts MarkdownProjection in place AND disables mention chips via invalidate().
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <MarkdownComposer
             defaultValue={sample}
             presentation="source"
@@ -662,7 +692,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
       // 4. Switching back to "reveal" remounts MarkdownProjection and restores @file chips in place.
       act(() => {
-        activeRoot?.render(
+        rerenderBare(
           <MarkdownComposer
             defaultValue={sample}
             presentation="reveal"
@@ -682,7 +712,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   it("mounts cleanly in source mode with no mention chips while preserving @mention insertion, /slash, history, and submit", () => {
     const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
     const selectedCommands: string[] = [];
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue=""
         presentation="source"
@@ -754,7 +784,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
   it("does not submit the prompt when Enter is pressed on a focused Markdown link inside the surface", () => {
     const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="Read [docs](https://example.com)"
         onSubmit={(payload) => submitted.push(payload)}
@@ -786,7 +816,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   });
 
   it("supports arrow navigation and Escape dismissal on focused popup options while keeping dismissed menus closed across syntax ticks", () => {
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="Check @app"
         mentionItems={[
@@ -875,7 +905,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   });
 
   it("preserves the selected suggestion index when a syntax tick fires without changing the active trigger", () => {
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="@"
         mentionItems={[
@@ -917,7 +947,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
   it("keeps a completed slash command without trailing space dismissed across syntax ticks so the next Enter submits", () => {
     const selectedCommands: string[] = [];
     const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="/fi"
         slashCommands={[{ id: "fix", name: "fix", description: "Fix issue", insertText: "/fix" }]}
@@ -956,7 +986,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
   it("emits onChange only when the text snapshot changes while still updating triggers on caret moves", () => {
     const changes: string[] = [];
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue=""
         mentionItems={[{ id: "app", path: "src/App.tsx" }]}
@@ -990,14 +1020,14 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
   it("keeps the surface ref stable across ordinary rerenders without detaching Singapore", () => {
     const ref = createRef<MarkdownComposerHandle>();
-    mount(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="First" />);
+    mountBare(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="First" />);
     const editorRec = fakeEditors[0]!;
     expect(editorRec.mountRefCalls).toBe(1);
     expect(editorRec.unmountRefCalls).toBe(0);
     expect(ref.current?.getText()).toBe("Keep this draft");
 
     act(() => {
-      activeRoot?.render(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="Second" />);
+      rerenderBare(<MarkdownComposer ref={ref} defaultValue="Keep this draft" placeholder="Second" />);
     });
     expect(editorRec.mountRefCalls).toBe(1);
     expect(editorRec.unmountRefCalls).toBe(0);
@@ -1066,7 +1096,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const textSnapshot = createStringTextSnapshot(text);
 
     for (const mode of ["reveal", "visual"] as const) {
-      mount(
+      mountBare(
         <MarkdownComposer
           defaultValue={text}
           presentation={mode}
@@ -1074,29 +1104,9 @@ describe("MarkdownComposer Phase 1A contracts", () => {
         />,
       );
       const editorRec = fakeEditors[0]!;
-      let mdProvider: EditorInlineReplacementProvider | null = null;
-      let mdPriority = 0;
-      let mentionProvider: EditorInlineReplacementProvider | null = null;
-      let mentionPriority = 0;
-      editorRec.plugins[0]!.activate(
-        createTestPluginContext({
-          registerInlineReplacementProvider(provider, options) {
-            mdProvider = provider;
-            mdPriority = options?.priority ?? 0;
-            return { dispose() {}, invalidate() {} };
-          },
-        }),
-      );
-      editorRec.plugins[1]!.activate(
-        createTestPluginContext({
-          registerInlineReplacementProvider(provider, options) {
-            mentionProvider = provider;
-            mentionPriority = options?.priority ?? 0;
-            return { dispose() {}, invalidate() {} };
-          },
-        }),
-      );
-      expect(mentionPriority).toBeGreaterThan(mdPriority);
+      const markdownInline = activateInlineReplacementPlugin(editorRec.plugins[0]!);
+      const mentionInline = activateInlineReplacementPlugin(editorRec.plugins[1]!);
+      expect(mentionInline.priority).toBeGreaterThan(markdownInline.priority);
       const ctx = {
         textSnapshot,
         languageId: "markdown",
@@ -1123,24 +1133,13 @@ describe("MarkdownComposer Phase 1A contracts", () => {
         },
         selections: [],
       };
-      const mdSpecs = mdProvider!(ctx).map((spec) => ({
-        ...spec,
-        priority: spec.priority ?? mdPriority,
-      }));
-      const mentionSpecs = mentionProvider!(ctx).map((spec) => ({
-        ...spec,
-        priority: spec.priority ?? mentionPriority,
-      }));
+      const mdSpecs = prioritizedSpecs(markdownInline, ctx);
+      const mentionSpecs = prioritizedSpecs(mentionInline, ctx);
       // Feed Markdown specs first to verify priority arbitration (not array order) keeps the mention chip.
       const combined = createInlineMap(pieceSnapshot, mdSpecs.concat(mentionSpecs));
       const rendered = inlineRowForBufferRow(combined, 0, text).text;
       expect(rendered).toBe("See docs and [Open @App.tsx](https://example.com)");
-      act(() => {
-        activeRoot?.unmount();
-      });
-      activeRoot = null;
-      activeHost?.remove();
-      activeHost = null;
+      cleanupMounted();
       fakeEditors.length = 0;
     }
   });
@@ -1155,7 +1154,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     const pieceSnapshot = createEditorTextBuffer(text).getSnapshot();
     const textSnapshot = createStringTextSnapshot(text);
 
-    mount(
+    mountBare(
       <MarkdownComposer
         defaultValue={text}
         presentation="reveal"
@@ -1163,28 +1162,8 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       />,
     );
     const editorRec = fakeEditors[0]!;
-    let mdProvider: EditorInlineReplacementProvider | null = null;
-    let mdPriority = 0;
-    let mentionProvider: EditorInlineReplacementProvider | null = null;
-    let mentionPriority = 0;
-    editorRec.plugins[0]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider, options) {
-          mdProvider = provider;
-          mdPriority = options?.priority ?? 0;
-          return { dispose() {}, invalidate() {} };
-        },
-      }),
-    );
-    editorRec.plugins[1]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider, options) {
-          mentionProvider = provider;
-          mentionPriority = options?.priority ?? 0;
-          return { dispose() {}, invalidate() {} };
-        },
-      }),
-    );
+    const markdownInline = activateInlineReplacementPlugin(editorRec.plugins[0]!);
+    const mentionInline = activateInlineReplacementPlugin(editorRec.plugins[1]!);
     const ctx = {
       textSnapshot,
       languageId: "markdown",
@@ -1204,14 +1183,8 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       },
       selections: [],
     };
-    const mdSpecs = mdProvider!(ctx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mdPriority,
-    }));
-    const mentionSpecs = mentionProvider!(ctx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mentionPriority,
-    }));
+    const mdSpecs = prioritizedSpecs(markdownInline, ctx);
+    const mentionSpecs = prioritizedSpecs(mentionInline, ctx);
     const combined = createInlineMap(pieceSnapshot, mdSpecs.concat(mentionSpecs));
     expect(inlineRowForBufferRow(combined, 0, text).text).toBe(
       "[see @App.tsx and bold](https://example.com)",
@@ -1253,7 +1226,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     ]);
     const textSnapshot = createStringTextSnapshot(text);
 
-    mount(
+    mountBare(
       <MarkdownComposer
         defaultValue={text}
         presentation="reveal"
@@ -1261,36 +1234,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       />,
     );
     const editorRec = fakeEditors[0]!;
-    let mdProvider: EditorInlineReplacementProvider | null = null;
-    let mdPriority = 0;
-    let mentionProvider: EditorInlineReplacementProvider | null = null;
-    let mentionPriority = 0;
-    let headingProvider: { createContribution: (view: unknown) => unknown } | null = null;
-    editorRec.plugins[0]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider, options) {
-          mdProvider = provider;
-          mdPriority = options?.priority ?? 0;
-          return { dispose() {}, invalidate() {} };
-        },
-        registerViewContribution(provider) {
-          headingProvider = provider as unknown as { createContribution: (view: unknown) => unknown };
-          return { dispose() {} };
-        },
-      }),
-    );
-    editorRec.plugins[1]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider, options) {
-          mentionProvider = provider;
-          mentionPriority = options?.priority ?? 0;
-          return { dispose() {}, invalidate() {} };
-        },
-      }),
-    );
-    expect(mdProvider).not.toBeNull();
-    expect(mentionProvider).not.toBeNull();
-    expect(headingProvider).not.toBeNull();
+    const { markdownInline, mentionInline, headingProvider } = activateComposerHeadingPlugins(editorRec);
 
     const headingCtx = {
       textSnapshot,
@@ -1312,14 +1256,8 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       recordsRange: { start: 0, end: text.length },
       selections: [],
     };
-    const mdSpecs = mdProvider!(headingCtx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mdPriority,
-    }));
-    const mentionSpecs = mentionProvider!(headingCtx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mentionPriority,
-    }));
+    const mdSpecs = prioritizedSpecs(markdownInline, headingCtx);
+    const mentionSpecs = prioritizedSpecs(mentionInline, headingCtx);
     let activeTextSnapshot = textSnapshot;
     let activeInlineMap = createInlineMap(
       createEditorTextBuffer(text).getSnapshot(),
@@ -1331,7 +1269,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     let allowRow0Presentation = true;
     const setAttrSpy = vi.spyOn(row0El, "setAttribute");
     const controller = new AbortController();
-    const contribution = headingProvider!.createContribution({
+    const contribution = headingProvider.createContribution({
       getSyntaxCaptures: () => [],
       getBaseInlineRowText(row: number) {
         const range = activeTextSnapshot.lineRange(row);
@@ -1396,10 +1334,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       recordsRange: { start: 0, end: plainText.length },
       selections: [],
     };
-    const plainMdSpecs = mdProvider!(plainCtx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mdPriority,
-    }));
+    const plainMdSpecs = prioritizedSpecs(markdownInline, plainCtx);
     activeTextSnapshot = plainSnap;
     activeInlineMap = createInlineMap(createEditorTextBuffer(plainText).getSnapshot(), plainMdSpecs);
     contribution.update(
@@ -1417,7 +1352,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     expect(row0El.getAttribute("aria-label")).toBeNull();
 
     allowRow0Presentation = false;
-    mdProvider!(headingCtx);
+    markdownInline.provider(headingCtx);
     activeTextSnapshot = textSnapshot;
     activeInlineMap = createInlineMap(
       createEditorTextBuffer(text).getSnapshot(),
@@ -1499,7 +1434,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     ]);
     const textSnapshot = createStringTextSnapshot(text);
 
-    mount(
+    mountBare(
       <MarkdownComposer
         defaultValue={text}
         presentation="reveal"
@@ -1512,33 +1447,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       />,
     );
     const editorRec = fakeEditors[0]!;
-    let mdProvider: EditorInlineReplacementProvider | null = null;
-    let mdPriority = 0;
-    let mentionProvider: EditorInlineReplacementProvider | null = null;
-    let mentionPriority = 0;
-    let headingProvider: { createContribution: (view: unknown) => unknown } | null = null;
-    editorRec.plugins[0]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider, options) {
-          mdProvider = provider;
-          mdPriority = options?.priority ?? 0;
-          return { dispose() {}, invalidate() {} };
-        },
-        registerViewContribution(provider) {
-          headingProvider = provider as unknown as { createContribution: (view: unknown) => unknown };
-          return { dispose() {} };
-        },
-      }),
-    );
-    editorRec.plugins[1]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider, options) {
-          mentionProvider = provider;
-          mentionPriority = options?.priority ?? 0;
-          return { dispose() {}, invalidate() {} };
-        },
-      }),
-    );
+    const { markdownInline, mentionInline, headingProvider } = activateComposerHeadingPlugins(editorRec);
     const setextCtx = {
       textSnapshot,
       languageId: "markdown",
@@ -1547,14 +1456,8 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       recordsRange: { start: 0, end: text.length },
       selections: [],
     };
-    const mdSpecs = mdProvider!(setextCtx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mdPriority,
-    }));
-    const mentionSpecs = mentionProvider!(setextCtx).map((spec) => ({
-      ...spec,
-      priority: spec.priority ?? mentionPriority,
-    }));
+    const mdSpecs = prioritizedSpecs(markdownInline, setextCtx);
+    const mentionSpecs = prioritizedSpecs(mentionInline, setextCtx);
     const inlineMap = createInlineMap(
       createEditorTextBuffer(text).getSnapshot(),
       mdSpecs.concat(mentionSpecs),
@@ -1562,7 +1465,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     const controller = new AbortController();
     const rowElements = new Map<number, HTMLDivElement>();
-    const contribution = headingProvider!.createContribution({
+    const contribution = headingProvider.createContribution({
       getSyntaxCaptures: () => [],
       getBaseInlineRowText(row: number) {
         const range = textSnapshot.lineRange(row);
@@ -1633,18 +1536,10 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
     expect(buildMentionReplacementSpecs(text, undefined)).toEqual([]);
 
-    mount(<MarkdownComposer defaultValue={text} presentation="visual" />);
+    mountBare(<MarkdownComposer defaultValue={text} presentation="visual" />);
     const editorRec = fakeEditors[0]!;
-    let mdProvider: EditorInlineReplacementProvider | null = null;
-    editorRec.plugins[0]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider) {
-          mdProvider = provider;
-          return { dispose() {}, invalidate() {} };
-        },
-      }),
-    );
-    const mdSpecs = mdProvider!({
+    const mdProvider = activateInlineReplacementPlugin(editorRec.plugins[0]!).provider;
+    const mdSpecs = mdProvider({
       textSnapshot,
       languageId: "markdown",
       captures: [],
@@ -1720,7 +1615,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
   it("triggers @mention inside **@App|** and inserts without a trailing space before closing **", () => {
     const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="**@App**"
         mentionItems={[{ id: "app", path: "src/App.tsx" }]}
@@ -1762,7 +1657,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
 
   it("hides mention chips in source mode while keeping submit payload mentions intact", () => {
     const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue="Review **@src/App.tsx**."
         presentation="source"
@@ -1771,18 +1666,10 @@ describe("MarkdownComposer Phase 1A contracts", () => {
       />,
     );
     const editorRec = fakeEditors[0]!;
-    let mentionProvider: EditorInlineReplacementProvider | null = null;
-    editorRec.plugins[1]!.activate(
-      createTestPluginContext({
-        registerInlineReplacementProvider(provider) {
-          mentionProvider = provider;
-          return { dispose() {}, invalidate() {} };
-        },
-      }),
-    );
+    const mentionProvider = activateInlineReplacementPlugin(editorRec.plugins[1]!).provider;
     const snap = createStringTextSnapshot("Review **@src/App.tsx**.");
     expect(
-      mentionProvider!({
+      mentionProvider({
         textSnapshot: snap,
         languageId: "markdown",
         captures: [],
@@ -1900,7 +1787,7 @@ describe("MarkdownComposer Phase 1A contracts", () => {
     // Submitting a prompt starting with 4 spaces before ``` preserves indentation and keeps mentions aligned.
     const submitted: { readonly text: string; readonly mentions: readonly string[] }[] = [];
     const indentedPrompt = "\n\n    ```\n@src/App.tsx  ";
-    const host = mount(
+    const host = mountBare(
       <MarkdownComposer
         defaultValue={indentedPrompt}
         mentionItems={[{ id: "app", path: "src/App.tsx" }]}
