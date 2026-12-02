@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
 
 test("saves the shared buffer from both copies of an editor tab", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Split panes require desktop layout");
+  test.skip(isTouchProject(testInfo), "Split panes require desktop layout");
   await page.goto("/?editor-persistence");
   await page.getByTestId("wb-editor-tab-src/styles.css").getByRole("tab").click();
   await page.getByTestId("editor-split-right").click();
@@ -25,7 +26,7 @@ test("saves the shared buffer from both copies of an editor tab", async ({ page 
 });
 
 test("retries a failed save and resolves a silent CAS conflict against disk", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  test.skip(isTouchProject(testInfo), "Uses desktop editor keyboard shortcuts");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/?editor-persistence");
@@ -66,7 +67,7 @@ test("retries a failed save and resolves a silent CAS conflict against disk", as
 test("isolates pending workspace switches and revalidates clean files on tab selection", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  test.skip(isTouchProject(testInfo), "Uses desktop editor keyboard shortcuts");
   await page.goto("/?editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   await expect(editor).toHaveAttribute("data-status", "ready");
@@ -100,7 +101,7 @@ test("isolates pending workspace switches and revalidates clean files on tab sel
 });
 
 test("shows a conflict published during a workspace load", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop workspace controls");
+  test.skip(isTouchProject(testInfo), "Uses the desktop workspace controls");
   await page.goto("/?editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   await expect(editor).toHaveAttribute("data-status", "ready");
@@ -118,7 +119,7 @@ test("shows a conflict published during a workspace load", async ({ page }, test
 });
 
 test("keeps a creation announced while an absent disk read is pending", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop workspace controls");
+  test.skip(isTouchProject(testInfo), "Uses the desktop workspace controls");
   await page.goto("/?editor-persistence=missing");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   await expect(editor).toHaveAttribute("data-status", "ready");
@@ -133,7 +134,7 @@ test("keeps a creation announced while an absent disk read is pending", async ({
 });
 
 test("only takes the disk version after a deleted file is recreated", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  test.skip(isTouchProject(testInfo), "Uses desktop editor keyboard shortcuts");
   await page.goto("/?editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   await expect(editor).toHaveAttribute("data-status", "ready");
@@ -152,7 +153,7 @@ test("only takes the disk version after a deleted file is recreated", async ({ p
 });
 
 test("undoes a saved edit after returning to a tab that stayed open", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard shortcuts");
+  test.skip(isTouchProject(testInfo), "Uses desktop editor keyboard shortcuts");
   await page.goto("/?editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   await expect(editor).toHaveAttribute("data-status", "ready");
@@ -173,7 +174,7 @@ test("undoes a saved edit after returning to a tab that stayed open", async ({ p
 });
 
 test("resolves an LSP URI override with the adapter document ID", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses the desktop editor LSP fixture");
+  test.skip(isTouchProject(testInfo), "Uses the desktop editor LSP fixture");
   await page.goto("/?editor-lsp=custom");
   const events = page.getByTestId("editor-lsp-events");
   await expect(events).toContainText('"method":"textDocument/didOpen","uri":"file:///overrides/App.tsx"', {
@@ -184,7 +185,7 @@ test("resolves an LSP URI override with the adapter document ID", async ({ page 
 test("keeps the protocol URI and diagnostics attached through a conflict reload", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop editor keyboard input");
+  test.skip(isTouchProject(testInfo), "Uses desktop editor keyboard input");
   await page.goto("/?editor-lsp&editor-persistence");
   const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]');
   const events = page.getByTestId("editor-lsp-events");
@@ -282,21 +283,11 @@ test("paints TSX and SCSS syntax with an imported VS Code theme", async ({ page,
     .toBe(2);
 });
 
-for (const host of [
-  { name: "plain CSS", path: "/" },
-  { name: "Tailwind v4", path: "/tailwind.html" },
-] as const) {
+for (const host of HARNESS_HOSTS) {
   test(`editor-theme-and-groups on ${host.name}`, async ({ page }, testInfo) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
+    const errors = await openHarness(page, host.path);
 
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
-
-    const isTouch = testInfo.project.name === "webkit-touch";
+    const isTouch = isTouchProject(testInfo);
     if (isTouch) {
       await page.getByTestId("mobile-pane-editor").tap();
     }
@@ -421,16 +412,9 @@ for (const host of [
   });
 
   test(`markdown-composer on ${host.name}`, async ({ page }, testInfo) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
+    const errors = await openHarness(page, host.path);
 
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
-
-    if (testInfo.project.name === "webkit-touch") {
+    if (isTouchProject(testInfo)) {
       await page.getByTestId("mobile-pane-editor").tap();
     }
 
@@ -506,7 +490,7 @@ for (const host of [
     );
     await expect(page.getByTestId("wb-composer-placeholder")).toBeVisible();
 
-    if (testInfo.project.name !== "webkit-touch") {
+    if (!isTouchProject(testInfo)) {
       // Presentation mode switching: reveal -> visual -> source -> reveal toggles Markdown projection and @file chips.
       const surface = composer.getByTestId("wb-composer-surface");
       await surface.click();
@@ -660,15 +644,8 @@ for (const host of [
   test(`markdown-composer link activation and suggestion navigation on ${host.name}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name === "webkit-touch", "Uses desktop keyboard navigation and popup focus");
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
-
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
+    test.skip(isTouchProject(testInfo), "Uses desktop keyboard navigation and popup focus");
+    const errors = await openHarness(page, host.path);
 
     const composer = page.getByTestId("wb-markdown-composer");
     const surface = composer.getByTestId("wb-composer-surface");
@@ -728,7 +705,7 @@ for (const host of [
 test("submits and recalls history in MarkdownComposer when mounted inside a same-origin iframe", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Uses desktop keyboard shortcuts");
+  test.skip(isTouchProject(testInfo), "Uses desktop keyboard shortcuts");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
 
@@ -761,7 +738,7 @@ test("submits and recalls history in MarkdownComposer when mounted inside a same
 });
 
 test("mobile-touch-webkit never focuses Singapore editor on file-tab tap", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "webkit-touch", "Touch focus assertion runs on webkit-touch");
+  test.skip(!isTouchProject(testInfo), "Touch focus assertion runs on webkit-touch");
 
   await page.goto("/");
   await expect(page.getByTestId("harness-ready")).toBeVisible();

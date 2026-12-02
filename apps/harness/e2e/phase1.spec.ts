@@ -1,18 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
 
-for (const host of [
-  { name: "plain CSS", path: "/" },
-  { name: "Tailwind v4", path: "/tailwind.html" },
-] as const) {
+for (const host of HARNESS_HOSTS) {
   test(`overlays-and-portals on ${host.name}`, async ({ page }, testInfo) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    });
-
-    await page.goto(host.path);
-    await expect(page.getByTestId("harness-ready")).toBeVisible();
+    const errors = await openHarness(page, host.path);
 
     // Verify [data-wb-theme-scope] inherits explicit <html data-wb-color-scheme="dark"> even when OS prefers light.
     await page.emulateMedia({ colorScheme: "light" });
@@ -73,7 +64,7 @@ for (const host of [
     await expect(menuInPortal).toBeHidden();
 
     // Delegated TooltipLayer renders inside [data-wb-portal-root] on desktop hover.
-    if (testInfo.project.name !== "webkit-touch") {
+    if (!isTouchProject(testInfo)) {
       await page.getByTestId("activity-search").hover();
       const tooltipInPortal = page.locator(
         "[data-wb-theme-scope] [data-wb-portal-root] [data-wb-tooltip-popup]",
@@ -99,7 +90,7 @@ test("layout-splitter-mobile resizes desktop panes and switches/collapses mobile
   await page.goto("/?splitter-lifecycle");
   await expect(page.getByTestId("harness-ready")).toBeVisible();
 
-  if (testInfo.project.name === "webkit-touch") {
+  if (isTouchProject(testInfo)) {
     const switcher = page.locator("[data-wb-pane-switcher]");
     await expect(switcher).toBeVisible();
 
@@ -262,7 +253,7 @@ test("layout-splitter-mobile resizes desktop panes and switches/collapses mobile
 });
 
 test("cancels an active splitter when its layout adapter is replaced", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "webkit-touch", "Desktop splitter gesture");
+  test.skip(isTouchProject(testInfo), "Desktop splitter gesture");
   await page.goto("/?splitter-lifecycle");
   const shell = page.getByTestId("harness-ready");
   const grid = page.locator("[data-wb-split-grid]");

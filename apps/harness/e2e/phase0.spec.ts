@@ -1,10 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
+import { collectPageErrors, isTouchProject } from "./harness";
 
-function collectPageErrors(page: Page, errors: string[]): void {
-  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-  page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-  });
+/** Token checks also fail on any failed request (fonts, CSS chunks), on top of page errors. */
+function collectPageAndRequestErrors(page: Page, errors: string[]): void {
+  collectPageErrors(page, errors);
   page.on("requestfailed", (req) => {
     errors.push(`requestfailed: ${req.url()} (${req.failure()?.errorText ?? "unknown"})`);
   });
@@ -12,7 +11,7 @@ function collectPageErrors(page: Page, errors: string[]): void {
 
 test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page, context }, testInfo) => {
   const errors: string[] = [];
-  collectPageErrors(page, errors);
+  collectPageAndRequestErrors(page, errors);
 
   await page.goto("/");
   await expect(page.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "plain");
@@ -41,13 +40,13 @@ test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page, context
   await expect(scopedProbe).toHaveCSS("color", "rgb(17, 19, 24)");
 
   // Compact density reduces desktop rows, while coarse pointers keep 44px touch targets.
-  const expectedCompactRow = testInfo.project.name === "webkit-touch" ? "2.75rem" : "1.375rem";
+  const expectedCompactRow = isTouchProject(testInfo) ? "2.75rem" : "1.375rem";
   await page.getByTestId("toggle-density").click();
   await expect(page.locator("html")).toHaveCSS("--wb-tree-row-height", expectedCompactRow);
   await expect(page.getByTestId("harness-ready")).toHaveCSS("--wb-tree-row-height", expectedCompactRow);
 
   const tailwind = await context.newPage();
-  collectPageErrors(tailwind, errors);
+  collectPageAndRequestErrors(tailwind, errors);
   await tailwind.goto("/tailwind.html");
   await expect(tailwind.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "tailwind");
   await expect(tailwind.getByTestId("root-theme-probe")).toContainText("observedScheme: dark");
@@ -111,7 +110,7 @@ test("per-activation touch focus never focuses editor on file-tab tap", async ({
   await editorInput.focus();
   await expect(editorInput).toBeFocused();
 
-  if (testInfo.project.name === "webkit-touch") {
+  if (isTouchProject(testInfo)) {
     await stylesTab.tap();
     await expect(page.getByTestId("focus-decision")).toContainText("focus=false");
     await expect(editorInput).not.toBeFocused();
