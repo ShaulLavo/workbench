@@ -2710,57 +2710,91 @@ describe("@shaulavo/workbench-editor", () => {
     expect(saves).toEqual([]);
   });
 
-  it("keeps split adapter pane scroll positions independent and honors explicit pen focus on narrowViewport", async () => {
+  it("keeps split adapter pane scroll positions independent across document swaps", async () => {
     const adapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable(undefined),
-      loadDocument: async () => ({
-        text: Array.from({ length: 80 }, (_, idx) => `line ${idx + 1}`).join("\n"),
+      loadDocument: async (id) => ({
+        text: Array.from({ length: 80 }, (_, idx) => `${id} line ${idx + 1}`).join("\n"),
         revision: "r1",
-        byteLength: 600,
+        byteLength: 800,
       }),
       saveDocument: async () => ({ written: true, nextRevision: "r2" }),
     };
 
-    // 1. Two adapter-mode panes sharing one document keep independent EditorViewSession instances over the shared buffer.
+    const syncOpenTabs = trackOpenDocumentDrafts(adapter);
+    syncOpenTabs(new Set(["shared.ts", "other.ts"]));
+
+    let paneAEditor: Editor | null = null;
+    let paneBEditor: Editor | null = null;
     let paneAAttachment:
       | Parameters<NonNullable<React.ComponentProps<typeof CodeEditor>["onAttached"]>>[1]
       | null = null;
     let paneBAttachment:
       | Parameters<NonNullable<React.ComponentProps<typeof CodeEditor>["onAttached"]>>[1]
       | null = null;
-    mount(
+    const renderSplit = (docId: string) => (
       <>
         <CodeEditor
           adapter={adapter}
-          documentId="shared.ts"
+          documentId={docId}
           highlighting={false}
-          initialScrollPosition={{ left: 0, top: 200 }}
+          onEditorReady={(ed) => {
+            if (ed) paneAEditor = ed;
+          }}
           onAttached={(_ed, att) => {
             paneAAttachment = att;
           }}
         />
         <CodeEditor
           adapter={adapter}
-          documentId="shared.ts"
+          documentId={docId}
           highlighting={false}
-          initialScrollPosition={{ left: 0, top: 500 }}
+          onEditorReady={(ed) => {
+            if (ed) paneBEditor = ed;
+          }}
           onAttached={(_ed, att) => {
             paneBAttachment = att;
           }}
         />
-      </>,
+      </>
     );
+
+    mount(renderSplit("shared.ts"));
     await act(async () => {});
-    expect(paneAAttachment).not.toBeNull();
-    expect(paneBAttachment).not.toBeNull();
+    expect(paneAEditor).not.toBeNull();
+    expect(paneBEditor).not.toBeNull();
     expect(paneAAttachment!.session).not.toBe(paneBAttachment!.session);
     expect(paneAAttachment!.session.getTextSnapshot().materializeFullText()).toBe(
       paneBAttachment!.session.getTextSnapshot().materializeFullText(),
     );
-    expect(paneAAttachment!.scrollPosition?.top).toBe(200);
-    expect(paneBAttachment!.scrollPosition?.top).toBe(500);
 
-    // 2. Adapter mode on narrowViewport still honors an explicit pen/always focusDecision.
+    // Simulate distinct live scroll positions on the two panes before swapping away and back.
+    vi.spyOn(paneAEditor!, "getScrollPosition").mockReturnValue({ left: 0, top: 200 });
+    vi.spyOn(paneBEditor!, "getScrollPosition").mockReturnValue({ left: 0, top: 500 });
+    const attachASpy = vi.spyOn(paneAEditor!, "attachSession");
+    const attachBSpy = vi.spyOn(paneBEditor!, "attachSession");
+
+    await act(async () => {
+      activeRoot?.render(<WorkbenchPortalProvider>{renderSplit("other.ts")}</WorkbenchPortalProvider>);
+    });
+    await act(async () => {});
+    await act(async () => {
+      activeRoot?.render(<WorkbenchPortalProvider>{renderSplit("shared.ts")}</WorkbenchPortalProvider>);
+    });
+    await act(async () => {});
+
+    expect(attachASpy.mock.calls.at(-1)?.[1]?.scrollPosition?.top).toBe(200);
+    expect(attachBSpy.mock.calls.at(-1)?.[1]?.scrollPosition?.top).toBe(500);
+    syncOpenTabs(new Set());
+  });
+
+  it("honors explicit pen focus on narrowViewport", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "pen focus", revision: "r1", byteLength: 9 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+
     let penEditor: Editor | null = null;
     mount(
       <CodeEditor
@@ -2796,6 +2830,88 @@ describe("@shaulavo/workbench-editor", () => {
       );
     });
     expect(focusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a draft dirty and recoverable when undone while its save is in flight", async () => {
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const saved: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "a", revision: "r1", byteLength: 1 }),
+      async saveDocument(_id, text) {
+        saved.push(text);
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        return { written: true as const, nextRevision: "r2" };
+      },
+    };
+
+    const entry = seedDocumentDraft(adapter, "undo-inflight.ts", {
+      text: "a",
+      revision: "r1",
+      byteLength: 1,
+    });
+    const snapshot = entry.buffer.getSnapshot();
+    entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snapshot, 1, 1)]), [
+      { from: 1, to: 1, text: "b" },
+    ]);
+    expect(isDraftEntryDirty(entry)).toBe(true);
+
+    const pendingSave = persistDocumentDraft(adapter, "undo-inflight.ts");
+    await writeStarted.promise;
+
+    // Undo back to the previous disk text while the edited snapshot is still in flight.
+    entry.buffer.undo();
+    expect(entry.buffer.materializeFullText()).toBe("a");
+    expect(entry.buffer.isDirty()).toBe(false);
+    expect(isDraftEntryDirty(entry)).toBe(true);
+    expect(getDirtyDocumentSnapshots(adapter)).toEqual([
+      expect.objectContaining({ documentId: "undo-inflight.ts", text: "a" }),
+    ]);
+
+    releaseWrite.resolve();
+    expect(await pendingSave).toEqual({ status: "saved" });
+    expect(saved).toEqual(["ab"]);
+    expect(isDraftEntryDirty(entry)).toBe(true);
+    expect(getDirtyDocumentSnapshots(adapter)).toEqual([
+      expect.objectContaining({ documentId: "undo-inflight.ts", text: "a" }),
+    ]);
+  });
+
+  it("re-evaluates persistDocumentDraft canWrite after queuing and path lock release", async () => {
+    const writes: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "base", revision: "r1", byteLength: 4 }),
+      async saveDocument(_id, text) {
+        writes.push(text);
+        return { written: true as const, nextRevision: "r2" };
+      },
+    };
+
+    const entry = seedDocumentDraft(adapter, "src/locked.ts", {
+      text: "base",
+      revision: "r1",
+      byteLength: 4,
+    });
+    const snapshot = entry.buffer.getSnapshot();
+    entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snapshot, 4, 4)]), [
+      { from: 4, to: 4, text: "!" },
+    ]);
+
+    let autosaveEnabled = true;
+    const lock = await lockDocumentPaths(adapter, ["src"]);
+    const queued = persistDocumentDraft(adapter, "src/locked.ts", {
+      autosave: true,
+      canWrite: () => autosaveEnabled,
+    });
+
+    autosaveEnabled = false;
+    lock.release();
+
+    expect(await queued).toEqual({ status: "skipped" });
+    expect(writes).toEqual([]);
   });
 
   it("handles reselect-before-watcher deletion, discard in checkpoint subscriber, read-only conflicts, and CRLF disk parity", async () => {

@@ -162,7 +162,6 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly focusDecision?: ActivationFocusDecision;
   readonly focusSeq?: number;
   readonly reveal?: EditorRevealTarget | null;
-  readonly preserveBufferScroll?: boolean;
   readonly onBeforeDetach?: (
     attachment: EditorSessionAttachment,
     scrollPosition: EditorScrollPosition,
@@ -303,7 +302,6 @@ function CodeEditorSurface({
   focusDecision,
   focusSeq = 0,
   reveal,
-  preserveBufferScroll = false,
   onBeforeDetach,
   onAttached,
   onDetached,
@@ -444,12 +442,12 @@ function CodeEditorSurface({
       if (!current) return;
       attachmentState.set(null);
       const scroll = editor.getScrollPosition();
-      if (preserveBufferScroll) attachmentState.saveScroll(current, scroll);
+      attachmentState.saveScroll(current, scroll);
       emitBeforeDetach(current, scroll);
       editor.detachSession();
       emitDetached(editor);
     };
-  }, [editor, attachmentState, preserveBufferScroll]);
+  }, [editor, attachmentState]);
 
   useEffect(() => {
     emitEditorReady(editor);
@@ -471,7 +469,7 @@ function CodeEditorSurface({
       if (!current) return;
       attachmentState.set(null);
       const scroll = editor.getScrollPosition();
-      if (preserveBufferScroll) attachmentState.saveScroll(current, scroll);
+      attachmentState.saveScroll(current, scroll);
       emitBeforeDetach(current, scroll);
       editor.detachSession();
       editor.clear();
@@ -487,13 +485,13 @@ function CodeEditorSurface({
     if (sameSession) return;
 
     const sameBufferSession = current?.session === attachment.session;
-    const cachedScroll = preserveBufferScroll ? attachmentState.getScroll(attachment) : undefined;
+    const cachedScroll = attachmentState.getScroll(attachment);
     const scrollToRestore = sameBufferSession
       ? editor.getScrollPosition()
       : (attachment.scrollPosition ?? cachedScroll ?? attachment.session.view.getScrollPosition());
     if (current && !sameBufferSession) {
       const scroll = editor.getScrollPosition();
-      if (preserveBufferScroll) attachmentState.saveScroll(current, scroll);
+      attachmentState.saveScroll(current, scroll);
       emitBeforeDetach(current, scroll);
     }
 
@@ -505,7 +503,7 @@ function CodeEditorSurface({
     });
     applyClampedRestoredScroll(editor, scrollToRestore, hostElRef.current?.clientHeight ?? 0);
     emitAttached(editor, attachment);
-  }, [editor, attachment, attachmentState, preserveBufferScroll]);
+  }, [editor, attachment, attachmentState]);
 
   // Apply reveal requests (jump to 1-based line/column and optional focus) strictly monotonically.
   useEffect(() => {
@@ -811,7 +809,6 @@ function AdapterCodeEditor({
       focusDecision={focusDecision}
       focusSeq={focusSeq}
       reveal={reveal}
-      preserveBufferScroll
       onBeforeDetach={onBeforeDetach}
       onAttached={onAttached}
       onDetached={onDetached}
