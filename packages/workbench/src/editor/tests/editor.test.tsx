@@ -40,8 +40,11 @@ import {
 } from "../index";
 import {
   computeIncrementalUtf8Delta,
+  discardDocumentDraft,
+  type DraftStoreChangeEvent,
   getDirtyDocumentSnapshots,
   getDocumentDraft,
+  getOpenDocumentDraftIds,
   isDraftEntryDirty,
   loadDocumentDraft,
   lockDocumentPaths,
@@ -49,6 +52,9 @@ import {
   resolveDocumentConflict,
   seedDocumentDraft,
   subscribeDocumentDraft,
+  subscribeDraftStore,
+  syncDocumentDraftFromDisk,
+  trackOpenDocumentDrafts,
   utf8ByteLength,
 } from "../utils/draft-store";
 import { applyTabPlacement, computeEdgeDropZone, listGroupNodes } from "../groups/index";
@@ -2334,5 +2340,594 @@ describe("@shaulavo/workbench-editor", () => {
       stopDest();
       stopDetached();
     }
+  });
+
+  it("discards dirty drafts cleanly via discardDocumentDraft so reopening reads fresh disk state", async () => {
+    let diskText = "initial";
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: diskText, revision: "r1", byteLength: diskText.length }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+
+    const entry = await loadDocumentDraft(adapter, "doc.ts");
+    expect(entry).toBeDefined();
+    const snap = entry!.buffer.getSnapshot();
+    entry!.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+      { from: 0, to: snap.length, text: "dirty edits" },
+    ]);
+    expect(isDraftEntryDirty(entry!)).toBe(true);
+    expect(getOpenDocumentDraftIds(adapter)).toEqual(["doc.ts"]);
+
+    discardDocumentDraft(adapter, "doc.ts");
+    expect(getDocumentDraft(adapter, "doc.ts")).toBeUndefined();
+    expect(getOpenDocumentDraftIds(adapter)).toEqual([]);
+
+    diskText = "fresh from disk";
+    const reopened = await loadDocumentDraft(adapter, "doc.ts");
+    expect(reopened?.buffer.materializeFullText()).toBe("fresh from disk");
+    expect(isDraftEntryDirty(reopened!)).toBe(false);
+  });
+
+  it("reconciles clean reloads, matching dirty text, conflicts, and deletions via syncDocumentDraftFromDisk", async () => {
+    const events: Array<{ readonly kind: string; readonly documentId: string }> = [];
+    const reloaded: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "v3", revision: "r3", byteLength: 2 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r4" }),
+      onDocumentReloaded: (id) => reloaded.push(id),
+    };
+    const stopStore = subscribeDraftStore(adapter, (ev) => events.push(ev));
+    try {
+      const entry = seedDocumentDraft(adapter, "sync.ts", { text: "v1", revision: "r1", byteLength: 2 });
+
+      // 1. Clean draft reloads silently from disk.
+      expect(
+        syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "v2", revision: "r2", byteLength: 2 }),
+      ).toBe("reloaded");
+      expect(entry.buffer.materializeFullText()).toBe("v2");
+      expect(entry.revision).toBe("r2");
+      expect(isDraftEntryDirty(entry)).toBe(false);
+
+      // 2. User edit emits "edit" event on store subscriber.
+      const snap = entry.buffer.getSnapshot();
+      entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+        { from: 0, to: snap.length, text: "mine" },
+      ]);
+      expect(events.some((e) => e.kind === "edit" && e.documentId === "sync.ts")).toBe(true);
+
+      // 3. External change under dirty buffer sets conflict.
+      expect(
+        syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "v3", revision: "r3", byteLength: 2 }),
+      ).toBe("conflict");
+      expect(entry.conflict).toEqual({ documentId: "sync.ts", diskText: "v3", diskRevision: "r3" });
+
+      // 4. Deleting file clears conflict and marks missing while preserving unsaved buffer.
+      expect(syncDocumentDraftFromDisk(adapter, "sync.ts", undefined)).toBe("missing");
+      expect(entry.missing).toBe(true);
+      expect(entry.conflict).toBeUndefined();
+      expect(entry.revision).toBeUndefined();
+      expect(entry.buffer.materializeFullText()).toBe("mine");
+
+      // 5. File reappearing with identical text marks clean.
+      expect(
+        syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "mine", revision: "r4", byteLength: 4 }),
+      ).toBe("marked-clean");
+      expect(entry.missing).toBe(false);
+      expect(entry.revision).toBe("r4");
+      expect(isDraftEntryDirty(entry)).toBe(false);
+
+      // 6. Take-theirs invokes onDocumentReloaded.
+      const snap2 = entry.buffer.getSnapshot();
+      entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap2, 0, snap2.length)]), [
+        { from: 0, to: snap2.length, text: "local" },
+      ]);
+      syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "v3", revision: "r3", byteLength: 2 });
+      const res = await resolveDocumentConflict(adapter, "sync.ts", entry.conflict!, "take-theirs");
+      expect(res).toEqual({ status: "reloaded" });
+      expect(reloaded).toEqual(["sync.ts"]);
+    } finally {
+      stopStore();
+    }
+  });
+
+  it("forwards headerSlot, tab icon/context callbacks, readOnly, and emptyState in EditorWorkbench", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "line1\nline2\nline3", revision: "r1", byteLength: 17 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    const groupsState = createSubscribable<EditorGroupsSnapshot>({
+      activeGroupId: "main",
+      root: {
+        kind: "group",
+        id: "main",
+        selectedTabId: "a.ts",
+        tabs: [
+          {
+            id: "a.ts",
+            documentId: "a.ts",
+            kind: "file",
+            path: "a.ts",
+            label: "a.ts",
+            title: "a.ts",
+          },
+        ],
+      },
+    });
+    const groups: EditorGroupAdapter = {
+      groups: groupsState,
+      selectTab: () => {},
+      openDocument: () => {},
+      closeTabs: () => {},
+      pinTab: () => {},
+      placeTab: () => {},
+    };
+    const onTabContextMenu = vi.fn();
+    const host = mount(
+      <EditorWorkbench
+        documents={adapter}
+        groups={groups}
+        highlighting={false}
+        readOnly={true}
+        headerSlot={<nav data-testid="custom-crumbs">a.ts</nav>}
+        renderTabIcon={(tab) => <span data-testid="custom-tab-icon">{tab.label}</span>}
+        tabTestId={() => "custom-editor-tab"}
+        dirtyTestId={(tab, active) => (active ? `dirty-${tab.id}` : undefined)}
+        onReorderTab={(_gid, _from, _to, _tabId) => {}}
+        onTabContextMenu={(tab, event) => {
+          const _div: HTMLDivElement = event.currentTarget;
+          onTabContextMenu(tab, _div);
+        }}
+        hostTestId="custom-editor-host"
+        emptyState={<div data-testid="custom-empty">Nothing open</div>}
+      />,
+    );
+    await act(async () => {});
+
+    expect(host.querySelector('[data-testid="custom-crumbs"]')?.textContent).toBe("a.ts");
+    expect(host.querySelector('[data-testid="custom-tab-icon"]')?.textContent).toBe("a.ts");
+    expect(host.querySelector('[data-testid="custom-editor-tab"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="custom-editor-host"]')).not.toBeNull();
+    expect(host.querySelector("[data-wb-editor]")?.getAttribute("data-readonly")).toBe("true");
+
+    const tabEl = host.querySelector<HTMLElement>('[data-testid="custom-editor-tab"]');
+    tabEl?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    expect(onTabContextMenu).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      groupsState.set({
+        activeGroupId: "main",
+        root: { kind: "group", id: "main", selectedTabId: null, tabs: [] },
+      });
+    });
+    expect(host.querySelector('[data-testid="custom-empty"]')?.textContent).toBe("Nothing open");
+  });
+
+  it("keeps open missing drafts live across tab switches until closed, then disposes them", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "content", revision: "r1", byteLength: 7 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    const track = trackOpenDocumentDrafts(adapter);
+    track(new Set(["gone.ts"]));
+    const unsub = subscribeDocumentDraft(adapter, "gone.ts", () => {});
+    seedDocumentDraft(adapter, "gone.ts", { text: "content", revision: "r1", byteLength: 7 });
+    expect(syncDocumentDraftFromDisk(adapter, "gone.ts", undefined)).toBe("missing");
+
+    // Switching away unsubscribes the view, but the open missing tab stays live so its badge & text persist.
+    unsub();
+    await Promise.resolve();
+    expect(getDocumentDraft(adapter, "gone.ts")?.missing).toBe(true);
+    expect(getDocumentDraft(adapter, "gone.ts")?.buffer.materializeFullText()).toBe("content");
+
+    // Closing the tab disposes the clean missing draft on the next microtask.
+    track(new Set());
+    await Promise.resolve();
+    expect(getDocumentDraft(adapter, "gone.ts")).toBeUndefined();
+  });
+
+  it("suppresses mouse auto-focus on narrowViewport while keeping keyboard focus", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async (id) => ({ text: `body of ${id}`, revision: `r-${id}`, byteLength: 12 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    const groupsState = createSubscribable<EditorGroupsSnapshot>({
+      activeGroupId: "main",
+      root: {
+        kind: "group",
+        id: "main",
+        selectedTabId: "a.ts",
+        tabs: [
+          { id: "a.ts", documentId: "a.ts", kind: "file", path: "a.ts", label: "a.ts", title: "a.ts" },
+          { id: "b.ts", documentId: "b.ts", kind: "file", path: "b.ts", label: "b.ts", title: "b.ts" },
+        ],
+      },
+    });
+    const groups: EditorGroupAdapter = {
+      groups: groupsState,
+      selectTab: (_gid, tabId) => {
+        const cur = groupsState.getSnapshot();
+        if (cur.root.kind !== "group") return;
+        groupsState.set({ ...cur, root: { ...cur.root, selectedTabId: tabId } });
+      },
+      openDocument: () => {},
+      closeTabs: () => {},
+      pinTab: () => {},
+      placeTab: () => {},
+    };
+    let liveEditor: Editor | null = null;
+    const host = mount(
+      <EditorWorkbench
+        documents={adapter}
+        groups={groups}
+        highlighting={false}
+        narrowViewport={true}
+        onEditorReady={(ed) => {
+          liveEditor = ed;
+        }}
+      />,
+    );
+    await act(async () => {});
+    expect(liveEditor).not.toBeNull();
+    const focusSpy = vi.spyOn(liveEditor!, "focus");
+
+    const tabButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    await act(async () => {
+      tabButtons[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    expect(focusSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tabButtons[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents queued or in-flight saves from writing or reinserting a discarded draft", async () => {
+    let releaseFirstSave: (() => void) | undefined;
+    const savedCalls: { readonly id: string; readonly text: string }[] = [];
+    const promoted: string[] = [];
+    const durableSaves: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "initial", revision: "r1", byteLength: 7 }),
+      saveDocument: async (id, text) => {
+        savedCalls.push({ id, text });
+        if (savedCalls.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstSave = resolve;
+          });
+          return { written: true, nextRevision: "r2", savedDocumentId: "promoted.ts" };
+        }
+        return { written: true, nextRevision: "r3" };
+      },
+      onDocumentPromoted: (from, to) => promoted.push(`${from}->${to}`),
+      onDurableSave: (id) => durableSaves.push(id),
+    };
+    const events: DraftStoreChangeEvent[] = [];
+    const stop = subscribeDraftStore(adapter, (ev) => events.push(ev));
+    try {
+      const entry = seedDocumentDraft(adapter, "draft.ts", {
+        text: "initial",
+        revision: "r1",
+        byteLength: 7,
+      });
+      const snap = entry.buffer.getSnapshot();
+      entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+        { from: 0, to: snap.length, text: "discard-me" },
+      ]);
+
+      // Start an in-flight save AND queue a second save behind it, then discard immediately.
+      const firstSave = persistDocumentDraft(adapter, "draft.ts");
+      const queuedSave = persistDocumentDraft(adapter, "draft.ts");
+      await Promise.resolve();
+      discardDocumentDraft(adapter, "draft.ts");
+      events.length = 0;
+
+      // Release the in-flight save; neither save may promote/reinsert, fire callbacks, or run the queued save.
+      releaseFirstSave?.();
+      expect(await firstSave).toEqual({ status: "skipped" });
+      expect(await queuedSave).toEqual({ status: "skipped" });
+      expect(savedCalls).toHaveLength(1);
+      expect(getDocumentDraft(adapter, "draft.ts")).toBeUndefined();
+      expect(getDocumentDraft(adapter, "promoted.ts")).toBeUndefined();
+      expect(promoted).toEqual([]);
+      expect(durableSaves).toEqual([]);
+      expect(events).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("enumerates and reconciles background detached tabs when their disk file is deleted", async () => {
+    let diskMissing = false;
+    const savedBodies: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () =>
+        diskMissing
+          ? { text: "", revision: undefined, byteLength: 0, missing: true }
+          : { text: "important content", revision: "r1", byteLength: 17 },
+      saveDocument: async (_id, text) => {
+        savedBodies.push(text);
+        return { written: true, nextRevision: "r2" };
+      },
+    };
+    const track = trackOpenDocumentDrafts(adapter);
+    track(new Set(["bg.ts"]));
+    const unsub = subscribeDocumentDraft(adapter, "bg.ts", () => {});
+    seedDocumentDraft(adapter, "bg.ts", { text: "important content", revision: "r1", byteLength: 17 });
+
+    // Switching away from a clean open tab moves it to detached, yet it remains enumerable.
+    unsub();
+    await Promise.resolve();
+    expect(getDocumentDraft(adapter, "bg.ts")).toBeUndefined();
+    expect(getOpenDocumentDraftIds(adapter)).toContain("bg.ts");
+
+    // Disk deletion promotes the detached draft back into live entries with its last buffer intact.
+    diskMissing = true;
+    expect(syncDocumentDraftFromDisk(adapter, "bg.ts", undefined)).toBe("missing");
+    const restored = getDocumentDraft(adapter, "bg.ts");
+    expect(restored?.missing).toBe(true);
+    expect(restored?.hasBuffer).toBe(true);
+    expect(restored?.buffer.materializeFullText()).toBe("important content");
+
+    // Reselecting the tab keeps the live missing draft with its preserved buffer; explicit save recreates it.
+    const resub = subscribeDocumentDraft(adapter, "bg.ts", () => {});
+    try {
+      const reselected = await loadDocumentDraft(adapter, "bg.ts");
+      expect(reselected?.missing).toBe(true);
+      expect(reselected?.buffer.materializeFullText()).toBe("important content");
+      expect(await persistDocumentDraft(adapter, "bg.ts")).toEqual({ status: "saved" });
+      expect(savedBodies).toEqual(["important content"]);
+      expect(getDocumentDraft(adapter, "bg.ts")?.missing).toBe(false);
+    } finally {
+      resub();
+    }
+
+    track(new Set());
+    await Promise.resolve();
+  });
+
+  it("applies updated readOnly and languageId metadata when a dirty buffer matches disk", async () => {
+    const saves: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "hello", revision: "r1", byteLength: 5 }),
+      saveDocument: async (id) => {
+        saves.push(id);
+        return { written: true, nextRevision: "r3" };
+      },
+    };
+    const entry = seedDocumentDraft(adapter, "meta.ts", {
+      text: "hello",
+      revision: "r1",
+      byteLength: 5,
+      languageId: "typescript",
+      readOnly: false,
+    });
+    const snap = entry.buffer.getSnapshot();
+    entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+      { from: 0, to: snap.length, text: "matched" },
+    ]);
+
+    expect(
+      syncDocumentDraftFromDisk(adapter, "meta.ts", {
+        text: "matched",
+        revision: "r2",
+        byteLength: 7,
+        languageId: "json",
+        readOnly: true,
+      }),
+    ).toBe("marked-clean");
+    expect(entry.readOnly).toBe(true);
+    expect(entry.languageId).toBe("json");
+    expect(await persistDocumentDraft(adapter, "meta.ts")).toEqual({ status: "skipped" });
+    expect(saves).toEqual([]);
+  });
+
+  it("keeps caller-owned session view scroll positions independent and honors explicit pen focus on narrowViewport", async () => {
+    // 1. Session mode: two caller-owned views over the same buffer keep independent scroll offsets.
+    const sharedBuffer = createEditorTextBuffer(
+      Array.from({ length: 80 }, (_, idx) => `line ${idx + 1}`).join("\n"),
+    );
+    const viewA = createEditorViewSession(sharedBuffer);
+    const viewB = createEditorViewSession(sharedBuffer);
+    viewA.setScrollPosition({ left: 0, top: 200 });
+    viewB.setScrollPosition({ left: 0, top: 500 });
+    const sessionA = createEditorBufferSession(sharedBuffer, viewA);
+    const sessionB = createEditorBufferSession(sharedBuffer, viewB);
+
+    const attachedScrolls: number[] = [];
+    let sessionEditor: Editor | null = null;
+    mount(
+      <CodeEditor
+        session={{ session: sessionA, documentId: "shared.ts" }}
+        highlighting={false}
+        onEditorReady={(ed) => {
+          sessionEditor = ed;
+        }}
+      />,
+    );
+    expect(sessionEditor).not.toBeNull();
+    const attachSpy = vi.spyOn(sessionEditor!, "attachSession");
+    vi.spyOn(sessionEditor!, "getScrollPosition").mockReturnValue({ left: 0, top: 200 });
+    act(() => {
+      activeRoot?.render(
+        <WorkbenchPortalProvider>
+          <CodeEditor
+            session={{ session: sessionB, documentId: "shared.ts" }}
+            highlighting={false}
+            onAttached={(_ed, _att) => {
+              const call = attachSpy.mock.calls.at(-1);
+              attachedScrolls.push(call?.[1]?.scrollPosition?.top ?? -1);
+            }}
+          />
+        </WorkbenchPortalProvider>,
+      );
+    });
+    expect(attachedScrolls).toEqual([500]);
+
+    // 2. Adapter mode on narrowViewport still honors an explicit pen/always focusDecision.
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "pen focus", revision: "r1", byteLength: 9 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    let penEditor: Editor | null = null;
+    mount(
+      <CodeEditor
+        adapter={adapter}
+        documentId="pen.ts"
+        highlighting={false}
+        narrowViewport={true}
+        focusDecision={{ shouldFocusEditor: true, origin: "pen" }}
+        focusSeq={1}
+        onEditorReady={(ed) => {
+          penEditor = ed;
+        }}
+      />,
+    );
+    await act(async () => {});
+    expect(penEditor).not.toBeNull();
+    const focusSpy = vi.spyOn(penEditor!, "focus");
+    await act(async () => {
+      activeRoot?.render(
+        <WorkbenchPortalProvider>
+          <CodeEditor
+            adapter={adapter}
+            documentId="pen.ts"
+            highlighting={false}
+            narrowViewport={true}
+            focusDecision={{ shouldFocusEditor: true, origin: "pen" }}
+            focusSeq={2}
+            onEditorReady={(ed) => {
+              penEditor = ed;
+            }}
+          />
+        </WorkbenchPortalProvider>,
+      );
+    });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles reselect-before-watcher deletion, discard in checkpoint subscriber, read-only conflicts, and CRLF disk parity", async () => {
+    // 1. Reselecting a deleted background tab before watcher sync preserves its buffer for Save.
+    let missingOnDisk = false;
+    const savedTexts: string[] = [];
+    const bgAdapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () =>
+        missingOnDisk
+          ? { text: "", revision: undefined, byteLength: 0, missing: true }
+          : { text: "keep me", revision: "r1", byteLength: 7 },
+      saveDocument: async (_id, text) => {
+        savedTexts.push(text);
+        return { written: true, nextRevision: "r2" };
+      },
+    };
+    const track = trackOpenDocumentDrafts(bgAdapter);
+    track(new Set(["race.ts"]));
+    const unsubA = subscribeDocumentDraft(bgAdapter, "race.ts", () => {});
+    seedDocumentDraft(bgAdapter, "race.ts", { text: "keep me", revision: "r1", byteLength: 7 });
+    unsubA();
+    await Promise.resolve();
+
+    missingOnDisk = true;
+    const unsubB = subscribeDocumentDraft(bgAdapter, "race.ts", () => {});
+    try {
+      const loaded = await loadDocumentDraft(bgAdapter, "race.ts");
+      expect(loaded?.missing).toBe(true);
+      expect(loaded?.hasBuffer).toBe(true);
+      expect(loaded?.buffer.materializeFullText()).toBe("keep me");
+      expect(await persistDocumentDraft(bgAdapter, "race.ts")).toEqual({ status: "saved" });
+      expect(savedTexts).toEqual(["keep me"]);
+    } finally {
+      unsubB();
+      track(new Set());
+      await Promise.resolve();
+    }
+
+    // 2. Discarding inside the save-checkpoint subscriber prevents promotion and completion hooks.
+    const promoted: string[] = [];
+    const durableSaves: string[] = [];
+    const cbAdapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "a", revision: "r1", byteLength: 1 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2", savedDocumentId: "new-id.ts" }),
+      onDocumentPromoted: (from, to) => promoted.push(`${from}->${to}`),
+      onDurableSave: (id) => durableSaves.push(id),
+    };
+    const cbEntry = seedDocumentDraft(cbAdapter, "old-id.ts", { text: "a", revision: "r1", byteLength: 1 });
+    const cbSnap = cbEntry.buffer.getSnapshot();
+    cbEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(cbSnap, 0, 1)]), [
+      { from: 0, to: 1, text: "b" },
+    ]);
+    let armedDiscard = true;
+    const stopCb = subscribeDraftStore(cbAdapter, (ev) => {
+      if (armedDiscard && ev.kind === "state" && ev.documentId === "old-id.ts") {
+        armedDiscard = false;
+        discardDocumentDraft(cbAdapter, "old-id.ts");
+      }
+    });
+    try {
+      expect(await persistDocumentDraft(cbAdapter, "old-id.ts")).toEqual({ status: "skipped" });
+      expect(getDocumentDraft(cbAdapter, "new-id.ts")).toBeUndefined();
+      expect(promoted).toEqual([]);
+      expect(durableSaves).toEqual([]);
+    } finally {
+      stopCb();
+    }
+
+    // 3. Read-only metadata on conflicting disk revision blocks Keep Mine; CRLF disk text matches LF buffer.
+    const roSaves: string[] = [];
+    const syncAdapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "one\ntwo", revision: "r1", byteLength: 7 }),
+      saveDocument: async (id) => {
+        roSaves.push(id);
+        return { written: true, nextRevision: "r9" };
+      },
+    };
+    const crlfEntry = seedDocumentDraft(syncAdapter, "crlf.ts", {
+      text: "one\ntwo",
+      revision: "r1",
+      byteLength: 7,
+    });
+    const crlfSnap = crlfEntry.buffer.getSnapshot();
+    crlfEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(crlfSnap, 0, crlfSnap.length)]), [
+      { from: 0, to: crlfSnap.length, text: "alpha\nbeta\ngamma\ndelta" },
+    ]);
+    expect(
+      syncDocumentDraftFromDisk(syncAdapter, "crlf.ts", {
+        text: "alpha\r\nbeta\u2028gamma\u2029delta",
+        revision: "r2",
+        byteLength: 27,
+      }),
+    ).toBe("marked-clean");
+    expect(crlfEntry.diskBaselineText).toBe("alpha\r\nbeta\u2028gamma\u2029delta");
+    expect(isDraftEntryDirty(crlfEntry)).toBe(false);
+
+    const roSnap = crlfEntry.buffer.getSnapshot();
+    crlfEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(roSnap, 0, roSnap.length)]), [
+      { from: 0, to: roSnap.length, text: "local change" },
+    ]);
+    expect(
+      syncDocumentDraftFromDisk(syncAdapter, "crlf.ts", {
+        text: "locked on disk",
+        revision: "r3",
+        byteLength: 14,
+        readOnly: true,
+      }),
+    ).toBe("conflict");
+    expect(crlfEntry.readOnly).toBe(true);
+    expect(await resolveDocumentConflict(syncAdapter, "crlf.ts", crlfEntry.conflict!, "keep-mine")).toEqual({
+      status: "skipped",
+    });
+    expect(roSaves).toEqual([]);
   });
 });

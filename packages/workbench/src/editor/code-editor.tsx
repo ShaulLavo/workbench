@@ -118,7 +118,14 @@ export interface CodeEditorAdapterProps extends CodeEditorCommonProps {
   readonly focusDecision?: ActivationFocusDecision;
   /** Monotonic activation revision so re-selecting the same tab re-applies desktop focus. */
   readonly focusSeq?: number;
+  readonly reveal?: EditorRevealTarget | null;
   readonly initialScrollPosition?: EditorScrollPosition;
+  readonly onBeforeDetach?: (
+    attachment: EditorSessionAttachment,
+    scrollPosition: EditorScrollPosition,
+  ) => void;
+  readonly onAttached?: (editor: Editor, attachment: EditorSessionAttachment) => void;
+  readonly onDetached?: (editor: Editor) => void;
   readonly onDirtyChange?: (documentId: DocumentId, dirty: boolean) => void;
   readonly onSave?: (documentId: DocumentId) => void;
   readonly onWriteConflict?: (
@@ -171,6 +178,7 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly focusDecision?: ActivationFocusDecision;
   readonly focusSeq?: number;
   readonly reveal?: EditorRevealTarget | null;
+  readonly preserveBufferScroll?: boolean;
   readonly onBeforeDetach?: (
     attachment: EditorSessionAttachment,
     scrollPosition: EditorScrollPosition,
@@ -269,10 +277,17 @@ function useDraftViewSnapshot(
 
 function createAttachmentState() {
   let attachment: EditorSessionAttachment | null = null;
+  const scrollByBuffer = new WeakMap<EditorTextBuffer, EditorScrollPosition>();
   return {
     get: () => attachment,
     set(next: EditorSessionAttachment | null) {
       attachment = next;
+    },
+    saveScroll(current: EditorSessionAttachment, scroll: EditorScrollPosition) {
+      scrollByBuffer.set(current.session.buffer, scroll);
+    },
+    getScroll(next: EditorSessionAttachment): EditorScrollPosition | undefined {
+      return scrollByBuffer.get(next.session.buffer);
     },
     resolvePath(documentId: string) {
       return attachment?.documentId === documentId ? attachment.path : undefined;
@@ -308,6 +323,7 @@ function CodeEditorSurface({
   focusDecision,
   focusSeq = 0,
   reveal,
+  preserveBufferScroll = false,
   onBeforeDetach,
   onAttached,
   onDetached,
@@ -447,11 +463,13 @@ function CodeEditorSurface({
       const current = attachmentState.get();
       if (!current) return;
       attachmentState.set(null);
-      emitBeforeDetach(current, editor.getScrollPosition());
+      const scroll = editor.getScrollPosition();
+      if (preserveBufferScroll) attachmentState.saveScroll(current, scroll);
+      emitBeforeDetach(current, scroll);
       editor.detachSession();
       emitDetached(editor);
     };
-  }, [editor, attachmentState]);
+  }, [editor, attachmentState, preserveBufferScroll]);
 
   useEffect(() => {
     emitEditorReady(editor);
@@ -472,7 +490,9 @@ function CodeEditorSurface({
     if (!attachment) {
       if (!current) return;
       attachmentState.set(null);
-      emitBeforeDetach(current, editor.getScrollPosition());
+      const scroll = editor.getScrollPosition();
+      if (preserveBufferScroll) attachmentState.saveScroll(current, scroll);
+      emitBeforeDetach(current, scroll);
       editor.detachSession();
       editor.clear();
       emitDetached(editor);
@@ -487,11 +507,14 @@ function CodeEditorSurface({
     if (sameSession) return;
 
     const sameBufferSession = current?.session === attachment.session;
+    const cachedScroll = preserveBufferScroll ? attachmentState.getScroll(attachment) : undefined;
     const scrollToRestore = sameBufferSession
       ? editor.getScrollPosition()
-      : (attachment.scrollPosition ?? attachment.session.view.getScrollPosition());
+      : (attachment.scrollPosition ?? cachedScroll ?? attachment.session.view.getScrollPosition());
     if (current && !sameBufferSession) {
-      emitBeforeDetach(current, editor.getScrollPosition());
+      const scroll = editor.getScrollPosition();
+      if (preserveBufferScroll) attachmentState.saveScroll(current, scroll);
+      emitBeforeDetach(current, scroll);
     }
 
     attachmentState.set(attachment);
@@ -502,7 +525,7 @@ function CodeEditorSurface({
     });
     applyClampedRestoredScroll(editor, scrollToRestore, hostElRef.current?.clientHeight ?? 0);
     emitAttached(editor, attachment);
-  }, [editor, attachment, attachmentState]);
+  }, [editor, attachment, attachmentState, preserveBufferScroll]);
 
   // Apply reveal requests (jump to 1-based line/column and optional focus) strictly monotonically.
   useEffect(() => {
@@ -598,8 +621,12 @@ function AdapterCodeEditor({
   readOnly = false,
   focusDecision,
   focusSeq = 0,
+  reveal,
   initialScrollPosition,
   includeMergeConflict = true,
+  onBeforeDetach,
+  onAttached,
+  onDetached,
   onDirtyChange,
   onSave,
   onWriteConflict,
@@ -701,6 +728,7 @@ function AdapterCodeEditor({
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.defaultPrevented) return;
     const isMod = event.metaKey || event.ctrlKey;
     if (!isMod || event.key.toLowerCase() !== "s") return;
     event.preventDefault();
@@ -830,6 +858,11 @@ function AdapterCodeEditor({
       inputLabel={path ? `Editor: ${path}` : "Editor input"}
       focusDecision={focusDecision}
       focusSeq={focusSeq}
+      reveal={reveal}
+      preserveBufferScroll
+      onBeforeDetach={onBeforeDetach}
+      onAttached={onAttached}
+      onDetached={onDetached}
       onChange={(state, editor) => {
         emitCursor(state.cursor);
         onChange?.(state, editor);
