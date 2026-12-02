@@ -1,4 +1,12 @@
-import { useState, type ReactNode } from "react";
+import {
+  useState,
+  type FocusEventHandler,
+  type KeyboardEventHandler,
+  type MouseEvent,
+  type MouseEventHandler,
+  type ReactNode,
+  type Ref,
+} from "react";
 import type {
   ActivationFocusDecision,
   DocumentId,
@@ -6,15 +14,23 @@ import type {
   EditorGroupAdapter,
   EditorGroupNode,
   EditorGroupTreeNode,
+  EditorTabDescriptor,
   GroupId,
   TabId,
 } from "../core/index";
 import { useSubscribable } from "../core/react/index";
 import type { ThemeVersionSource } from "../tokens/index";
 import { cx } from "../ui/index";
-import type { Editor, EditorPlugin } from "@singapore-editor/dom";
+import type {
+  Editor,
+  EditorOptions,
+  EditorPlugin,
+  EditorScrollPosition,
+  EditorState,
+} from "@singapore-editor/dom";
+import type { FoldGutterIcon } from "@singapore-editor/gutters";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
-import { CodeEditor } from "./code-editor";
+import { CodeEditor, type EditorRevealTarget, type EditorSessionAttachment } from "./code-editor";
 import { EditorTabBar } from "./editor-tab-bar";
 import { useOpenDocumentDrafts } from "./groups/use-open-drafts";
 
@@ -24,20 +40,60 @@ export interface EditorWorkbenchProps {
   /** Optional explicit group ID to render; defaults to `groups.activeGroupId`. */
   readonly groupId?: GroupId;
   readonly active?: boolean;
+  readonly readOnly?: boolean;
   readonly themeVersion?: ThemeVersionSource;
+  readonly fontFamily?: string;
   readonly fontSize?: number;
   readonly lineHeight?: number;
+  readonly gutterLeadingInset?: number;
+  readonly scrollPastEnd?: boolean;
   readonly wordWrap?: boolean;
+  readonly wordWrapBreak?: EditorOptions["wordWrapBreak"];
+  readonly cursorLineHighlight?: EditorOptions["cursorLineHighlight"];
+  readonly narrowViewport?: boolean;
+  readonly foldIcons?: {
+    readonly expandedIcon?: FoldGutterIcon;
+    readonly collapsedIcon?: FoldGutterIcon;
+  };
+  readonly includeMergeConflict?: boolean;
   readonly highlighting?: false | HighlightingService;
   readonly highlightingTheme?: HighlightingThemeSource;
   readonly extraPlugins?: readonly EditorPlugin[];
+  readonly reveal?: EditorRevealTarget | null;
   readonly tabActions?: ReactNode;
+  readonly headerSlot?: ReactNode;
   readonly overlay?: ReactNode;
+  readonly tabBarLabel?: string;
+  readonly tabBarClassName?: string;
+  readonly tabBarTestId?: string;
+  readonly tabStripRef?: Ref<HTMLDivElement>;
+  readonly renderTabIcon?: (tab: EditorTabDescriptor) => ReactNode;
+  readonly tabTestId?: (tab: EditorTabDescriptor) => string;
+  readonly dirtyTestId?: (tab: EditorTabDescriptor) => string | undefined;
+  readonly onReorderTab?: (groupId: GroupId, fromIndex: number, toIndex: number) => void;
+  readonly onTabContextMenu?: (tab: EditorTabDescriptor, event: MouseEvent<HTMLElement>) => void;
   readonly emptyTitle?: string;
   readonly emptyDescription?: string;
+  readonly emptyState?: ReactNode;
+  readonly hostClassName?: string;
+  readonly hostTestId?: string;
+  readonly bodyRef?: Ref<HTMLDivElement>;
+  readonly bodyClassName?: string;
   readonly onDirtyChange?: (documentId: DocumentId, dirty: boolean) => void;
   readonly onSave?: (documentId: DocumentId) => void;
   readonly onEditorReady?: (editor: Editor | null) => void;
+  readonly onAttached?: (editor: Editor, attachment: EditorSessionAttachment) => void;
+  readonly onDetached?: (editor: Editor) => void;
+  readonly onBeforeDetach?: (
+    attachment: EditorSessionAttachment,
+    scrollPosition: EditorScrollPosition,
+  ) => void;
+  readonly onChange?: (state: EditorState, editor: Editor) => void;
+  readonly onCursorChange?: (cursor: { readonly row: number; readonly column: number }) => void;
+  readonly onScrollChange?: (documentId: DocumentId, position: EditorScrollPosition) => void;
+  readonly onBlur?: FocusEventHandler<HTMLDivElement>;
+  readonly onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  readonly onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   readonly className?: string;
 }
 
@@ -64,20 +120,54 @@ export function EditorWorkbench({
   groups,
   groupId,
   active = true,
+  readOnly = false,
   themeVersion,
+  fontFamily,
   fontSize,
   lineHeight,
+  gutterLeadingInset,
+  scrollPastEnd,
   wordWrap,
+  wordWrapBreak,
+  cursorLineHighlight,
+  narrowViewport,
+  foldIcons,
+  includeMergeConflict,
   highlighting,
   highlightingTheme,
   extraPlugins,
+  reveal,
   tabActions,
+  headerSlot,
   overlay,
+  tabBarLabel,
+  tabBarClassName,
+  tabBarTestId,
+  tabStripRef,
+  renderTabIcon,
+  tabTestId,
+  dirtyTestId,
+  onReorderTab,
+  onTabContextMenu,
   emptyTitle = "No file open",
   emptyDescription = "Select a file from the explorer to start editing.",
+  emptyState,
+  hostClassName,
+  hostTestId,
+  bodyRef,
+  bodyClassName,
   onDirtyChange,
   onSave,
   onEditorReady,
+  onAttached,
+  onDetached,
+  onBeforeDetach,
+  onChange,
+  onCursorChange,
+  onScrollChange,
+  onBlur,
+  onContextMenu,
+  onKeyDown,
   className,
 }: EditorWorkbenchProps) {
   const snapshot = useSubscribable(groups.groups);
@@ -112,38 +202,71 @@ export function EditorWorkbench({
         groupId={group.id}
         tabs={group.tabs}
         selectedTabId={selectedTab?.id ?? null}
+        label={tabBarLabel}
+        stripRef={tabStripRef}
+        className={tabBarClassName}
+        testId={tabBarTestId}
         actions={tabActions}
+        renderIcon={renderTabIcon}
+        tabTestId={tabTestId}
+        dirtyTestId={dirtyTestId}
         onSelectTab={handleSelectTab}
         onCloseTab={(gid, tid) => groups.closeTabs(gid, [tid])}
         onPinTab={(gid, tid) => groups.pinTab(gid, tid)}
+        onReorderTab={onReorderTab}
+        onTabContextMenu={onTabContextMenu}
       />
 
-      <div className="wb-editor-body">
+      {headerSlot}
+
+      <div ref={bodyRef} className={cx("wb-editor-body", bodyClassName)}>
         {selectedTab ? (
           <CodeEditor
             adapter={documents}
             documentId={selectedTab.documentId}
             path={selectedTab.path}
             active={active}
-            readOnly={selectedTab.readOnly}
+            readOnly={readOnly || Boolean(selectedTab.readOnly)}
             focusDecision={focusRequest.decision}
             focusSeq={focusRequest.seq}
+            reveal={reveal}
             themeVersion={themeVersion}
+            fontFamily={fontFamily}
             fontSize={fontSize}
             lineHeight={lineHeight}
+            gutterLeadingInset={gutterLeadingInset}
+            scrollPastEnd={scrollPastEnd}
             wordWrap={wordWrap}
+            wordWrapBreak={wordWrapBreak}
+            cursorLineHighlight={cursorLineHighlight}
+            narrowViewport={narrowViewport}
+            foldIcons={foldIcons}
+            includeMergeConflict={includeMergeConflict}
             highlighting={highlighting}
             highlightingTheme={highlightingTheme}
             extraPlugins={extraPlugins}
+            hostClassName={hostClassName}
+            hostTestId={hostTestId}
             onDirtyChange={onDirtyChange}
             onSave={onSave}
             onEditorReady={onEditorReady}
+            onAttached={onAttached}
+            onDetached={onDetached}
+            onBeforeDetach={onBeforeDetach}
+            onChange={onChange}
+            onCursorChange={onCursorChange}
+            onScrollChange={onScrollChange}
+            onBlur={onBlur}
+            onContextMenu={onContextMenu}
+            onKeyDown={onKeyDown}
           />
         ) : (
-          <div className="wb-editor-state" data-testid="wb-editor-empty">
-            <strong>{emptyTitle}</strong>
-            <p>{emptyDescription}</p>
-          </div>
+          (emptyState ?? (
+            <div className="wb-editor-state" data-testid="wb-editor-empty">
+              <strong>{emptyTitle}</strong>
+              <p>{emptyDescription}</p>
+            </div>
+          ))
         )}
         {overlay}
       </div>

@@ -52,6 +52,13 @@ export interface CommitRenameResult {
   readonly displaced: readonly { readonly from: DocumentId; readonly to: DocumentId }[];
 }
 
+export type DraftStoreChangeEvent = {
+  readonly kind: "edit" | "state";
+  readonly documentId: DocumentId;
+};
+
+export type SyncDiskResult = "unchanged" | "reloaded" | "marked-clean" | "missing" | "conflict" | "skipped";
+
 export interface DocumentMoveLockHandle {
   commitRename(
     from: string,
@@ -104,6 +111,7 @@ interface AdapterDraftStore {
   readonly detached: Map<DocumentId, DocumentDraftEntry>;
   readonly openTabs: Map<DocumentId, number>;
   readonly listenersByDoc: Map<DocumentId, Set<() => void>>;
+  readonly storeListeners: Set<(event: DraftStoreChangeEvent) => void>;
   readonly loads: Map<DocumentId, PendingDraftLoad>;
   readonly activeLocks: Set<ActivePathLock>;
   readonly inFlightOps: Set<InFlightPathOp>;
@@ -127,6 +135,7 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
       detached: new Map(),
       openTabs: new Map(),
       listenersByDoc: new Map<DocumentId, Set<() => void>>(),
+      storeListeners: new Set(),
       loads: new Map(),
       activeLocks: new Set(),
       inFlightOps: new Set(),
@@ -137,12 +146,20 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
   return store;
 }
 
+function emitStoreEvent(store: AdapterDraftStore, event: DraftStoreChangeEvent): void {
+  for (const listener of Array.from(store.storeListeners)) {
+    if (store.storeListeners.has(listener)) listener(event);
+  }
+}
+
 function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
   const listeners = store.listenersByDoc.get(documentId);
-  if (!listeners) return;
-  for (const listener of Array.from(listeners)) {
-    if (listeners.has(listener)) listener();
+  if (listeners) {
+    for (const listener of Array.from(listeners)) {
+      if (listeners.has(listener)) listener();
+    }
   }
+  emitStoreEvent(store, { kind: "state", documentId });
 }
 
 function normalizeLockPath(path: string): string {
@@ -340,6 +357,117 @@ export function getDocumentDraft(
   return adapterDraftStores.get(adapter)?.entries.get(documentId);
 }
 
+/** Lists every currently loaded document draft ID for `adapter`. */
+export function getOpenDocumentDraftIds(adapter: EditorDocumentAdapter): readonly DocumentId[] {
+  const store = adapterDraftStores.get(adapter);
+  return store ? Array.from(store.entries.keys()) : [];
+}
+
+/** Subscribes to store-wide draft edits and state transitions for an adapter. */
+export function subscribeDraftStore(
+  adapter: EditorDocumentAdapter,
+  listener: (event: DraftStoreChangeEvent) => void,
+): () => void {
+  const store = getAdapterStore(adapter);
+  store.storeListeners.add(listener);
+  return () => {
+    store.storeListeners.delete(listener);
+  };
+}
+
+/**
+ * Explicitly discards and disposes a document draft (including dirty/unconfirmed edits), e.g.
+ * after the user confirms "Don't save" when closing a tab.
+ */
+export function discardDocumentDraft(adapter: EditorDocumentAdapter, documentId: DocumentId): void {
+  const store = adapterDraftStores.get(adapter);
+  if (!store) return;
+  const pending = store.loads.get(documentId);
+  if (pending) {
+    store.loads.delete(documentId);
+    pending.stopWatching?.();
+  }
+  const entry = store.entries.get(documentId);
+  if (entry) {
+    store.entries.delete(documentId);
+    entry.stopWatching?.();
+    entry.stopWatching = undefined;
+    entry.dispose();
+  }
+  const detached = store.detached.get(documentId);
+  if (detached) {
+    store.detached.delete(documentId);
+    detached.dispose();
+  }
+  notifyDoc(store, documentId);
+}
+
+/**
+ * Reconciles an open draft with the latest disk state observed outside the editor (for example,
+ * a shell write or deletion). Clean drafts reload silently; dirty drafts whose text already
+ * matches disk become clean; dirty drafts with differing disk text enter conflict; removed files
+ * are marked `missing` while preserving their live buffer so explicit Save can recreate them.
+ */
+export function syncDocumentDraftFromDisk(
+  adapter: EditorDocumentAdapter,
+  documentId: DocumentId,
+  disk: LoadedDocument | undefined,
+): SyncDiskResult {
+  const store = adapterDraftStores.get(adapter);
+  const entry = store?.entries.get(documentId);
+  if (!store || !entry || entry.pendingOperations > 0 || entry.resolvingConflict) return "skipped";
+
+  const isMissing = !disk || Boolean(disk.missing) || disk.revision === undefined;
+  if (isMissing) {
+    if (entry.missing && entry.conflict === undefined && entry.revision === undefined) {
+      return "unchanged";
+    }
+    entry.missing = true;
+    entry.revision = undefined;
+    entry.diskBaselineText = undefined;
+    entry.conflict = undefined;
+    notifyDoc(store, entry.documentId);
+    return "missing";
+  }
+
+  if (disk.revision === entry.revision) {
+    if (!entry.missing && entry.conflict === undefined) return "unchanged";
+    entry.missing = false;
+    entry.conflict = undefined;
+    notifyDoc(store, entry.documentId);
+    return "unchanged";
+  }
+
+  if (!isDraftEntryDirty(entry)) {
+    replaceBufferFromDisk(entry, disk);
+    entry.conflict = undefined;
+    notifyDoc(store, entry.documentId);
+    return "reloaded";
+  }
+
+  if (entry.hasBuffer && entry.buffer.materializeFullText() === disk.text) {
+    entry.revision = disk.revision;
+    entry.diskBaselineText = disk.text;
+    entry.missing = false;
+    entry.needsReconciliation = false;
+    entry.conflict = undefined;
+    entry.unconfirmed = false;
+    entry.error = undefined;
+    entry.buffer.markClean();
+    notifyDoc(store, entry.documentId);
+    return "marked-clean";
+  }
+
+  entry.missing = false;
+  entry.conflict = {
+    documentId: entry.documentId,
+    diskText: disk.text,
+    diskRevision: disk.revision,
+  };
+  notifyDoc(store, entry.documentId);
+  return "conflict";
+}
+
 /** Snapshots every dirty or unconfirmed draft for recovery persistence (pagehide, beforeunload, takeover). */
 export function getDirtyDocumentSnapshots(adapter: EditorDocumentAdapter): readonly DirtyDocumentSnapshot[] {
   const store = adapterDraftStores.get(adapter);
@@ -436,6 +564,7 @@ function subscribeBuffer(store: AdapterDraftStore, entry: DocumentDraftEntry): (
       event.change.textSnapshot,
       event.change.edits,
     );
+    emitStoreEvent(store, { kind: "edit", documentId: entry.documentId });
     notifyDoc(store, entry.documentId);
   });
 }
@@ -899,6 +1028,7 @@ async function takeDiskVersion(
   }
   replaceBufferFromDisk(entry, disk);
   entry.conflict = undefined;
+  adapter.onDocumentReloaded?.(entry.documentId);
   return { status: "reloaded" };
 }
 

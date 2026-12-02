@@ -118,7 +118,14 @@ export interface CodeEditorAdapterProps extends CodeEditorCommonProps {
   readonly focusDecision?: ActivationFocusDecision;
   /** Monotonic activation revision so re-selecting the same tab re-applies desktop focus. */
   readonly focusSeq?: number;
+  readonly reveal?: EditorRevealTarget | null;
   readonly initialScrollPosition?: EditorScrollPosition;
+  readonly onBeforeDetach?: (
+    attachment: EditorSessionAttachment,
+    scrollPosition: EditorScrollPosition,
+  ) => void;
+  readonly onAttached?: (editor: Editor, attachment: EditorSessionAttachment) => void;
+  readonly onDetached?: (editor: Editor) => void;
   readonly onDirtyChange?: (documentId: DocumentId, dirty: boolean) => void;
   readonly onSave?: (documentId: DocumentId) => void;
   readonly onWriteConflict?: (
@@ -598,8 +605,12 @@ function AdapterCodeEditor({
   readOnly = false,
   focusDecision,
   focusSeq = 0,
+  reveal,
   initialScrollPosition,
   includeMergeConflict = true,
+  onBeforeDetach,
+  onAttached,
+  onDetached,
   onDirtyChange,
   onSave,
   onWriteConflict,
@@ -701,6 +712,7 @@ function AdapterCodeEditor({
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.defaultPrevented) return;
     const isMod = event.metaKey || event.ctrlKey;
     if (!isMod || event.key.toLowerCase() !== "s") return;
     event.preventDefault();
@@ -830,6 +842,10 @@ function AdapterCodeEditor({
       inputLabel={path ? `Editor: ${path}` : "Editor input"}
       focusDecision={focusDecision}
       focusSeq={focusSeq}
+      reveal={reveal}
+      onBeforeDetach={onBeforeDetach}
+      onAttached={onAttached}
+      onDetached={onDetached}
       onChange={(state, editor) => {
         emitCursor(state.cursor);
         onChange?.(state, editor);

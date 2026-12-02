@@ -124,6 +124,8 @@ export interface EditorDocumentAdapter {
   lockPaths?(roots: readonly string[]): Promise<MoveLockHandle>;
   /** Called once a save succeeds durably so consumers can clear recovery checkpoints up to `savedBufferRevision`. */
   onDurableSave?(documentId: DocumentId, savedBufferRevision: number): void;
+  /** Called once a conflict is resolved via `take-theirs` and reloaded from disk so consumers can clear recovery drafts. */
+  onDocumentReloaded?(documentId: DocumentId): void;
   /** Called when saving promotes a detached/unsaved document ID to `toDocumentId` (even if `durable === false`). */
   onDocumentPromoted?(fromDocumentId: DocumentId, toDocumentId: DocumentId): void;
   /** Size threshold in bytes (default 2 MiB) above which syntax highlighting and LSP disable cleanly. */

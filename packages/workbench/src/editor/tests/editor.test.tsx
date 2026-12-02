@@ -40,8 +40,10 @@ import {
 } from "../index";
 import {
   computeIncrementalUtf8Delta,
+  discardDocumentDraft,
   getDirtyDocumentSnapshots,
   getDocumentDraft,
+  getOpenDocumentDraftIds,
   isDraftEntryDirty,
   loadDocumentDraft,
   lockDocumentPaths,
@@ -49,6 +51,8 @@ import {
   resolveDocumentConflict,
   seedDocumentDraft,
   subscribeDocumentDraft,
+  subscribeDraftStore,
+  syncDocumentDraftFromDisk,
   utf8ByteLength,
 } from "../utils/draft-store";
 import { applyTabPlacement, computeEdgeDropZone, listGroupNodes } from "../groups/index";
@@ -2334,5 +2338,163 @@ describe("@shaulavo/workbench-editor", () => {
       stopDest();
       stopDetached();
     }
+  });
+
+  it("discards dirty drafts cleanly via discardDocumentDraft so reopening reads fresh disk state", async () => {
+    let diskText = "initial";
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: diskText, revision: "r1", byteLength: diskText.length }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+
+    const entry = await loadDocumentDraft(adapter, "doc.ts");
+    expect(entry).toBeDefined();
+    const snap = entry!.buffer.getSnapshot();
+    entry!.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+      { from: 0, to: snap.length, text: "dirty edits" },
+    ]);
+    expect(isDraftEntryDirty(entry!)).toBe(true);
+    expect(getOpenDocumentDraftIds(adapter)).toEqual(["doc.ts"]);
+
+    discardDocumentDraft(adapter, "doc.ts");
+    expect(getDocumentDraft(adapter, "doc.ts")).toBeUndefined();
+    expect(getOpenDocumentDraftIds(adapter)).toEqual([]);
+
+    diskText = "fresh from disk";
+    const reopened = await loadDocumentDraft(adapter, "doc.ts");
+    expect(reopened?.buffer.materializeFullText()).toBe("fresh from disk");
+    expect(isDraftEntryDirty(reopened!)).toBe(false);
+  });
+
+  it("reconciles clean reloads, matching dirty text, conflicts, and deletions via syncDocumentDraftFromDisk", async () => {
+    const events: Array<{ readonly kind: string; readonly documentId: string }> = [];
+    const reloaded: string[] = [];
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "v3", revision: "r3", byteLength: 2 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r4" }),
+      onDocumentReloaded: (id) => reloaded.push(id),
+    };
+    const stopStore = subscribeDraftStore(adapter, (ev) => events.push(ev));
+    try {
+      const entry = seedDocumentDraft(adapter, "sync.ts", { text: "v1", revision: "r1", byteLength: 2 });
+
+      // 1. Clean draft reloads silently from disk.
+      expect(
+        syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "v2", revision: "r2", byteLength: 2 }),
+      ).toBe("reloaded");
+      expect(entry.buffer.materializeFullText()).toBe("v2");
+      expect(entry.revision).toBe("r2");
+      expect(isDraftEntryDirty(entry)).toBe(false);
+
+      // 2. User edit emits "edit" event on store subscriber.
+      const snap = entry.buffer.getSnapshot();
+      entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap, 0, snap.length)]), [
+        { from: 0, to: snap.length, text: "mine" },
+      ]);
+      expect(events.some((e) => e.kind === "edit" && e.documentId === "sync.ts")).toBe(true);
+
+      // 3. External change under dirty buffer sets conflict.
+      expect(
+        syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "v3", revision: "r3", byteLength: 2 }),
+      ).toBe("conflict");
+      expect(entry.conflict).toEqual({ documentId: "sync.ts", diskText: "v3", diskRevision: "r3" });
+
+      // 4. Deleting file clears conflict and marks missing while preserving unsaved buffer.
+      expect(syncDocumentDraftFromDisk(adapter, "sync.ts", undefined)).toBe("missing");
+      expect(entry.missing).toBe(true);
+      expect(entry.conflict).toBeUndefined();
+      expect(entry.revision).toBeUndefined();
+      expect(entry.buffer.materializeFullText()).toBe("mine");
+
+      // 5. File reappearing with identical text marks clean.
+      expect(
+        syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "mine", revision: "r4", byteLength: 4 }),
+      ).toBe("marked-clean");
+      expect(entry.missing).toBe(false);
+      expect(entry.revision).toBe("r4");
+      expect(isDraftEntryDirty(entry)).toBe(false);
+
+      // 6. Take-theirs invokes onDocumentReloaded.
+      const snap2 = entry.buffer.getSnapshot();
+      entry.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap2, 0, snap2.length)]), [
+        { from: 0, to: snap2.length, text: "local" },
+      ]);
+      syncDocumentDraftFromDisk(adapter, "sync.ts", { text: "v3", revision: "r3", byteLength: 2 });
+      const res = await resolveDocumentConflict(adapter, "sync.ts", entry.conflict!, "take-theirs");
+      expect(res).toEqual({ status: "reloaded" });
+      expect(reloaded).toEqual(["sync.ts"]);
+    } finally {
+      stopStore();
+    }
+  });
+
+  it("forwards headerSlot, tab icon/context callbacks, readOnly, and emptyState in EditorWorkbench", async () => {
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "line1\nline2\nline3", revision: "r1", byteLength: 17 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2" }),
+    };
+    const groupsState = createSubscribable<EditorGroupsSnapshot>({
+      activeGroupId: "main",
+      root: {
+        kind: "group",
+        id: "main",
+        selectedTabId: "a.ts",
+        tabs: [
+          {
+            id: "a.ts",
+            documentId: "a.ts",
+            kind: "file",
+            path: "a.ts",
+            label: "a.ts",
+            title: "a.ts",
+          },
+        ],
+      },
+    });
+    const groups: EditorGroupAdapter = {
+      groups: groupsState,
+      selectTab: () => {},
+      openDocument: () => {},
+      closeTabs: () => {},
+      pinTab: () => {},
+      placeTab: () => {},
+    };
+    const onTabContextMenu = vi.fn();
+    const host = mount(
+      <EditorWorkbench
+        documents={adapter}
+        groups={groups}
+        highlighting={false}
+        readOnly={true}
+        headerSlot={<nav data-testid="custom-crumbs">a.ts</nav>}
+        renderTabIcon={(tab) => <span data-testid="custom-tab-icon">{tab.label}</span>}
+        tabTestId={() => "custom-editor-tab"}
+        onTabContextMenu={onTabContextMenu}
+        hostTestId="custom-editor-host"
+        emptyState={<div data-testid="custom-empty">Nothing open</div>}
+      />,
+    );
+    await act(async () => {});
+
+    expect(host.querySelector('[data-testid="custom-crumbs"]')?.textContent).toBe("a.ts");
+    expect(host.querySelector('[data-testid="custom-tab-icon"]')?.textContent).toBe("a.ts");
+    expect(host.querySelector('[data-testid="custom-editor-tab"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="custom-editor-host"]')).not.toBeNull();
+    expect(host.querySelector("[data-wb-editor]")?.getAttribute("data-readonly")).toBe("true");
+
+    const tabEl = host.querySelector<HTMLElement>('[data-testid="custom-editor-tab"]');
+    tabEl?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    expect(onTabContextMenu).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      groupsState.set({
+        activeGroupId: "main",
+        root: { kind: "group", id: "main", selectedTabId: null, tabs: [] },
+      });
+    });
+    expect(host.querySelector('[data-testid="custom-empty"]')?.textContent).toBe("Nothing open");
   });
 });
