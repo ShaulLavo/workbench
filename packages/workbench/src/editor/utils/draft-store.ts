@@ -86,6 +86,7 @@ export interface DocumentDraftEntry {
   resolvingConflict: boolean;
   replacingFromDisk: boolean;
   discarded: boolean;
+  inFlightSaveRevision: number | undefined;
   pendingOperations: number;
   queue: Promise<void>;
   stopWatching?: () => void;
@@ -228,7 +229,10 @@ async function runTrackedOp<T>(
 }
 
 export function isDraftEntryDirty(entry: DocumentDraftEntry): boolean {
-  return entry.buffer.isDirty() || entry.unconfirmed;
+  if (entry.buffer.isDirty() || entry.unconfirmed) return true;
+  return (
+    entry.inFlightSaveRevision !== undefined && entry.inFlightSaveRevision !== entry.buffer.getRevision()
+  );
 }
 
 function isHighSurrogate(code: number): boolean {
@@ -698,6 +702,7 @@ function createDocumentDraft(
     resolvingConflict: false,
     replacingFromDisk: false,
     discarded: false,
+    inFlightSaveRevision: undefined,
     pendingOperations: 0,
     queue: Promise.resolve(),
     dispose: () => unsubscribeBuffer(),
@@ -956,6 +961,69 @@ function promoteEntryDocumentId(
   adapter.onDocumentPromoted?.(prevId, nextDocumentId);
 }
 
+function applySaveOutcome(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  entry: DocumentDraftEntry,
+  outcome: WriteOutcome,
+  savedBufferRevision: number,
+  checkpoint: ReturnType<EditorTextBuffer["captureSaveCheckpoint"]>,
+  text: string,
+  expectedRevision: string | undefined,
+  previousConflict: DocumentConflict | undefined,
+): DraftOperationResult {
+  if (entry.discarded) return { status: "skipped" };
+  if (!outcome.written) {
+    if (entry.conflict && entry.conflict !== previousConflict) {
+      if (outcome.currentRevision !== undefined) {
+        entry.missing = false;
+        entry.needsReconciliation = false;
+      }
+      return { status: "conflict", outcome };
+    }
+    return recordConflict(entry, outcome);
+  }
+
+  const nextDocumentId =
+    outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId
+      ? outcome.savedDocumentId
+      : undefined;
+  entry.revision = outcome.nextRevision;
+  entry.missing = false;
+  entry.needsReconciliation = false;
+  entry.diskBaselineText = text;
+  const shouldClearConflict =
+    entry.conflict === previousConflict ||
+    entry.conflict?.diskRevision === expectedRevision ||
+    entry.conflict?.diskRevision === outcome.nextRevision;
+  if (shouldClearConflict) {
+    entry.conflict = undefined;
+  }
+
+  if (outcome.durable === false) {
+    entry.unconfirmed = true;
+    entry.inFlightSaveRevision = undefined;
+    entry.error = {
+      operation: "save",
+      message: outcome.durabilityError ?? "Save could not be persisted durably",
+    };
+    if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
+    return nextDocumentId
+      ? { status: "saved", durable: false, documentId: entry.documentId }
+      : { status: "saved", durable: false };
+  }
+
+  entry.unconfirmed = false;
+  entry.error = undefined;
+  entry.inFlightSaveRevision = undefined;
+  entry.buffer.markClean(checkpoint);
+  if (entry.discarded) return { status: "skipped" };
+  if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
+  if (entry.discarded) return { status: "skipped" };
+  adapter.onDurableSave?.(entry.documentId, savedBufferRevision);
+  return nextDocumentId ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
+}
+
 async function persistSnapshot(
   store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
@@ -975,55 +1043,23 @@ async function persistSnapshot(
       const savedBufferRevision = entry.buffer.getRevision();
       const checkpoint = entry.buffer.captureSaveCheckpoint();
       const text = entry.buffer.materializeFullText();
-      const outcome = await adapter.saveDocument(targetId, text, expectedRevision);
-      if (entry.discarded) return { status: "skipped" };
-      if (!outcome.written) {
-        if (entry.conflict && entry.conflict !== previousConflict) {
-          if (outcome.currentRevision !== undefined) {
-            entry.missing = false;
-            entry.needsReconciliation = false;
-          }
-          return { status: "conflict", outcome };
-        }
-        return recordConflict(entry, outcome);
+      entry.inFlightSaveRevision = savedBufferRevision;
+      try {
+        const outcome = await adapter.saveDocument(targetId, text, expectedRevision);
+        return applySaveOutcome(
+          store,
+          adapter,
+          entry,
+          outcome,
+          savedBufferRevision,
+          checkpoint,
+          text,
+          expectedRevision,
+          previousConflict,
+        );
+      } finally {
+        entry.inFlightSaveRevision = undefined;
       }
-
-      const nextDocumentId =
-        outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId
-          ? outcome.savedDocumentId
-          : undefined;
-      entry.revision = outcome.nextRevision;
-      entry.missing = false;
-      entry.needsReconciliation = false;
-      entry.diskBaselineText = text;
-      const shouldClearConflict =
-        entry.conflict === previousConflict ||
-        entry.conflict?.diskRevision === expectedRevision ||
-        entry.conflict?.diskRevision === outcome.nextRevision;
-      if (shouldClearConflict) {
-        entry.conflict = undefined;
-      }
-
-      if (outcome.durable === false) {
-        entry.unconfirmed = true;
-        entry.error = {
-          operation: "save",
-          message: outcome.durabilityError ?? "Save could not be persisted durably",
-        };
-        if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
-        return nextDocumentId
-          ? { status: "saved", durable: false, documentId: entry.documentId }
-          : { status: "saved", durable: false };
-      }
-
-      entry.unconfirmed = false;
-      entry.error = undefined;
-      entry.buffer.markClean(checkpoint);
-      if (entry.discarded) return { status: "skipped" };
-      if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
-      if (entry.discarded) return { status: "skipped" };
-      adapter.onDurableSave?.(entry.documentId, savedBufferRevision);
-      return nextDocumentId ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
     },
   );
 }
@@ -1031,6 +1067,8 @@ async function persistSnapshot(
 export interface PersistDraftOptions {
   /** Autosave skips missing, conflicted, and read-only drafts; explicit save allows recreating missing drafts. */
   readonly autosave?: boolean;
+  /** Live write guard evaluated after queuing and acquiring path locks, immediately before capturing and writing. */
+  readonly canWrite?: () => boolean;
 }
 
 function canPersistEntry(entry: DocumentDraftEntry, autosave: boolean): boolean {
@@ -1050,17 +1088,20 @@ export function persistDocumentDraft(
   const store = getAdapterStore(adapter);
   const entry = store.entries.get(documentId);
   const autosave = Boolean(options?.autosave);
-  if (!entry || !canPersistEntry(entry, autosave)) {
+  const canWrite = options?.canWrite;
+  if (!entry) return Promise.resolve({ status: "skipped" });
+  const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite());
+  if (!isAllowed()) {
     return Promise.resolve({ status: "skipped" });
   }
   return enqueueOperation(store, entry, "save", async () => {
-    if (!canPersistEntry(entry, autosave)) return { status: "skipped" };
+    if (!isAllowed()) return { status: "skipped" };
     return persistSnapshot(
       store,
       adapter,
       entry,
       () => (entry.missing ? undefined : entry.revision),
-      () => canPersistEntry(entry, autosave),
+      isAllowed,
     );
   });
 }

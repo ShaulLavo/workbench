@@ -8,7 +8,6 @@ export {
   type CodeEditorAdapterProps,
   type CodeEditorCommonProps,
   type CodeEditorProps,
-  type CodeEditorSessionProps,
   type EditorRevealTarget,
   type EditorSessionAttachment,
 } from "./code-editor";
