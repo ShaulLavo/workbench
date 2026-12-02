@@ -10,12 +10,18 @@ export function normalizeTreePath(raw: string): string {
   return start === 0 && end === raw.length ? raw : raw.slice(start, end);
 }
 
+/**
+ * One entry name: non-empty, not `.` or `..`, and free of `/` and NUL. `/` is the only separator,
+ * so a backslash is an ordinary POSIX name character; hosts that need portable names refuse it
+ * themselves.
+ */
 export function isTreePathSegment(segment: string): boolean {
-  return Boolean(segment && segment !== "." && segment !== ".." && !/[\\/\0]/.test(segment));
+  return Boolean(segment && segment !== "." && segment !== ".." && !/[/\0]/.test(segment));
 }
 
+/** A project-relative path made of `isTreePathSegment` names (`""` is the root). */
 export function isTreePath(path: string): boolean {
-  return !path.startsWith("/") && !path.endsWith("/") && !/[\\\0]|\/\/|(?:^|\/)\.{1,2}(?=\/|$)/.test(path);
+  return !path.startsWith("/") && !path.endsWith("/") && !/\0|\/\/|(?:^|\/)\.{1,2}(?=\/|$)/.test(path);
 }
 
 /** Immediate parent directory path (`""` for root-level entries). */

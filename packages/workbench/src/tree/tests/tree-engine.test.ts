@@ -156,10 +156,15 @@ describe("@shaulavo/workbench-tree engine", () => {
       "src/../escape.ts",
       "src/./wrong.ts",
       "src//duplicate.ts",
+      "src/nul\0byte.ts",
       "src/back\\slash.ts",
     ]);
-    expect(index.getChildren("src")).toEqual([{ kind: "file", name: "valid.ts" }]);
-    expect(index.entryCount).toBe(2);
+    // `/` is the only separator: a literal backslash is an ordinary POSIX name character.
+    expect(index.getChildren("src")).toEqual([
+      { kind: "file", name: "back\\slash.ts" },
+      { kind: "file", name: "valid.ts" },
+    ]);
+    expect(index.entryCount).toBe(3);
   });
 
   it("coalesces indexed gaps and ignores an older resync snapshot", async () => {
