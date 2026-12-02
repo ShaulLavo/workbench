@@ -408,6 +408,10 @@ export function discardDocumentDraft(adapter: EditorDocumentAdapter, documentId:
   notifyDoc(store, documentId);
 }
 
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
 function promoteDetachedMissingDraft(
   store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
@@ -478,7 +482,7 @@ export function syncDocumentDraftFromDisk(
     return "reloaded";
   }
 
-  if (entry.hasBuffer && entry.buffer.materializeFullText() === disk.text) {
+  if (entry.hasBuffer && entry.buffer.materializeFullText() === normalizeLineEndings(disk.text)) {
     entry.revision = disk.revision;
     entry.diskBaselineText = disk.text;
     entry.languageId = disk.languageId;
@@ -493,6 +497,8 @@ export function syncDocumentDraftFromDisk(
     return "marked-clean";
   }
 
+  entry.languageId = disk.languageId;
+  entry.readOnly = disk.readOnly;
   entry.missing = false;
   entry.conflict = {
     documentId: entry.documentId,
@@ -725,13 +731,16 @@ function reuseDetachedDraft(
 ): DocumentDraftEntry {
   const detached = store.detached.get(documentId);
   store.detached.delete(documentId);
-  if (
-    detached &&
-    !doc?.recoveredDraft &&
-    !doc?.missing &&
-    doc?.revision !== undefined &&
-    detached.revision === doc.revision
-  ) {
+  const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined;
+  if (detached && !doc?.recoveredDraft && isMissing && detached.hasBuffer) {
+    detached.documentId = documentId;
+    detached.conflict = undefined;
+    detached.revision = undefined;
+    detached.diskBaselineText = undefined;
+    detached.missing = true;
+    return detached;
+  }
+  if (detached && !doc?.recoveredDraft && !isMissing && detached.revision === doc.revision) {
     detached.documentId = documentId;
     detached.conflict = undefined;
     detached.languageId = doc.languageId;
@@ -1013,7 +1022,9 @@ async function persistSnapshot(
       entry.unconfirmed = false;
       entry.error = undefined;
       entry.buffer.markClean(checkpoint);
+      if (entry.discarded) return { status: "skipped" };
       if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
+      if (entry.discarded) return { status: "skipped" };
       adapter.onDurableSave?.(entry.documentId, savedBufferRevision);
       return nextDocumentId ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
     },

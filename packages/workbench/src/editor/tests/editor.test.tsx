@@ -2814,4 +2814,120 @@ describe("@shaulavo/workbench-editor", () => {
     });
     expect(focusSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("handles reselect-before-watcher deletion, discard in checkpoint subscriber, read-only conflicts, and CRLF disk parity", async () => {
+    // 1. Reselecting a deleted background tab before watcher sync preserves its buffer for Save.
+    let missingOnDisk = false;
+    const savedTexts: string[] = [];
+    const bgAdapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () =>
+        missingOnDisk
+          ? { text: "", revision: undefined, byteLength: 0, missing: true }
+          : { text: "keep me", revision: "r1", byteLength: 7 },
+      saveDocument: async (_id, text) => {
+        savedTexts.push(text);
+        return { written: true, nextRevision: "r2" };
+      },
+    };
+    const track = trackOpenDocumentDrafts(bgAdapter);
+    track(new Set(["race.ts"]));
+    const unsubA = subscribeDocumentDraft(bgAdapter, "race.ts", () => {});
+    seedDocumentDraft(bgAdapter, "race.ts", { text: "keep me", revision: "r1", byteLength: 7 });
+    unsubA();
+    await Promise.resolve();
+
+    missingOnDisk = true;
+    const unsubB = subscribeDocumentDraft(bgAdapter, "race.ts", () => {});
+    try {
+      const loaded = await loadDocumentDraft(bgAdapter, "race.ts");
+      expect(loaded?.missing).toBe(true);
+      expect(loaded?.hasBuffer).toBe(true);
+      expect(loaded?.buffer.materializeFullText()).toBe("keep me");
+      expect(await persistDocumentDraft(bgAdapter, "race.ts")).toEqual({ status: "saved" });
+      expect(savedTexts).toEqual(["keep me"]);
+    } finally {
+      unsubB();
+      track(new Set());
+      await Promise.resolve();
+    }
+
+    // 2. Discarding inside the save-checkpoint subscriber prevents promotion and completion hooks.
+    const promoted: string[] = [];
+    const durableSaves: string[] = [];
+    const cbAdapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "a", revision: "r1", byteLength: 1 }),
+      saveDocument: async () => ({ written: true, nextRevision: "r2", savedDocumentId: "new-id.ts" }),
+      onDocumentPromoted: (from, to) => promoted.push(`${from}->${to}`),
+      onDurableSave: (id) => durableSaves.push(id),
+    };
+    const cbEntry = seedDocumentDraft(cbAdapter, "old-id.ts", { text: "a", revision: "r1", byteLength: 1 });
+    const cbSnap = cbEntry.buffer.getSnapshot();
+    cbEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(cbSnap, 0, 1)]), [
+      { from: 0, to: 1, text: "b" },
+    ]);
+    let armedDiscard = true;
+    const stopCb = subscribeDraftStore(cbAdapter, (ev) => {
+      if (armedDiscard && ev.kind === "state" && ev.documentId === "old-id.ts") {
+        armedDiscard = false;
+        discardDocumentDraft(cbAdapter, "old-id.ts");
+      }
+    });
+    try {
+      expect(await persistDocumentDraft(cbAdapter, "old-id.ts")).toEqual({ status: "skipped" });
+      expect(getDocumentDraft(cbAdapter, "new-id.ts")).toBeUndefined();
+      expect(promoted).toEqual([]);
+      expect(durableSaves).toEqual([]);
+    } finally {
+      stopCb();
+    }
+
+    // 3. Read-only metadata on conflicting disk revision blocks Keep Mine; CRLF disk text matches LF buffer.
+    const roSaves: string[] = [];
+    const syncAdapter: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "one\ntwo", revision: "r1", byteLength: 7 }),
+      saveDocument: async (id) => {
+        roSaves.push(id);
+        return { written: true, nextRevision: "r9" };
+      },
+    };
+    const crlfEntry = seedDocumentDraft(syncAdapter, "crlf.ts", {
+      text: "one\ntwo",
+      revision: "r1",
+      byteLength: 7,
+    });
+    const crlfSnap = crlfEntry.buffer.getSnapshot();
+    crlfEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(crlfSnap, 0, crlfSnap.length)]), [
+      { from: 0, to: crlfSnap.length, text: "alpha\nbeta" },
+    ]);
+    expect(
+      syncDocumentDraftFromDisk(syncAdapter, "crlf.ts", {
+        text: "alpha\r\nbeta",
+        revision: "r2",
+        byteLength: 11,
+      }),
+    ).toBe("marked-clean");
+    expect(crlfEntry.diskBaselineText).toBe("alpha\r\nbeta");
+    expect(isDraftEntryDirty(crlfEntry)).toBe(false);
+
+    const roSnap = crlfEntry.buffer.getSnapshot();
+    crlfEntry.buffer.applyEdits(createSelectionSet([createAnchorSelection(roSnap, 0, roSnap.length)]), [
+      { from: 0, to: roSnap.length, text: "local change" },
+    ]);
+    expect(
+      syncDocumentDraftFromDisk(syncAdapter, "crlf.ts", {
+        text: "locked on disk",
+        revision: "r3",
+        byteLength: 14,
+        readOnly: true,
+      }),
+    ).toBe("conflict");
+    expect(crlfEntry.readOnly).toBe(true);
+    expect(await resolveDocumentConflict(syncAdapter, "crlf.ts", crlfEntry.conflict!, "keep-mine")).toEqual({
+      status: "skipped",
+    });
+    expect(roSaves).toEqual([]);
+  });
 });
