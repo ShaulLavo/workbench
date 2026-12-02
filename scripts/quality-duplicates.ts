@@ -149,6 +149,7 @@ function isMissingGitPath(stderr: string): boolean {
 function readComparisonBaseline(cwd: string, ref: string): Record<string, number> | null {
   const result = spawnSync("git", ["show", `${ref}:.jscpd-baseline.json`], {
     cwd,
+    env: { ...process.env, LC_ALL: "C", LANGUAGE: "" },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
