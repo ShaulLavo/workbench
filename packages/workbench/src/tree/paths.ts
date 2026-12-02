@@ -97,7 +97,7 @@ export function validateEntryName(
   const trimmed = rawName.trim();
   if (!trimmed) return "empty";
   if (trimmed.includes("/")) return "slash";
-  if (trimmed === "." || trimmed === ".." || trimmed.includes("\0")) return "dot";
+  if (!isTreePathSegment(trimmed)) return "dot";
   if (trimmed !== currentName && siblingNames.has(trimmed)) return "duplicate";
   return undefined;
 }
