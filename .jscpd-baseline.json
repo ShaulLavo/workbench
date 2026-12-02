@@ -1,27 +1,5 @@
 {
   "version": 1,
-  "fingerprints": {
-    "1059729390be1e05": 1,
-    "1b3f922046d0859d": 1,
-    "2b35ac82a1d8f251": 1,
-    "493dddcb80bd84d8": 1,
-    "4e522e17c7a43ffe": 1,
-    "689c3273171948b8": 1,
-    "80a106df3188740a": 3,
-    "8179dcdb280fd7aa": 1,
-    "8404d2cc9d79e6d7": 1,
-    "c188d3f439ca76c0": 1
-  },
-  "reasons": {
-    "1059729390be1e05": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "1b3f922046d0859d": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "2b35ac82a1d8f251": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "493dddcb80bd84d8": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "4e522e17c7a43ffe": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "689c3273171948b8": "Pre-existing tree-engine.test.ts fixture; deferred while active lane PR #52 owns tree-engine.test.ts.",
-    "80a106df3188740a": "Pre-existing repeated tree-view.test.tsx drag-and-drop assertions; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "8179dcdb280fd7aa": "Pre-existing tree-engine.test.ts fixture; deferred while active lane PR #52 owns tree-engine.test.ts.",
-    "8404d2cc9d79e6d7": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx.",
-    "c188d3f439ca76c0": "Pre-existing tree-view.test.tsx drag/rename fixture; deferred while active lane PR #52 owns tree-view.test.tsx."
-  }
+  "fingerprints": {},
+  "reasons": {}
 }
