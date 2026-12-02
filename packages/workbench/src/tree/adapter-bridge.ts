@@ -189,6 +189,10 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
       lazyDirs.delete(subDir);
       staleDirs.delete(subDir);
     }
+    for (const staleDir of staleDirs) {
+      if (staleDir === "" || staleDir === parentDir || !staleDir.startsWith(prefix)) continue;
+      if (isDirectoryConfirmedAbsent(staleDir)) staleDirs.delete(staleDir);
+    }
   }
 
   function publishLazyState(dir: string, slot: LazyDirectory, state: DirectoryLoadState): void {
@@ -298,6 +302,7 @@ function connectAdapter(model: FileTreeModel, adapter: FileTreeSourceAdapter): B
     const chain = [""].concat(ancestorsOf(dir));
     for (const anc of chain) {
       if (disposed) return false;
+      if (anc !== "" && model.index.getConfirmedKind(anc) !== "directory") return false;
       if (!staleDirs.has(anc)) continue;
       await ensureDirectoryLoaded(anc, { force: true });
       if (disposed || staleDirs.has(anc)) return false;

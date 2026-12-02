@@ -22,7 +22,7 @@ import {
   type RawTreeEntry,
   type TreeMutationItem,
 } from "./index-store.js";
-import { ancestorsOf, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
+import { ancestorsOf, compareDirEntries, isInside, joinPath, isSameOrInside, parentOf } from "./paths.js";
 
 export type TreeDraft =
   | { readonly mode: "create"; readonly kind: EntryKind; readonly parent: string }
@@ -155,8 +155,20 @@ function compactDirectoryChain(
 }
 
 function childrenForFilter(index: FileTreeIndex, filterIndex: FileTreeIndex | null | undefined, dir: string) {
-  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return index.getChildren(dir);
-  return filterIndex.getChildren(dir);
+  const primary = index.getChildren(dir);
+  if (!filterIndex || index.getDirectoryLoadState(dir).status === "loaded") return primary;
+  const fresh = filterIndex.getChildren(dir);
+  // A file-only listFiles() cannot tell whether an omitted directory is empty or deleted,
+  // so keep retained directory entries while letting fresh filterIndex replace all files.
+  const retainedDirs = primary.filter((entry) => entry.kind === "directory");
+  if (retainedDirs.length === 0) return fresh;
+  if (fresh.length === 0) return retainedDirs;
+  const seen = new Set(fresh.map((entry) => entry.name));
+  const merged = fresh.slice();
+  for (const entry of retainedDirs) {
+    if (!seen.has(entry.name)) merged.push(entry);
+  }
+  return merged.sort(compareDirEntries);
 }
 
 function computeFilterSets(

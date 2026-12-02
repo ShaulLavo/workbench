@@ -314,14 +314,27 @@ function applyMutationToLayer(layer: MutableLayer, mutation: TreeMutationItem): 
   const to = normalizeTreePath(mutation.to);
   if (!isValidMove(from, to)) return;
   const subtree = collectSubtreeFromLayer(layer, from);
+  const loadedRelDirs = new Set<string>();
+  for (const item of subtree) {
+    if (item.kind !== "directory") continue;
+    const srcPath = item.rel ? `${from}/${item.rel}` : from;
+    if (layer.loaded.has(srcPath)) loadedRelDirs.add(item.rel);
+  }
+  const sourceWasLoaded = layer.loaded.has(from);
   if (mutation.kind === "move") deleteSubtreeInLayer(layer, from);
   if (subtree.length === 0) {
-    if (mutation.kind === "duplicate" || !layer.kinds.has(to))
+    if (mutation.kind === "duplicate" || !layer.kinds.has(to)) {
       createPathInLayer(layer, to, mutation.entryKind);
+      if (mutation.entryKind === "directory" && !sourceWasLoaded) layer.loaded.delete(to);
+    }
     return;
   }
   for (const item of subtree) {
-    createPathInLayer(layer, item.rel ? `${to}/${item.rel}` : to, item.kind);
+    const destPath = item.rel ? `${to}/${item.rel}` : to;
+    createPathInLayer(layer, destPath, item.kind);
+    if (item.kind === "directory" && !loadedRelDirs.has(item.rel)) {
+      layer.loaded.delete(destPath);
+    }
   }
 }
 
@@ -479,6 +492,25 @@ function moveSubtreeInLayerPreservingLoaded(
     const savedState = savedLazyStates.get(item.rel);
     if (savedState) lazyStates.set(destPath, savedState);
   }
+}
+
+function applyCommittedLazyOperations(
+  layer: MutableLayer,
+  lazyStates: Map<string, DirectoryLoadState>,
+  operations: readonly LazyInvalidationOperation[],
+): void {
+  if (operations.length === 0) return;
+  batchChildren(layer, (batch) => {
+    for (const op of operations) {
+      if (op.kind === "move") {
+        moveSubtreeInLayerPreservingLoaded(batch, lazyStates, op.from, op.to);
+        continue;
+      }
+      if (op.kind !== "remove") continue;
+      deleteSubtreeInLayer(batch, op.path);
+      deleteLazyStatesUnder(lazyStates, op.path);
+    }
+  });
 }
 
 /**
@@ -815,15 +847,7 @@ export class FileTreeIndex {
   ): void {
     this.confirmPendingItems(event.operationId, operations, matchesLazyItem);
     const layer = this.ensureConfirmedMutable();
-    batchChildren(layer, (batch) => {
-      for (const op of operations) {
-        if (op.kind === "move") moveSubtreeInLayerPreservingLoaded(batch, this.lazyStates, op.from, op.to);
-        if (op.kind === "remove") {
-          deleteSubtreeInLayer(batch, op.path);
-          deleteLazyStatesUnder(this.lazyStates, op.path);
-        }
-      }
-    });
+    applyCommittedLazyOperations(layer, this.lazyStates, operations);
     if (event.reset) {
       this.lazyStates.clear();
       layer.loaded.clear();
