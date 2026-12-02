@@ -131,7 +131,7 @@
         "@singapore-editor/lsp": "0.2.15",
         "@singapore-editor/markdown": "0.2.17",
         "@singapore-editor/react": "0.2.17",
-        "ghostty-webgpu": "0.3.37",
+        "ghostty-webgpu": "0.3.38",
         "react": "^19.2.0",
         "react-dom": "^19.2.0",
       },
@@ -178,7 +178,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
-    "ghostty-webgpu": "0.3.37",
+    "ghostty-webgpu": "0.3.38",
     "happy-dom": "20.14.5",
     "oxc-transform-react": "0.151.0",
     "oxfmt": "0.70.0",
@@ -691,7 +691,7 @@
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
 
-    "ghostty-webgpu": ["ghostty-webgpu@0.3.37", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-PH+iihCziGB13iBCcgJlRG+9xioMsUqFulOafZnUjWz6XMwCl9CG+uD2bN4egjduYS4ACUOeQieFR/cANWyt3g=="],
+    "ghostty-webgpu": ["ghostty-webgpu@0.3.38", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-/f+QgTF57FVyOZ+OcPhjhmGeVGoza08h2sqa21CpyBkUF/U7g93oX9AWx5KttkDKqHy/QdAzYhkPhr6aJTplrw=="],
 
     "graceful-fs": ["graceful-fs@4.2.12", "", {}, "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="],
 

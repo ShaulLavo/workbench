@@ -1274,6 +1274,49 @@ function commitStoreRename(
   return { renamed, displaced };
 }
 
+async function drainOverlappingOps(
+  store: AdapterDraftStore,
+  roots: readonly string[],
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  while (true) {
+    const inFlight: Promise<void>[] = [];
+    for (const op of store.inFlightOps) {
+      if (anyRootOverlaps(roots, op.getPath())) inFlight.push(op.done);
+    }
+    if (inFlight.length === 0) return;
+    // oxlint-disable-next-line no-await-in-loop -- drain all overlapping active saves, Keep Mine, and loads
+    await settledOrAborted(inFlight, signal);
+  }
+}
+
+/** Settles when every `waits` entry settles, or rejects as soon as `signal` aborts; leaves no listener. */
+function settledOrAborted(waits: readonly Promise<void>[], signal: AbortSignal | undefined): Promise<void> {
+  const settled = Promise.allSettled(waits).then(() => undefined);
+  if (!signal) return settled;
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void settled.then(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    });
+  });
+}
+
+export interface LockDocumentPathsOptions {
+  /**
+   * Abandons the acquisition. Aborting while overlapping locks are held rejects without reserving
+   * anything; aborting while overlapping operations drain removes the reservation and wakes its
+   * waiters. Once the handle is returned, the caller owns it and must `release()` it.
+   */
+  readonly signal?: AbortSignal;
+}
+
 /**
  * Acquires an exclusive prefix lock over `roots`, serializing overlapping moves, saves, Keep Mine,
  * and document loads. Queued saves and Keep Mine operations follow renamed entries dynamically.
@@ -1281,7 +1324,10 @@ function commitStoreRename(
 export async function lockDocumentPaths(
   adapter: EditorDocumentAdapter,
   roots: readonly string[],
+  options: LockDocumentPathsOptions = {},
 ): Promise<DocumentMoveLockHandle> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const store = getAdapterStore(adapter);
   const normalized = roots.map(normalizeLockPath);
 
@@ -1292,21 +1338,21 @@ export async function lockDocumentPaths(
     }
     if (blockingLocks.length === 0) break;
     // oxlint-disable-next-line no-await-in-loop -- serialize overlapping moves strictly
-    await Promise.all(blockingLocks);
+    await settledOrAborted(blockingLocks, signal);
   }
+  signal?.throwIfAborted();
 
   const { promise: done, resolve } = Promise.withResolvers<void>();
   const myLock: ActivePathLock = { roots: normalized, done, resolve };
   store.activeLocks.add(myLock);
 
-  while (true) {
-    const inFlight: Promise<void>[] = [];
-    for (const op of store.inFlightOps) {
-      if (anyRootOverlaps(normalized, op.getPath())) inFlight.push(op.done);
-    }
-    if (inFlight.length === 0) break;
-    // oxlint-disable-next-line no-await-in-loop -- drain all overlapping active saves, Keep Mine, and loads
-    await Promise.allSettled(inFlight);
+  try {
+    await drainOverlappingOps(store, normalized, signal);
+    signal?.throwIfAborted();
+  } catch (error) {
+    store.activeLocks.delete(myLock);
+    resolve();
+    throw error;
   }
 
   let released = false;

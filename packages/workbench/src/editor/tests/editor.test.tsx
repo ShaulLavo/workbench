@@ -2115,6 +2115,54 @@ describe("@shaulavo/workbench-editor", () => {
     }
   });
 
+  it("an aborted move-lock acquisition reserves nothing and lets queued work proceed", async () => {
+    let finishSave: (() => void) | undefined;
+    const adapter: EditorDocumentAdapter = {
+      getConflict: () => ({ getSnapshot: () => undefined, subscribe: () => () => {} }),
+      loadDocument: async () => undefined,
+      saveDocument: (_id, _text, _expected) =>
+        new Promise((resolve) => {
+          finishSave = () => resolve({ written: true, nextRevision: "v2" });
+        }),
+    };
+    const stop = subscribeDocumentDraft(adapter, "a/file", () => {});
+    try {
+      // Abort while an overlapping lock is held: rejects, and the holder's release leaves nothing behind.
+      const held = await lockDocumentPaths(adapter, ["a"]);
+      const waiting = new AbortController();
+      const abandoned = lockDocumentPaths(adapter, ["a", "b"], { signal: waiting.signal });
+      waiting.abort(new Error("revoked"));
+      await expect(abandoned).rejects.toThrow("revoked");
+      held.release();
+      (await lockDocumentPaths(adapter, ["b"])).release();
+
+      // Abort while draining an in-flight save: the reservation goes away and a later lock is granted.
+      const draft = seedDocumentDraft(adapter, "a/file", { text: "alpha", revision: "v1", byteLength: 5 });
+      replaceDraft(draft, "alpha edited");
+      const saving = persistDocumentDraft(adapter, "a/file");
+      await Promise.resolve();
+      await Promise.resolve();
+      const draining = new AbortController();
+      const reserved = lockDocumentPaths(adapter, ["a"], { signal: draining.signal });
+      await Promise.resolve();
+      // Queued behind the reservation, so only the abort's wakeup lets it proceed.
+      const next = lockDocumentPaths(adapter, ["a"]);
+      draining.abort(new Error("revoked"));
+      await expect(reserved).rejects.toThrow("revoked");
+      finishSave?.();
+      await expect(saving).resolves.toEqual({ status: "saved" });
+      (await next).release();
+
+      // An already-aborted signal rejects before anything is reserved.
+      await expect(
+        lockDocumentPaths(adapter, ["a"], { signal: AbortSignal.abort(new Error("gone")) }),
+      ).rejects.toThrow("gone");
+      (await lockDocumentPaths(adapter, ["a"])).release();
+    } finally {
+      stop();
+    }
+  });
+
   it("rechecks autosave eligibility after move locks and blocks saves on read-error reconciliation", async () => {
     const savedCalls: Array<readonly [string, string | undefined]> = [];
     const adapter: EditorDocumentAdapter = {

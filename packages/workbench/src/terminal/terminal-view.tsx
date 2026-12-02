@@ -141,6 +141,8 @@ export interface TerminalHotkeyBindingOptions {
   readonly hotkeys: HotkeyAdapter | undefined;
   readonly getScreenReader: () => boolean;
   readonly getOnError: () => ((cause: unknown, operation: string) => void) | undefined;
+  /** Replaces Ghostty's built-in scrollback clear on the clear key (skipped on the alternate screen). */
+  readonly clear?: () => void;
 }
 
 /** Attaches hosted or standalone Ghostty hotkeys with live screen-reader and error forwarding. */
@@ -167,12 +169,14 @@ export function attachConfiguredTerminalHotkeys(
         platform: detectPlatform(),
         screenReaderMode,
         onError,
+        clear: options.clear,
       })
     : attachTerminalHotkeys(terminal, {
         mode: "standalone",
         platform: detectPlatform(),
         screenReaderMode,
         onError,
+        clear: options.clear,
       });
   return () => conn.dispose();
 }
@@ -657,13 +661,16 @@ export function TerminalView({
       hotkeys: propsRef.current.hotkeys,
       getScreenReader: () => propsRef.current.screenReader,
       getOnError: () => propsRef.current.onHotkeyError,
+      // With `onClear`, the clear key takes the same path as the context menu's "Clear terminal".
+      clear: propsRef.current.onClear ? handleMenuClear : undefined,
     });
   }
 
+  const hasOnClear = onClear !== undefined;
   useLayoutEffect(() => {
     const terminal = terminalRef.current;
     if (terminal) syncHotkeys(terminal);
-  }, [hotkeys]);
+  }, [hotkeys, hasOnClear]);
 
   // Run teardown during layout cleanup while `host` is still connected with live dimensions and
   // `propsRef.current` still holds the outgoing session's callbacks.

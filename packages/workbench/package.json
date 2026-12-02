@@ -160,7 +160,7 @@
     "@singapore-editor/lsp": "0.2.15",
     "@singapore-editor/markdown": "0.2.17",
     "@singapore-editor/react": "0.2.17",
-    "ghostty-webgpu": "0.3.37",
+    "ghostty-webgpu": "0.3.38",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

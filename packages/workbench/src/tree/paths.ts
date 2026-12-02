@@ -10,12 +10,18 @@ export function normalizeTreePath(raw: string): string {
   return start === 0 && end === raw.length ? raw : raw.slice(start, end);
 }
 
+/**
+ * One entry name: non-empty, not `.` or `..`, and free of `/` and NUL. `/` is the only separator,
+ * so a backslash is an ordinary POSIX name character; hosts that need portable names refuse it
+ * themselves.
+ */
 export function isTreePathSegment(segment: string): boolean {
-  return Boolean(segment && segment !== "." && segment !== ".." && !/[\\/\0]/.test(segment));
+  return Boolean(segment && segment !== "." && segment !== ".." && !/[/\0]/.test(segment));
 }
 
+/** A project-relative path made of `isTreePathSegment` names (`""` is the root). */
 export function isTreePath(path: string): boolean {
-  return !path.startsWith("/") && !path.endsWith("/") && !/[\\\0]|\/\/|(?:^|\/)\.{1,2}(?=\/|$)/.test(path);
+  return !path.startsWith("/") && !path.endsWith("/") && !/\0|\/\/|(?:^|\/)\.{1,2}(?=\/|$)/.test(path);
 }
 
 /** Immediate parent directory path (`""` for root-level entries). */
@@ -82,7 +88,7 @@ export function renameSelection(name: string): readonly [number, number] {
 
 export type EntryNameProblem = "empty" | "slash" | "dot" | "duplicate";
 
-/** Validates an inline create/rename entry name against path-safety rules and sibling collisions. */
+/** Validates an inline create/rename entry name with the `isTreePathSegment` rule plus sibling collisions. */
 export function validateEntryName(
   rawName: string,
   siblingNames: ReadonlySet<string>,
@@ -90,8 +96,8 @@ export function validateEntryName(
 ): EntryNameProblem | undefined {
   const trimmed = rawName.trim();
   if (!trimmed) return "empty";
-  if (trimmed.includes("/") || trimmed.includes("\\")) return "slash";
-  if (trimmed === "." || trimmed === "..") return "dot";
+  if (trimmed.includes("/")) return "slash";
+  if (!isTreePathSegment(trimmed)) return "dot";
   if (trimmed !== currentName && siblingNames.has(trimmed)) return "duplicate";
   return undefined;
 }

@@ -931,13 +931,14 @@ describe("@shaulavo/workbench-tree React view", () => {
     expect(draftInput).not.toBeNull();
     await act(async () => {
       if (draftInput) {
-        draftInput.value = "c.ts";
+        draftInput.value = "c\\d.ts";
         draftInput.dispatchEvent(new Event("input", { bubbles: true }));
         draftInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       }
       await Promise.resolve();
     });
-    expect(onCreate).toHaveBeenCalledWith("src", "file", "c.ts");
+    // A backslash is an ordinary name character, as in listings.
+    expect(onCreate).toHaveBeenCalledWith("src", "file", "c\\d.ts");
 
     // Imperative startRename -> delegates to onRename
     act(() => {
@@ -946,13 +947,13 @@ describe("@shaulavo/workbench-tree React view", () => {
     const renameInput = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]');
     await act(async () => {
       if (renameInput) {
-        renameInput.value = "NOTES.md";
+        renameInput.value = "NOTES\\v2.md";
         renameInput.dispatchEvent(new Event("input", { bubbles: true }));
         renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       }
       await Promise.resolve();
     });
-    expect(onRename).toHaveBeenCalledWith("README.md", "NOTES.md");
+    expect(onRename).toHaveBeenCalledWith("README.md", "NOTES\\v2.md");
 
     // Cmd+A selects all, collapseAll collapses expanded folders, replacePreparedInput swaps O(1)
     act(() => {

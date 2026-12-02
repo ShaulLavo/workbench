@@ -1107,6 +1107,83 @@ describe("@shaulavo/workbench-terminal", () => {
     }
   });
 
+  it("routes the clear key to the host clear, except on the alternate screen", async () => {
+    const host = document.createElement("div");
+    host.tabIndex = 0;
+    document.body.appendChild(host);
+    host.focus();
+    let claimKey: ((input: { readonly type: "key"; readonly event: KeyboardEvent }) => string) | undefined;
+    const inputModes = { alternateScreen: false };
+    const write = vi.fn();
+    const fakeTerminal = {
+      element: host,
+      lifecycle: "open",
+      pendingWriteBytes: 0,
+      appearance: { font: { size: 13 } },
+      inputModes,
+      write,
+      writeAndReadGeometry: () => ({ cursor: { x: 0, y: 3 } }),
+      clearSelection: () => {},
+      getSelection: () => undefined,
+      connectInput: (handler: (input: { readonly type: "key"; readonly event: KeyboardEvent }) => string) => {
+        claimKey = handler;
+        const abort = new AbortController();
+        return { signal: abort.signal, dispose: () => abort.abort() };
+      },
+      on: () => ({ dispose: () => {} }),
+      sendGeneratedInput: vi.fn(),
+    } as unknown as Terminal;
+    const dispatcher = createBrowserDispatcher({
+      root: host,
+      platform: "linux",
+      keymap: [{ keys: "Ctrl+Shift+K", command: "terminal.clear", context: "Terminal" }],
+    });
+    const parent = dispatcher.createNode({ parent: null });
+    const hotkeys: HotkeyAdapter = {
+      registerCommands: () => () => {},
+      getBindings: () => [],
+      formatHint: () => undefined,
+      isTextEntryTarget: () => false,
+      getTerminalParentScope: () => ({ dispatcher, parent }),
+    };
+    const clear = vi.fn();
+    const pressClear = () => {
+      const event = new KeyboardEvent("keydown", {
+        key: "K",
+        code: "KeyK",
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      host.dispatchEvent(event);
+      claimKey?.({ type: "key", event });
+    };
+    const dispose = attachConfiguredTerminalHotkeys(fakeTerminal, {
+      hotkeys,
+      getScreenReader: () => false,
+      getOnError: () => undefined,
+      clear,
+    });
+    try {
+      host.focus();
+      pressClear();
+      await flushMicrotasks();
+      expect(clear).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+
+      inputModes.alternateScreen = true;
+      pressClear();
+      await flushMicrotasks();
+      expect(clear).toHaveBeenCalledOnce();
+    } finally {
+      dispose?.();
+      parent.remove();
+      dispatcher.dispose();
+      host.remove();
+    }
+  });
+
   it("delivers onPasteFailed with sessionId and suppresses late rejections after keepAlive tab switch", async () => {
     const originalClipboard = navigator.clipboard;
     const frameListeners = new Set<() => void>();
