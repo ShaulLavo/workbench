@@ -89,7 +89,9 @@ test("isolates pending workspace switches and revalidates clean files on tab sel
   await stylesTab.click();
   await page.getByTestId("editor-delete-disk").click();
   await appTab.click();
-  await expect(editor).toHaveAttribute("data-status", "missing");
+  await expect(editor).toHaveAttribute("data-status", "ready");
+  await expect(editor.getByTestId("wb-editor-missing-draft-bar")).toBeVisible();
+  await expect(editor).toContainText("changedOnDisk");
   await expect(editor).not.toContainText("secondWorkspace");
 
   await page.getByTestId("editor-switch-workspace").click();
