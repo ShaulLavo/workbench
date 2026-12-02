@@ -30,7 +30,7 @@ import type { EditorPlugin } from "@singapore-editor/dom";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { CodeEditor } from "../code-editor";
 import type { GroupDropEdge } from "./model";
-import { useOpenDocumentDrafts } from "./use-open-drafts";
+import { useDocumentFocusRequest, useOpenDocumentDrafts } from "./use-open-drafts";
 
 export interface EditorGroupLayoutProps {
   readonly documents: EditorDocumentAdapter;
@@ -133,23 +133,10 @@ function GroupEdgeDropTarget({
   );
 }
 
-interface LeafGroupProps {
+interface LeafGroupProps extends Omit<EditorGroupLayoutProps, "className"> {
   readonly group: EditorGroupNode;
   readonly activeGroupId: GroupId;
   readonly isDraggingTab: boolean;
-  readonly documents: EditorDocumentAdapter;
-  readonly groups: EditorGroupAdapter;
-  readonly themeVersion?: ThemeVersionSource;
-  readonly fontSize?: number;
-  readonly lineHeight?: number;
-  readonly wordWrap?: boolean;
-  readonly highlighting?: false | HighlightingService;
-  readonly highlightingTheme?: HighlightingThemeSource;
-  readonly extraPlugins?: readonly EditorPlugin[];
-  readonly renderTabActions?: (group: EditorGroupNode) => ReactNode;
-  readonly renderGroupOverlay?: (group: EditorGroupNode) => ReactNode;
-  readonly onDirtyChange?: (documentId: string, dirty: boolean) => void;
-  readonly onSave?: (documentId: string) => void;
 }
 
 function EditorGroupPane({
@@ -174,14 +161,7 @@ function EditorGroupPane({
     id: `group:${group.id}`,
     data: { kind: "group-body", groupId: group.id },
   });
-  const [focusRequest, setFocusRequest] = useState<{
-    readonly documents: EditorDocumentAdapter;
-    readonly decision: ActivationFocusDecision | undefined;
-    readonly seq: number;
-  }>({ documents, decision: undefined, seq: 0 });
-  if (focusRequest.documents !== documents) {
-    setFocusRequest({ documents, decision: undefined, seq: 0 });
-  }
+  const [focusRequest, setFocusRequest] = useDocumentFocusRequest(documents);
 
   const selectedTab = group.tabs.find((t) => t.id === group.selectedTabId) ?? group.tabs[0] ?? null;
   const sortableIds = group.tabs.map((tab) => `tab:${group.id}:${tab.id}`);

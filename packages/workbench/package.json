@@ -132,7 +132,6 @@
     "@singapore-editor/highlighting": "catalog:",
     "@singapore-editor/lsp": "catalog:",
     "@singapore-editor/markdown": "catalog:",
-    "@singapore-editor/plugin-ui": "catalog:",
     "@singapore-editor/react": "catalog:",
     "@tanstack/react-virtual": "catalog:",
     "@types/react": "catalog:",
@@ -160,7 +159,6 @@
     "@singapore-editor/highlighting": "0.2.21",
     "@singapore-editor/lsp": "0.2.15",
     "@singapore-editor/markdown": "0.2.17",
-    "@singapore-editor/plugin-ui": "0.2.17",
     "@singapore-editor/react": "0.2.17",
     "ghostty-webgpu": "0.3.37",
     "react": "^19.2.0",
@@ -201,9 +199,6 @@
       "optional": true
     },
     "@singapore-editor/markdown": {
-      "optional": true
-    },
-    "@singapore-editor/plugin-ui": {
       "optional": true
     },
     "@singapore-editor/react": {

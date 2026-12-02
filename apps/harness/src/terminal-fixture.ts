@@ -1,29 +1,12 @@
-import type {
-  Subscribable,
-  TerminalAdapter,
-  TerminalSavedScroll,
-  TerminalSessionInfo,
-  TerminalStreamEvent,
+import {
+  createSubscribable,
+  type Subscribable,
+  type TerminalAdapter,
+  type TerminalSavedScroll,
+  type TerminalSessionInfo,
+  type TerminalStreamEvent,
 } from "@shaulavo/workbench/core";
 import type { TerminalThemeInput } from "@shaulavo/workbench/terminal";
-
-function createSubscribable<T>(initial: T): Subscribable<T> & { set(next: T): void } {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: () => value,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next: T) {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
 
 export interface HarnessTerminalBundle {
   readonly adapter: TerminalAdapter;

@@ -1,6 +1,6 @@
 export const MI_CODE_UNITS = 1_048_576;
 export const DEFAULT_MAX_ANALYSIS_BYTES = 2 * MI_CODE_UNITS;
-export const DEFAULT_MAX_MINIMAP_BYTES = MI_CODE_UNITS;
+export const DEFAULT_MAX_MINIMAP_BYTES = 1 * MI_CODE_UNITS;
 
 export interface DocumentFeatureTierResult {
   readonly analysisAllowed: boolean;

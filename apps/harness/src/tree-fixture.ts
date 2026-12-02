@@ -196,6 +196,18 @@ function get50kPrepared(): PreparedFileTreeInput {
   return cached50kPrepared;
 }
 
+const READ_ONLY_FS_OPS: Pick<
+  FileSystemAdapter,
+  "listFiles" | "readText" | "createFile" | "createDirectory" | "move" | "remove"
+> = {
+  listFiles: async () => [],
+  readText: async (path) => `// ${path}\n`,
+  createFile: async () => {},
+  createDirectory: async () => {},
+  move: async () => ({ status: "completed" }),
+  remove: async () => {},
+};
+
 /** 50,000-path prepared tree fixture verifying smooth windowing and sticky ancestor headers. */
 export function create50kScaleTree(): HarnessTreeBundle {
   const prepared = get50kPrepared();
@@ -213,12 +225,7 @@ export function create50kScaleTree(): HarnessTreeBundle {
   const adapter: FileSystemAdapter = {
     workspaceId: "harness-50k",
     writable: createSubscribable(false),
-    listFiles: async () => [],
-    readText: async (path) => `// ${path}\n`,
-    createFile: async () => {},
-    createDirectory: async () => {},
-    move: async () => ({ status: "completed" }),
-    remove: async () => {},
+    ...READ_ONLY_FS_OPS,
   };
   return { model, adapter, entryCountLabel: "50,000 files" };
 }
@@ -273,12 +280,7 @@ export function createLazyDemoTree(): HarnessTreeBundle {
       },
       subscribeInvalidation: () => () => {},
     },
-    listFiles: async () => [],
-    readText: async (path) => `// ${path}\n`,
-    createFile: async () => {},
-    createDirectory: async () => {},
-    move: async () => ({ status: "completed" }),
-    remove: async () => {},
+    ...READ_ONLY_FS_OPS,
   };
 
   const model = new FileTreeModel({ initialExpanded: ["remote-logs"] });
