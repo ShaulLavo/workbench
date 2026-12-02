@@ -96,7 +96,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     }
     return { kind: "move", moves: [{ from, to, entryKind }] };
   }
-
   function remove(path: string, identity?: string): OptimisticTreeMutation {
     if (identity !== undefined && identities.get(path) !== identity) {
       throw new Error(`${path} changed since it was selected for deletion`);
@@ -107,7 +106,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     for (const key of identities.keys()) if (key === path || key.startsWith(prefix)) identities.delete(key);
     return { kind: "delete", path };
   }
-
   const fs: FileSystemAdapter = {
     workspaceId: "vibe-builder",
     writable: createSubscribable(true),
@@ -144,7 +142,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     },
     indexed: tree.indexed,
   };
-
   const noConflict = createSubscribable<DocumentConflict | undefined>(undefined);
   const documents: EditorDocumentAdapter = {
     getConflict: () => noConflict,
@@ -166,7 +163,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       return { written: true, nextRevision: String(rev) };
     },
   };
-
   const groupsState = createSubscribable<EditorGroupsSnapshot>({
     activeGroupId: "main",
     root: {
@@ -197,7 +193,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     pinTab: () => undefined,
     placeTab: () => undefined,
   };
-
   const termListeners = new Set<(event: TerminalStreamEvent) => void>();
   const sessions = createSubscribable<readonly TerminalSessionInfo[]>([
     { id: "sandbox-1", title: "sandbox", status: "running" },
@@ -226,7 +221,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       };
     },
   };
-
   const reloadListeners = new Set<() => void>();
   const frameUrl = (port: number, path: string): string =>
     `/remote-preview.html?port=${port}&path=${encodeURIComponent(path)}`;
@@ -241,7 +235,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
       createBridgelessPreviewController({ frame, port, initialPath: o?.initialPath, frameUrl, onEvent }),
     onReloadNeeded: (fn) => (reloadListeners.add(fn), () => void reloadListeners.delete(fn)),
   };
-
   const geometry = createSubscribable<GlobalPaneGeometry>({
     ...DEFAULT_PANE_GEOMETRY,
     explorerWidthPx: 220,
@@ -256,7 +249,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     mobileActivePane: mobilePane,
     setMobileActivePane: mobilePane.set,
   };
-
   const messages = createSubscribable<readonly AgentMessage[]>([
     {
       id: "welcome",
@@ -275,7 +267,6 @@ export function createVibeBuilderBackend(): VibeBuilderBackend {
     { id: "fix", name: "fix", description: "Fix diagnostics", insertText: "Fix issues in " },
     { id: "deploy", name: "deploy", description: "Refresh preview", insertText: "Deploy preview for " },
   ];
-
   return {
     fs,
     documents,
