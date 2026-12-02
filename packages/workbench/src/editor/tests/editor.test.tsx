@@ -2877,10 +2877,53 @@ describe("@shaulavo/workbench-editor", () => {
     expect(getDirtyDocumentSnapshots(adapter)).toEqual([
       expect.objectContaining({ documentId: "undo-inflight.ts", text: "a" }),
     ]);
+
+    // Undoing and redoing back to the saved snapshot before completion must report clean inside onDurableSave and subscribers.
+    const write2Started = Promise.withResolvers<void>();
+    const releaseWrite2 = Promise.withResolvers<void>();
+    const dirtyAtDurableSave: boolean[] = [];
+    const dirtyAtNotify: boolean[] = [];
+    const adapter2: EditorDocumentAdapter = {
+      getConflict: () => createSubscribable(undefined),
+      loadDocument: async () => ({ text: "a", revision: "r1", byteLength: 1 }),
+      async saveDocument() {
+        write2Started.resolve();
+        await releaseWrite2.promise;
+        return { written: true as const, nextRevision: "r2" };
+      },
+      onDurableSave() {
+        dirtyAtDurableSave.push(isDraftEntryDirty(entry2));
+      },
+    };
+    const entry2 = seedDocumentDraft(adapter2, "undo-redo-inflight.ts", {
+      text: "a",
+      revision: "r1",
+      byteLength: 1,
+    });
+    const stopSub = subscribeDocumentDraft(adapter2, "undo-redo-inflight.ts", () => {
+      dirtyAtNotify.push(isDraftEntryDirty(entry2));
+    });
+    const snap2 = entry2.buffer.getSnapshot();
+    entry2.buffer.applyEdits(createSelectionSet([createAnchorSelection(snap2, 1, 1)]), [
+      { from: 1, to: 1, text: "b" },
+    ]);
+    const pendingSave2 = persistDocumentDraft(adapter2, "undo-redo-inflight.ts");
+    await write2Started.promise;
+    entry2.buffer.undo();
+    entry2.buffer.redo();
+    dirtyAtNotify.length = 0;
+    releaseWrite2.resolve();
+    expect(await pendingSave2).toEqual({ status: "saved" });
+    expect(dirtyAtDurableSave).toEqual([false]);
+    expect(dirtyAtNotify.every((dirty) => dirty === false)).toBe(true);
+    expect(isDraftEntryDirty(entry2)).toBe(false);
+    expect(getDirtyDocumentSnapshots(adapter2)).toEqual([]);
+    stopSub();
   });
 
   it("re-evaluates persistDocumentDraft canWrite after queuing and path lock release", async () => {
     const writes: string[] = [];
+    let canWriteCalls = 0;
     const adapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable(undefined),
       loadDocument: async () => ({ text: "base", revision: "r1", byteLength: 4 }),
@@ -2904,13 +2947,23 @@ describe("@shaulavo/workbench-editor", () => {
     const lock = await lockDocumentPaths(adapter, ["src"]);
     const queued = persistDocumentDraft(adapter, "src/locked.ts", {
       autosave: true,
-      canWrite: () => autosaveEnabled,
+      canWrite: () => {
+        canWriteCalls += 1;
+        return autosaveEnabled;
+      },
     });
+
+    // Advance microtasks so the queued save passes its pre-lock check and blocks on lockDocumentPaths.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(canWriteCalls).toBe(2);
+    expect(writes).toEqual([]);
 
     autosaveEnabled = false;
     lock.release();
 
     expect(await queued).toEqual({ status: "skipped" });
+    expect(canWriteCalls).toBe(3);
     expect(writes).toEqual([]);
   });
 

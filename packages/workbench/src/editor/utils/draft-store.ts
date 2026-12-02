@@ -1002,6 +1002,7 @@ function applySaveOutcome(
 
   if (outcome.durable === false) {
     entry.unconfirmed = true;
+    entry.inFlightSaveRevision = undefined;
     entry.error = {
       operation: "save",
       message: outcome.durabilityError ?? "Save could not be persisted durably",
@@ -1014,6 +1015,7 @@ function applySaveOutcome(
 
   entry.unconfirmed = false;
   entry.error = undefined;
+  entry.inFlightSaveRevision = undefined;
   entry.buffer.markClean(checkpoint);
   if (entry.discarded) return { status: "skipped" };
   if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
