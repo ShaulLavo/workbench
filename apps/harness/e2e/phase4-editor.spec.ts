@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
+import { expect } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness, test } from "./harness";
 
 test("saves the shared buffer from both copies of an editor tab", async ({ page }, testInfo) => {
   test.skip(isTouchProject(testInfo), "Split panes require desktop layout");

@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
+import { expect } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness, test } from "./harness";
 
 for (const host of HARNESS_HOSTS) {
   test(`terminal-theme-and-replay on ${host.name}`, async ({ page }, testInfo) => {

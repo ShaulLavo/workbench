@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { FILE_ICON_GLYPHS } from "@shaulavo/workbench/icons/core";
+import { test } from "./harness";
 
 interface InvisibleShapeFinding {
   readonly name: string;

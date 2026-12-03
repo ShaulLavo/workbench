@@ -1,4 +1,53 @@
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import { test as base, expect, type Page, type Request, type TestInfo } from "@playwright/test";
+
+const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
+
+type FailedRequest = Pick<Request, "failure" | "url">;
+
+/** The parts of a browser context the network-change guard listens to and closes. */
+export interface GuardedContext {
+  on(event: "requestfailed", listener: (request: FailedRequest) => void): unknown;
+  off(event: "requestfailed", listener: (request: FailedRequest) => void): unknown;
+  close(options: { reason: string }): Promise<void>;
+}
+
+function networkChangedMessage(url: string): string {
+  return [
+    `Chromium aborted ${url} with ${NETWORK_CHANGED}.`,
+    "A network interface on this host changed (another job's Docker container, a VPN), and",
+    "Chromium cancels every in-flight request when that happens, localhost ones included.",
+    "Run browser tests in a network namespace that holds only loopback, for example with the",
+    "heavy runner's `--net loopback`.",
+  ].join(" ");
+}
+
+/**
+ * Fails the test as soon as Chromium aborts a request because the host's network changed, instead
+ * of letting it time out later on whatever the lost module was going to render. Returns the
+ * teardown check, which also fails a test that finished before the close interrupted it.
+ */
+export function guardNetworkChanges(context: GuardedContext): () => void {
+  let message: string | undefined;
+  const onRequestFailed = (request: FailedRequest) => {
+    if (message !== undefined || request.failure()?.errorText !== NETWORK_CHANGED) return;
+    message = networkChangedMessage(request.url());
+    void context.close({ reason: message });
+  };
+  context.on("requestfailed", onRequestFailed);
+  return () => {
+    context.off("requestfailed", onRequestFailed);
+    if (message !== undefined) throw new Error(message);
+  };
+}
+
+/** Playwright's `test` with every browser context guarded against host network changes. */
+export const test = base.extend({
+  context: async ({ context }, use) => {
+    const check = guardNetworkChanges(context);
+    await use(context);
+    check();
+  },
+});
 
 /** The two harness host pages every cross-host spec runs against. */
 export const HARNESS_HOSTS = [

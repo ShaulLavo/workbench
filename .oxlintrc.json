@@ -5,9 +5,34 @@
   "rules": {
     "no-unused-vars": "error",
     "no-debugger": "error",
-    "eqeqeq": ["error", "always", { "null": "ignore" }],
+    "eqeqeq": [
+      "error",
+      "always",
+      {
+        "null": "ignore"
+      }
+    ],
     "no-nested-ternary": "error",
     "max-depth": ["error", 3],
     "no-else-return": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["apps/harness/e2e/**/*.spec.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@playwright/test",
+                "importNames": ["test"],
+                "message": "Import `test` from ./harness so every spec fails at once on Chromium network-change aborts."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
 }

@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { collectPageErrors, isTouchProject } from "./harness";
+import { expect, type Page } from "@playwright/test";
+import { collectPageErrors, guardNetworkChanges, isTouchProject, test } from "./harness";
 
 /** Token checks also fail on any failed request (fonts, CSS chunks), on top of page errors. */
 function collectPageAndRequestErrors(page: Page, errors: string[]): void {
@@ -82,6 +82,7 @@ test("a themed desktop shell keeps touch-sized tree rows on coarse pointers", as
   baseURL,
 }) => {
   const page = await browser.newPage({ baseURL, hasTouch: true, viewport: { width: 900, height: 800 } });
+  const checkNetwork = guardNetworkChanges(page.context());
   try {
     await page.goto("/");
     const shell = page.getByTestId("harness-ready");
@@ -99,6 +100,7 @@ test("a themed desktop shell keeps touch-sized tree rows on coarse pointers", as
   } finally {
     await page.close();
   }
+  checkNetwork();
 });
 
 test("per-activation touch focus never focuses editor on file-tab tap", async ({ page }, testInfo) => {

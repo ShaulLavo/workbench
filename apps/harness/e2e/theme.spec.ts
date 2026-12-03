@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { HARNESS_HOSTS, isTouchProject } from "./harness";
+import { expect } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, test } from "./harness";
 
 const probes = "/src/theme-probes.tsx";
 

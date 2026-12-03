@@ -28,3 +28,4 @@
 
 - Drive `apps/harness` through `.agents/skills/verify-workbench/SKILL.md` (`bun run verify:browser look --doctor`, `bun run test:browser`).
 - Run `bun run verify` (`verify:pack`, `gates:no-build`, `test:unit:no-build`, `bench:tree:gate`, `test:browser:run`) before opening a PR.
+- On a Linux host whose network interfaces change while tests run (Docker containers starting, VPNs), run browser suites in a network namespace that holds only loopback, for example with the heavy runner's `--net loopback`. Chromium cancels every in-flight request, localhost ones included, with `net::ERR_NETWORK_CHANGED` when an interface changes, which leaves the harness blank. Specs import `test` from `apps/harness/e2e/harness.ts`, whose context fixture fails such a run at once and names the cause; lint rejects importing `test` from `@playwright/test` in specs.
