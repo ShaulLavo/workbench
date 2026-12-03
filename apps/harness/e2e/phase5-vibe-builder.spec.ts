@@ -1,6 +1,6 @@
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import type { EditorDocumentAdapter } from "@shaulavo/workbench/core";
-import { collectPageErrors, isTouchProject, test } from "./harness";
+import { collectPageErrors, isTouchProject } from "./harness";
 
 test("vibe-builder starter kit runs the complete workbench loop", async ({ page }, testInfo) => {
   const errors = collectPageErrors(page);

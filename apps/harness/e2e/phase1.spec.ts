@@ -1,5 +1,5 @@
-import { expect } from "@playwright/test";
-import { HARNESS_HOSTS, isTouchProject, openHarness, test } from "./harness";
+import { expect, test } from "@playwright/test";
+import { HARNESS_HOSTS, isTouchProject, openHarness } from "./harness";
 
 for (const host of HARNESS_HOSTS) {
   test(`overlays-and-portals on ${host.name}`, async ({ page }, testInfo) => {
