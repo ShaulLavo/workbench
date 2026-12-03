@@ -235,30 +235,33 @@ test("duplicate baseline validates reasons, allowances, exact scan counts, and b
   );
 });
 
-/** Lints one spec placed where the harness override applies, using the repository's Oxlint config. */
-function lintHarnessSpec(source: string): { ok: boolean; output: string } {
-  let result = { ok: true, output: "" };
+/**
+ * Lints each source as its own spec where the harness override applies, using the repository's
+ * Oxlint config, in one Oxlint run. Returns the files Oxlint reported `no-restricted-imports` for.
+ */
+function restrictedHarnessSpecs(sources: readonly string[]): Set<string> {
+  let output = "";
   withFixture((dir) => {
     const specDir = path.join(dir, "apps/harness/e2e");
     mkdirSync(specDir, { recursive: true });
-    writeFileSync(path.join(specDir, "probe.spec.ts"), `${source}\nexport {};\n`);
+    sources.forEach((source, index) => {
+      writeFileSync(path.join(specDir, `probe-${index}.spec.ts`), `${source}\nexport {};\n`);
+    });
     const config = path.join(dir, ".oxlintrc.json");
     writeFileSync(config, readFileSync(path.resolve(import.meta.dirname, "../.oxlintrc.json"), "utf8"));
     const oxlint = path.resolve(import.meta.dirname, "../node_modules/.bin/oxlint");
+    const args = ["-c", config, "-A", "no-unused-vars", "--format", "unix", "apps/harness/e2e"];
     try {
-      execFileSync(oxlint, ["-c", config, "-A", "no-unused-vars", "apps/harness/e2e"], {
-        cwd: dir,
-        encoding: "utf8",
-        stdio: "pipe",
-      });
+      execFileSync(oxlint, args, { cwd: dir, encoding: "utf8", stdio: "pipe" });
     } catch (error) {
-      result = { ok: false, output: String((error as { stdout?: string }).stdout) };
+      output = String((error as { stdout?: string }).stdout);
     }
   });
-  return result;
+  const reported = output.split("\n").filter((line) => line.includes("no-restricted-imports"));
+  return new Set(reported.map((line) => path.basename(line.split(":")[0] ?? "")));
 }
 
-test("harness specs cannot take `test` from Playwright directly in any import form", () => {
+test("harness specs take `test` only from ./harness, while `expect` and types may come from Playwright", () => {
   const bypasses = [
     'import { test } from "@playwright/test";',
     'import test from "@playwright/test";',
@@ -267,19 +270,16 @@ test("harness specs cannot take `test` from Playwright directly in any import fo
     'import * as playwright from "@playwright/test";',
     'export { test } from "@playwright/test";',
   ];
-  for (const source of bypasses) {
-    const result = lintHarnessSpec(source);
-    expect({ source, ok: result.ok }).toEqual({ source, ok: false });
-    expect(result.output).toContain("no-restricted-imports");
-  }
-});
-
-test("harness specs may import `expect` and types from Playwright", () => {
   const allowed = [
     'import { expect, type Page } from "@playwright/test";',
     'import type { Browser } from "@playwright/test";',
     'import { expect } from "playwright/test";',
   ];
-  for (const source of allowed)
-    expect({ source, ...lintHarnessSpec(source) }).toEqual({ source, ok: true, output: "" });
-});
+  const sources = bypasses.concat(allowed);
+  const restricted = restrictedHarnessSpecs(sources);
+  const verdicts = sources.map((source, index) => ({
+    source,
+    restricted: restricted.has(`probe-${index}.spec.ts`),
+  }));
+  expect(verdicts).toEqual(sources.map((source, index) => ({ source, restricted: index < bypasses.length })));
+}, 60_000); // A hang cap only: one Oxlint run, which a busy host can slow past Bun's 5 s default.

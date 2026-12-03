@@ -1,4 +1,13 @@
-import { test as base, expect, type Page, type Request, type TestInfo } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Page,
+  type Request,
+  type TestInfo,
+} from "@playwright/test";
 
 const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
 
@@ -49,12 +58,44 @@ export function guardNetworkChanges(context: GuardedContext): () => Promise<void
   };
 }
 
-/** Playwright's `test` with every browser context guarded against host network changes. */
-export const test = base.extend({
+/** Opens a page in a new guarded browser context with options of its own. */
+export type NewGuardedPage = (options: BrowserContextOptions) => Promise<Page>;
+
+/**
+ * Runs `run` with a page opener whose contexts are guarded like the default one. Afterwards it
+ * closes them and runs every guard check, even when `run` threw, so a navigation that a network
+ * change broke still fails with the guard's cause and remedy rather than the navigation's error.
+ */
+export async function withGuardedPages(
+  browser: Browser,
+  run: (newPage: NewGuardedPage) => Promise<void>,
+): Promise<void> {
+  const guarded: { context: BrowserContext; check: () => Promise<void> }[] = [];
+  const newPage: NewGuardedPage = async (options) => {
+    const context = await browser.newContext(options);
+    guarded.push({ context, check: guardNetworkChanges(context) });
+    return await context.newPage();
+  };
+  try {
+    await run(newPage);
+  } finally {
+    await Promise.allSettled(guarded.map(({ context }) => context.close()));
+    for (const { check } of guarded) await check();
+  }
+}
+
+/**
+ * Playwright's `test` with every browser context guarded against host network changes:
+ * the default `context`, and the contexts `newGuardedPage` opens with options of their own.
+ */
+export const test = base.extend<{ newGuardedPage: NewGuardedPage }>({
   context: async ({ context }, use) => {
     const check = guardNetworkChanges(context);
     await use(context);
     await check();
+  },
+  newGuardedPage: async ({ browser }, use) => {
+    await withGuardedPages(browser, use);
   },
 });
 

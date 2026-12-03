@@ -1,5 +1,5 @@
 import { expect, type Browser, type BrowserContext } from "@playwright/test";
-import { guardNetworkChanges, test, type GuardedContext } from "./harness";
+import { guardNetworkChanges, test, withGuardedPages, type GuardedContext } from "./harness";
 
 type RequestFailedListener = Parameters<GuardedContext["on"]>[1];
 
@@ -73,6 +73,35 @@ test("a close that fails during browser shutdown stays handled and becomes the c
   expect((reported as Error).message).toContain("net::ERR_NETWORK_CHANGED");
   expect((reported as Error).cause).toBe(shutdown);
   await context.close();
+});
+
+/** Delivers a `requestfailed` event on a real context, as Chromium does when a request is aborted. */
+function emitRequestFailed(context: BrowserContext, errorText: string): void {
+  const emitter = context as unknown as { emit(event: "requestfailed", request: unknown): boolean };
+  emitter.emit("requestfailed", failedRequest(errorText));
+}
+
+test("a navigation that throws during a network change still fails with the guard's cause", async ({
+  browser,
+}) => {
+  const run = withGuardedPages(browser, async (newPage) => {
+    const page = await newPage({ hasTouch: true, viewport: { width: 900, height: 800 } });
+    await page.route("**/*", () => {});
+    const navigation = page.goto("http://127.0.0.1:4173/");
+
+    emitRequestFailed(page.context(), "net::ERR_NETWORK_CHANGED");
+
+    await navigation;
+  });
+
+  const reported = await run.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(reported).toBeInstanceOf(Error);
+  expect((reported as Error).message).toMatch(
+    /^Chromium aborted http:\/\/127\.0\.0\.1:4173\/src\/main\.tsx with net::ERR_NETWORK_CHANGED\.[\s\S]*--net loopback/,
+  );
 });
 
 test("other request failures leave the test running", async ({ browser }) => {

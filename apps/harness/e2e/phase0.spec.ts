@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { collectPageErrors, guardNetworkChanges, isTouchProject, test } from "./harness";
+import { collectPageErrors, isTouchProject, test } from "./harness";
 
 /** Token checks also fail on any failed request (fonts, CSS chunks), on top of page errors. */
 function collectPageAndRequestErrors(page: Page, errors: string[]): void {
@@ -78,29 +78,23 @@ test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page, context
 });
 
 test("a themed desktop shell keeps touch-sized tree rows on coarse pointers", async ({
-  browser,
+  newGuardedPage,
   baseURL,
 }) => {
-  const page = await browser.newPage({ baseURL, hasTouch: true, viewport: { width: 900, height: 800 } });
-  const checkNetwork = guardNetworkChanges(page.context());
-  try {
-    await page.goto("/");
-    const shell = page.getByTestId("harness-ready");
-    await expect(shell).toHaveAttribute("data-wb-shell", "desktop");
-    await page.evaluate(() => {
-      document.documentElement.dataset.wbTheme = "custom";
-    });
-    await shell.evaluate((element) => element.setAttribute("data-wb-theme", "custom"));
-    await page.addStyleTag({
-      content: '@layer workbench { [data-wb-theme="custom"] { --wb-tree-row-height: 26px; } }',
-    });
-    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    await expect(shell).toHaveCSS("--wb-tree-row-height", "2.75rem");
-    await expect(page.locator("html")).toHaveCSS("--wb-tree-row-height", "2.75rem");
-  } finally {
-    await page.close();
-  }
-  await checkNetwork();
+  const page = await newGuardedPage({ baseURL, hasTouch: true, viewport: { width: 900, height: 800 } });
+  await page.goto("/");
+  const shell = page.getByTestId("harness-ready");
+  await expect(shell).toHaveAttribute("data-wb-shell", "desktop");
+  await page.evaluate(() => {
+    document.documentElement.dataset.wbTheme = "custom";
+  });
+  await shell.evaluate((element) => element.setAttribute("data-wb-theme", "custom"));
+  await page.addStyleTag({
+    content: '@layer workbench { [data-wb-theme="custom"] { --wb-tree-row-height: 26px; } }',
+  });
+  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+  await expect(shell).toHaveCSS("--wb-tree-row-height", "2.75rem");
+  await expect(page.locator("html")).toHaveCSS("--wb-tree-row-height", "2.75rem");
 });
 
 test("per-activation touch focus never focuses editor on file-tab tap", async ({ page }, testInfo) => {
