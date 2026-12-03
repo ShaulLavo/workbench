@@ -1,47 +1,43 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkPackedFixtures } from "./pack-check-browser";
 
 const ROOT = process.cwd();
-/** Outside the checkout, so fixtures can't resolve the workspace's own node_modules. One per checkout. */
-const FIXTURES_DIR = path.join(
-  os.tmpdir(),
-  `workbench-verify-pack-${createHash("sha256").update(ROOT).digest("hex").slice(0, 12)}`,
-);
 
-function runInherit(cmd: string, args: readonly string[]): void {
-  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: "inherit" });
+/** Runs a command with its stdout sent to stderr, so this script's stdout carries only the result. */
+function runQuiet(cmd: string, args: readonly string[]): void {
+  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: ["inherit", process.stderr, "inherit"] });
   if (result.status !== 0) {
     throw new Error(`Command failed (${cmd} ${args.join(" ")}) with status ${result.status}`);
   }
 }
 
-/** Packs the release candidate and installs and checks its fixtures. Needs the registry. */
-function install(): void {
-  const tempDir = mkdtempSync(path.join(os.tmpdir(), "workbench-verify-pack-candidate-"));
-  try {
-    runInherit("bun", ["scripts/pack-release.ts", "--out-dir", tempDir, "--allow-dirty"]);
-    const manifestPath = path.join(tempDir, "candidate-manifest.json");
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { readonly tarballFile: string };
-    const tarballPath = path.join(tempDir, manifest.tarballFile);
-    runInherit("bun", [
-      "scripts/pack-check.ts",
-      "--tarball",
-      tarballPath,
-      "--manifest",
-      manifestPath,
-      "--fixtures",
-      FIXTURES_DIR,
-    ]);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
+/** Runs a command and returns its stdout. */
+function runCapture(cmd: string, args: readonly string[]): string {
+  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(`Command failed (${cmd} ${args.join(" ")}) with status ${result.status}`);
   }
+  return result.stdout.trim();
 }
 
-const stage = process.argv[2];
-if (stage === "install") install();
-else if (stage === "browser") await checkPackedFixtures(FIXTURES_DIR, undefined);
-else throw new Error("Usage: bun scripts/verify-pack.ts install|browser");
+// Packs the release candidate, then installs and checks its fixtures, which needs the registry.
+// Prints only the fixtures directory, for `pack-check-browser.ts --fixtures`.
+const candidateDir = mkdtempSync(path.join(os.tmpdir(), "workbench-verify-pack-candidate-"));
+try {
+  runQuiet("bun", ["scripts/pack-release.ts", "--out-dir", candidateDir, "--allow-dirty"]);
+  const manifestPath = path.join(candidateDir, "candidate-manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { readonly tarballFile: string };
+  const tarballPath = path.join(candidateDir, manifest.tarballFile);
+  const fixturesDir = runCapture("bun", [
+    "scripts/pack-check.ts",
+    "--tarball",
+    tarballPath,
+    "--manifest",
+    manifestPath,
+  ]);
+  console.log(fixturesDir);
+} finally {
+  rmSync(candidateDir, { recursive: true, force: true });
+}

@@ -39,12 +39,11 @@ jobs:
       - name: Verify packed release candidate
         run: |
           VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
-          bun run pack:check -- \
+          FIXTURES=$(bun run --silent pack:check -- \
             --tarball "release-candidate/shaulavo-workbench-${VERSION}.tgz" \
-            --manifest release-candidate/candidate-manifest.json \
-            --fixtures "$RUNNER_TEMP/pack-fixtures"
+            --manifest release-candidate/candidate-manifest.json)
           bun run pack:check:browser -- \
-            --fixtures "$RUNNER_TEMP/pack-fixtures" \
+            --fixtures "$FIXTURES" \
             --record release-candidate/pack-check-record.json
       - name: Browser E2E tests
         run: bun run test:browser:run

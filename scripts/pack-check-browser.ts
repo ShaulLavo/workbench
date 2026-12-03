@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, webkit, type Browser } from "playwright";
 import { withLoopbackServer } from "./loopback-server";
+import { assertPackFixturesDir, removePackFixturesDir } from "./pack-fixtures";
 import { argValue } from "./pack-utils";
 import { requireLoopback, type BrowserTestHost } from "./require-loopback";
 
@@ -856,9 +857,9 @@ async function runPackedBrowserChecks(dirs: PackedBrowserCheckDirs): Promise<voi
 
 /**
  * Browser stage of the pack check. It refuses to start on the shared host without a loopback-only
- * network, before touching the fixtures, so they stay for a run under loopback. Otherwise it mounts
- * the fixtures the install stage installed in Chromium and WebKit, writes the release record when
- * asked, and deletes the fixtures.
+ * network, before touching the fixtures, so they stay for a run under loopback, and refuses a
+ * directory the install stage did not create. Otherwise it mounts the fixtures in Chromium and
+ * WebKit, writes the release record when asked, and deletes the fixtures.
  */
 export async function checkPackedFixtures(
   fixturesDir: string,
@@ -866,6 +867,7 @@ export async function checkPackedFixtures(
   host?: BrowserTestHost,
 ): Promise<void> {
   requireLoopback(host);
+  assertPackFixturesDir(fixturesDir);
   try {
     const fixturesFile = path.join(fixturesDir, PACKED_FIXTURES_FILE);
     const fixtures = JSON.parse(readFileSync(fixturesFile, "utf8")) as PackedFixtures;
@@ -879,7 +881,7 @@ export async function checkPackedFixtures(
       `pack-check-browser: ok (${packageName}@${packageVersion}: browser mounts and hydration in Chromium & WebKit)`,
     );
   } finally {
-    rmSync(fixturesDir, { recursive: true, force: true });
+    removePackFixturesDir(fixturesDir);
   }
 }
 
