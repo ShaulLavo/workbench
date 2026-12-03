@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { checkPackedFixtures } from "./pack-check-browser";
@@ -29,6 +29,23 @@ test("the browser stage refuses a --fixtures directory the pack check did not cr
     );
     expect(existsSync(file)).toBe(true);
   });
+});
+
+test("a copy of a fixtures directory, marker included, is refused and left intact", async () => {
+  const original = createPackFixturesDir();
+  const copy = mkdtempSync(path.join(os.tmpdir(), "wb-copied-fixtures-"));
+  try {
+    cpSync(original, copy, { recursive: true });
+    writeFileSync(path.join(copy, "packed-fixtures.json"), "{}");
+    expect(() => removePackFixturesDir(copy)).toThrow("has no .workbench-pack-fixtures marker");
+    await expect(checkPackedFixtures(copy, undefined, elsewhere)).rejects.toThrow(
+      "has no .workbench-pack-fixtures marker",
+    );
+    expect(readdirSync(copy).toSorted()).toEqual([".workbench-pack-fixtures", "packed-fixtures.json"]);
+  } finally {
+    removePackFixturesDir(original);
+    rmSync(copy, { recursive: true, force: true });
+  }
 });
 
 test("two runs get different directories", () => {
