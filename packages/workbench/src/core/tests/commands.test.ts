@@ -114,6 +114,39 @@ describe("createHotkeyAdapter", () => {
     dispatcher.dispose();
   });
 
+  test("a keymap-wide removal drops a context-scoped binding, as dispatch does", () => {
+    const scoped = {
+      keys: "Control+S",
+      command: "workbench.save",
+      context: "Terminal",
+      source: "default" as const,
+    };
+    const removals = [
+      { keys: "Control+S", command: null, source: "user" as const },
+      { keys: "Control+S", unbind: "workbench.save", source: "user" as const },
+    ];
+    for (const removal of removals) {
+      const scopedKeymap = [scoped, removal];
+      const dispatcher = createBrowserDispatcher({ platform: "linux", keymap: scopedKeymap, root: document });
+      const root = dispatcher.createNode();
+      const terminal = dispatcher.createNode({ parent: root, context: "Terminal" });
+      const adapter = createHotkeyAdapter({ dispatcher, root, keymap: scopedKeymap, platform: "linux" });
+      const ran: string[] = [];
+      adapter.registerCommands([{ id: "workbench.save", label: "Save", run: () => void ran.push("save") }]);
+      dispatcher.focus(terminal);
+      const event = new KeyboardEvent("keydown", {
+        key: "s",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      dispatcher.handleKey(keyInputFromKeyboardEvent(event), event);
+      expect(ran).toEqual([]);
+      expect(adapter.getBindings("workbench.save")).toEqual([]);
+      dispatcher.dispose();
+    }
+  });
+
   test("registered commands run through the root, and unregistering stops them", () => {
     const { adapter, ran, press, unregister, dispatcher, root } = setup();
     press({ key: "s", ctrlKey: true });

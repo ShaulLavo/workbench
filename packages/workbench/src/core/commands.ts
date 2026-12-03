@@ -162,12 +162,12 @@ function staticChordsByCommand(
 }
 
 /**
- * Whether a context-free removal drops a context-free binding of the same chord. Resolution walks
- * higher source ranks first, then later entries, and a removal (a `command: null` clear, or an
- * `unbind` of this command) only drops bindings it comes before.
+ * Whether a context-free removal drops a binding of the same chord, whatever the binding's context.
+ * Resolution walks higher source ranks first, then later entries, and a removal (a `command: null`
+ * clear, or an `unbind` of this command) only drops bindings it comes before.
  */
 function removes(removal: CompiledBinding, binding: CompiledBinding): boolean {
-  if (removal.chord !== binding.chord || binding.predicate !== undefined) return false;
+  if (removal.chord !== binding.chord) return false;
   if (removal.unbind !== null && removal.unbind !== binding.command) return false;
   return removal.rank > binding.rank || (removal.rank === binding.rank && removal.index > binding.index);
 }
