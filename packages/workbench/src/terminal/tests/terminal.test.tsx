@@ -2934,7 +2934,7 @@ describe("@shaulavo/workbench-terminal", () => {
     }
   });
 
-  it("leaves zero remaining adapter subscriptions when TerminalPanel unmounts and derives context menu hints dynamically", async () => {
+  it("leaves zero remaining adapter subscriptions when TerminalPanel unmounts and reads context menu hints only when the menu opens", async () => {
     const createSpy = vi.spyOn(Terminal, "create").mockImplementation(
       async () =>
         ({
@@ -2978,6 +2978,7 @@ describe("@shaulavo/workbench-terminal", () => {
       },
     });
     expect(hotkeys.getTerminalParentScope?.()).toEqual({ dispatcher, parent });
+    const formatHint = vi.spyOn(hotkeys, "formatHint");
 
     const adapter = createTestTerminalAdapter({
       sessions: track("sessions", [{ id: "s1", title: "sh", status: "running" as const }]),
@@ -2998,12 +2999,14 @@ describe("@shaulavo/workbench-terminal", () => {
         await flushMicrotasks();
       });
 
+      expect(formatHint).not.toHaveBeenCalled();
       const termEl = host.querySelector<HTMLElement>('[data-wb-terminal][data-session-id="s1"]')!;
       act(() => {
         termEl.dispatchEvent(
           new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
         );
       });
+      expect(formatHint).toHaveBeenCalledTimes(4);
 
       const copyItem = document.body.querySelector('[data-testid="wb-term-ctx-copy"]');
       const pasteItem = document.body.querySelector('[data-testid="wb-term-ctx-paste"]');

@@ -3,9 +3,8 @@ import {
   detectPlatform,
   formatForDisplay,
   type BrowserDispatcher,
+  type CompiledBinding,
   type FocusNode,
-  type HostedFocusNode,
-  type KeyContext,
   type KeymapEntry,
 } from "@shaulavo/hotkeys";
 import type { HotkeyAdapter, TerminalHotkeyParentScope, WorkbenchCommand } from "./adapters/hotkeys.js";
@@ -106,34 +105,23 @@ export interface HotkeyAdapterOptions {
   readonly dispatcher: BrowserDispatcher;
   /** Focus node that runs registered commands; it is also the parent scope for hosted terminals. */
   readonly root: FocusNode<KeyboardEvent>;
-  /** The keymap the dispatcher was created with; it lists the chords each command could use. */
+  /** The keymap the dispatcher was created with; hints list its chords for each command. */
   readonly keymap: readonly KeymapEntry[];
   readonly platform?: HotkeyPlatform;
 }
 
 /**
  * `HotkeyAdapter` over an `@shaulavo/hotkeys` browser dispatcher: commands run when the dispatcher
- * resolves their binding and the key's focus path reaches `root`. A command's bindings are the
- * keymap chords that the dispatcher itself resolves to it from the focus the next keydown would
- * see, so hints follow unbinds, `command: null` overrides and context filtering exactly as a key
- * press would. Attach `root` to the document element so it is the focus when nothing more
- * specific is.
+ * resolves their binding and the key's focus path reaches `root`. Hints are static keymap bindings:
+ * each command's chords for the platform, in keymap order, minus chords that a context-free
+ * `command: null` or `unbind` entry removes. They do not follow focus or context-scoped entries;
+ * focus-aware hints wait on a read-only preview API in `@shaulavo/hotkeys`.
  */
 export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapter {
   const { dispatcher, root } = options;
   const platform = options.platform ?? detectPlatform();
-  const chordsByCommand = groupChordsByCommand(options.keymap, platform);
-
-  const getBindings = (commandId: string): readonly string[] => {
-    const chords = chordsByCommand.get(commandId);
-    // The dispatcher only refocuses on keydown, so its cached focus can lag behind the DOM.
-    const focus = nextKeyFocus(dispatcher);
-    if (!chords || !focus || !isOnPath(root, focus)) return [];
-    const contextStack = contextStackFor(focus);
-    return chords.filter(
-      (chord) => dispatcher.explain(chord, { contextStack }).active[0]?.command === commandId,
-    );
-  };
+  const chordsByCommand = staticChordsByCommand(options.keymap, platform);
+  const getBindings = (commandId: string): readonly string[] => chordsByCommand.get(commandId) ?? [];
 
   return {
     registerCommands(commands) {
@@ -155,51 +143,31 @@ export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapte
   };
 }
 
-/** The distinct chords each command is bound to, in keymap order, before any resolution. */
-function groupChordsByCommand(
+/** Each command's distinct chords in keymap order, without those a context-free removal drops. */
+function staticChordsByCommand(
   keymap: readonly KeymapEntry[],
   platform: HotkeyPlatform,
 ): ReadonlyMap<string, readonly string[]> {
+  const bindings = Array.from(compileKeymap(keymap, platform).bindings, ({ payload }) => payload);
+  const removals = bindings.filter((binding) => binding.command === null && binding.predicate === undefined);
   const byCommand = new Map<string, string[]>();
-  for (const { payload } of compileKeymap(keymap, platform).bindings) {
-    if (payload.command === null) continue;
-    const chords = byCommand.get(payload.command);
-    if (!chords) byCommand.set(payload.command, [payload.chord]);
-    else if (!chords.includes(payload.chord)) chords.push(payload.chord);
+  for (const binding of bindings) {
+    if (binding.command === null) continue;
+    if (removals.some((removal) => removes(removal, binding))) continue;
+    const chords = byCommand.get(binding.command);
+    if (!chords) byCommand.set(binding.command, [binding.chord]);
+    else if (!chords.includes(binding.chord)) chords.push(binding.chord);
   }
   return byCommand;
 }
 
 /**
- * The node the next keydown focuses: the browser dispatcher takes the closest attached element of
- * the key's target, which is the deep active element, or the body when nothing has focus.
+ * Whether a context-free removal drops a context-free binding of the same chord. Resolution walks
+ * higher source ranks first, then later entries, and a removal (a `command: null` clear, or an
+ * `unbind` of this command) only drops bindings it comes before.
  */
-function nextKeyFocus(dispatcher: BrowserDispatcher): HostedFocusNode | null {
-  if (typeof document === "undefined") return null;
-  const target = deepActiveElement(document) ?? document.body;
-  return target ? dispatcher.nodeForElement(target) : null;
-}
-
-function deepActiveElement(doc: Document): Element | null {
-  let active = doc.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return active;
-}
-
-/** Non-empty contexts from the outermost node to `node`, the stack the dispatcher resolves keys in. */
-function contextStackFor(node: HostedFocusNode): KeyContext[] {
-  const stack: KeyContext[] = [];
-  for (let current: HostedFocusNode | null = node; current; current = current.parent) {
-    const context = current.context();
-    if (context.identifiers.size || context.values.size) stack.push(context);
-  }
-  return stack.reverse();
-}
-
-/** True when `node` is `focused` or one of its ancestors, so a key there bubbles up to `node`. */
-function isOnPath(node: HostedFocusNode, focused: HostedFocusNode | null): boolean {
-  for (let current = focused; current; current = current.parent) {
-    if (current === node) return true;
-  }
-  return false;
+function removes(removal: CompiledBinding, binding: CompiledBinding): boolean {
+  if (removal.chord !== binding.chord || binding.predicate !== undefined) return false;
+  if (removal.unbind !== null && removal.unbind !== binding.command) return false;
+  return removal.rank > binding.rank || (removal.rank === binding.rank && removal.index > binding.index);
 }
