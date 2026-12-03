@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, webkit, type Browser } from "playwright";
 import { withLoopbackServer } from "./loopback-server";
+import { argValue } from "./pack-utils";
+import { requireLoopback, type BrowserTestHost } from "./require-loopback";
 
 export interface PackedBrowserCheckDirs {
   readonly minReactDir: string;
@@ -12,6 +14,28 @@ export interface PackedBrowserCheckDirs {
   readonly composerOnlyDir: string;
   readonly fullPeerDir: string;
 }
+
+/** The release record a passing pack check writes for CI's release candidate. */
+export interface PackCheckRecord {
+  readonly ciRunId: string | null;
+  readonly ciRunAttempt: string | null;
+  readonly workflowEvent: string | null;
+  readonly gitCommit: string;
+  readonly gitTree: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly tarballFile: string;
+  readonly verifiedSha256: string;
+  readonly dirty: boolean;
+}
+
+/** What the install stage (`pack-check.ts`) leaves in its fixtures directory for the browser stage. */
+export interface PackedFixtures {
+  readonly dirs: PackedBrowserCheckDirs;
+  readonly record: PackCheckRecord;
+}
+
+export const PACKED_FIXTURES_FILE = "packed-fixtures.json";
 
 interface BuiltSite {
   readonly name: string;
@@ -816,7 +840,7 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
   }
 }
 
-export async function runPackedBrowserChecks(dirs: PackedBrowserCheckDirs): Promise<void> {
+async function runPackedBrowserChecks(dirs: PackedBrowserCheckDirs): Promise<void> {
   const sites = buildAllSites(dirs);
   await withLoopbackServer(createStaticServer(sites), async (baseUrl) => {
     for (const type of [chromium, webkit]) {
@@ -828,4 +852,42 @@ export async function runPackedBrowserChecks(dirs: PackedBrowserCheckDirs): Prom
       }
     }
   });
+}
+
+/**
+ * Browser stage of the pack check. It refuses to start on the shared host without a loopback-only
+ * network, before touching the fixtures, so they stay for a run under loopback. Otherwise it mounts
+ * the fixtures the install stage installed in Chromium and WebKit, writes the release record when
+ * asked, and deletes the fixtures.
+ */
+export async function checkPackedFixtures(
+  fixturesDir: string,
+  recordPath: string | undefined,
+  host?: BrowserTestHost,
+): Promise<void> {
+  requireLoopback(host);
+  try {
+    const fixturesFile = path.join(fixturesDir, PACKED_FIXTURES_FILE);
+    const fixtures = JSON.parse(readFileSync(fixturesFile, "utf8")) as PackedFixtures;
+    await runPackedBrowserChecks(fixtures.dirs);
+    if (recordPath) {
+      mkdirSync(path.dirname(recordPath), { recursive: true });
+      writeFileSync(recordPath, `${JSON.stringify(fixtures.record, null, 2)}\n`);
+    }
+    const { packageName, packageVersion } = fixtures.record;
+    console.log(
+      `pack-check-browser: ok (${packageName}@${packageVersion}: browser mounts and hydration in Chromium & WebKit)`,
+    );
+  } finally {
+    rmSync(fixturesDir, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  const fixturesArg = argValue("--fixtures");
+  const recordArg = argValue("--record");
+  if (!fixturesArg) {
+    throw new Error("Usage: bun scripts/pack-check-browser.ts --fixtures <dir> [--record <path>]");
+  }
+  await checkPackedFixtures(path.resolve(fixturesArg), recordArg ? path.resolve(recordArg) : undefined);
 }

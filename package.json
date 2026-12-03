@@ -62,7 +62,9 @@
     "test:inventory": "bun scripts/check-test-inventory.ts",
     "pack:candidate": "bun scripts/pack-release.ts",
     "pack:check": "bun scripts/pack-check.ts",
-    "verify:pack": "bun scripts/verify-pack.ts",
+    "pack:check:browser": "bun scripts/pack-check-browser.ts",
+    "verify:pack": "bun scripts/verify-pack.ts install",
+    "verify:pack:browser": "bun scripts/verify-pack.ts browser",
     "bench:tree": "bun scripts/bench-tree.ts",
     "bench:tree:gate": "bun scripts/bench-tree.ts --gate",
     "gates:no-build": "bun run typecheck:no-build && bun run lint && bun run unused:check && bun run dupes && bun run format:check && bun run license:check && bun run compiler:census && bun run test:inventory && bun test scripts/audit-gates.test.ts scripts/require-loopback.test.ts",
@@ -73,7 +75,8 @@
     "test:browser:run": "bunx playwright test --config apps/harness/e2e/playwright.config.ts",
     "test:browser": "bun run build && bun run test:browser:run",
     "verify:browser": "bun scripts/verify-browser.ts",
-    "verify": "bun run verify:pack && bun run gates:no-build && bun run test:unit:no-build && bun run bench:tree:gate && bun run test:browser:run"
+    "verify": "bun run verify:pack && bun run verify:loopback",
+    "verify:loopback": "bun run verify:pack:browser && bun run gates:no-build && bun run test:unit:no-build && bun run bench:tree:gate && bun run test:browser:run"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",

@@ -42,6 +42,9 @@ jobs:
           bun run pack:check -- \
             --tarball "release-candidate/shaulavo-workbench-${VERSION}.tgz" \
             --manifest release-candidate/candidate-manifest.json \
+            --fixtures "$RUNNER_TEMP/pack-fixtures"
+          bun run pack:check:browser -- \
+            --fixtures "$RUNNER_TEMP/pack-fixtures" \
             --record release-candidate/pack-check-record.json
       - name: Browser E2E tests
         run: bun run test:browser:run

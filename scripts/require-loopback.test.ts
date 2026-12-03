@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { checkPackedFixtures } from "./pack-check-browser";
 import { interfaceNames, requireLoopback } from "./require-loopback";
 
 const PREFIX =
@@ -43,4 +47,17 @@ test("reads every interface name from /proc/net/dev, including ones that are dow
     "veth1a2b3c: 99 1 0 0 0 0 0 0 99 1",
   ].join("\n");
   expect(interfaceNames(table)).toEqual(["lo", "eth0", "veth1a2b3c"]);
+});
+
+test("the pack check's browser stage refuses on the shared host and keeps the fixtures", async () => {
+  const fixturesDir = mkdtempSync(path.join(os.tmpdir(), "wb-loopback-fixtures-"));
+  const sentinel = path.join(fixturesDir, "packed-fixtures.json");
+  writeFileSync(sentinel, "{}");
+  try {
+    const host = { shared: true, interfaces: ["lo", "eth0"] };
+    await expect(checkPackedFixtures(fixturesDir, undefined, host)).rejects.toThrow(`\n  ${PREFIX}\n`);
+    expect(existsSync(sentinel)).toBe(true);
+  } finally {
+    rmSync(fixturesDir, { recursive: true, force: true });
+  }
 });
