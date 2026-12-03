@@ -839,9 +839,12 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
         ) : undefined
       }
       active={!phoneShell || mobilePane === "terminal"}
-      // On desktop the panel follows DesktopSplitGrid's terminal geometry; the phone shell has no grid.
-      collapsed={phoneShell ? terminalCollapsed : undefined}
-      onToggleCollapsed={phoneShell ? () => setTerminalCollapsed((c) => !c) : undefined}
+      // On desktop DesktopSplitGrid's terminal geometry owns collapse; the phone shell has no grid.
+      collapse={
+        phoneShell
+          ? { collapsed: terminalCollapsed, toggle: () => setTerminalCollapsed((c) => !c) }
+          : undefined
+      }
       theme={terminalTransparent ? terminalBundle.transparentOverride : undefined}
       showAccessoryBar
       onFramePainted={

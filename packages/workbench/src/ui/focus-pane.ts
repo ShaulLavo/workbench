@@ -29,11 +29,16 @@ function isFocusable(element: Element): boolean {
   return element.checkVisibility?.() ?? true;
 }
 
-/** Focuses `target` and reports whether focus actually landed there. */
+/**
+ * Focuses `target` and reports whether focus actually landed there. The check reads the active
+ * element of the target's own root, so a target inside a shadow root compares against that root
+ * rather than the document, which only reports the shadow host.
+ */
 function focusLands(target: HTMLElement): boolean {
   if (!isFocusable(target)) return false;
   target.focus();
-  return target.ownerDocument.activeElement === target;
+  const scope = target.getRootNode() as Document | ShadowRoot;
+  return scope.activeElement === target;
 }
 
 /**

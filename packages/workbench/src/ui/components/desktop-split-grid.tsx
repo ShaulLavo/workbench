@@ -11,7 +11,7 @@ import { useSubscribable } from "../../core/react/index";
 import { cx } from "../utils/cx";
 import { PaneSwitcherBar, type MobilePaneTab } from "./mobile-pane-shell";
 import { Splitter, type SplitterChangeMeta } from "./splitter";
-import { TerminalPaneContext, type TerminalPaneControl } from "./terminal-pane-context";
+import { TerminalPaneContext, type TerminalCollapseControl } from "./terminal-pane-context";
 
 export type DesktopSplitSlot = "explorer" | "editor" | "preview" | "terminal";
 
@@ -190,18 +190,6 @@ export function DesktopSplitGrid({
     terminalState: terminal === undefined ? "hidden" : displayed.terminalState,
   };
   const terminalState = effectiveGeometry.terminalState;
-  // Phone panes always show the whole terminal, so only the desktop grid publishes a collapse state.
-  const terminalPaneControl: TerminalPaneControl | null = isPhone
-    ? null
-    : {
-        collapsed: terminalState === "collapsed",
-        toggleCollapsed() {
-          const current = layout.geometry.getSnapshot();
-          const next = current.terminalState === "collapsed" ? "open" : "collapsed";
-          layout.setGeometry({ ...current, terminalState: next });
-          layout.commitGeometry();
-        },
-      };
   const fitted = fitPaneGeometry(effectiveGeometry, space);
 
   function setPaneDraft(pane: SplitterId, next: GlobalPaneGeometry | null | undefined): void {
@@ -210,6 +198,29 @@ export function DesktopSplitGrid({
       return { ...previous, panes: { ...previous.panes, [pane]: next } };
     });
   }
+
+  /** The one commit path for pane geometry: splitter gestures and the terminal's collapse button. */
+  function commitPaneGeometry(pane: SplitterId, next: GlobalPaneGeometry, meta: SplitterChangeMeta): void {
+    const merged = withPaneGeometry(layout.geometry.getSnapshot(), pane, next);
+    if (onCommitChange) {
+      onCommitChange(pane, merged, meta);
+      return;
+    }
+    layout.setGeometry(merged);
+    layout.commitGeometry();
+  }
+
+  // Phone panes always show the whole terminal, so only the desktop grid owns a collapse state.
+  const terminalCollapse: TerminalCollapseControl | null = isPhone
+    ? null
+    : {
+        collapsed: terminalState === "collapsed",
+        toggle() {
+          const current = layout.geometry.getSnapshot();
+          const next = current.terminalState === "collapsed" ? "open" : "collapsed";
+          commitPaneGeometry("terminal", { ...current, terminalState: next }, { source: "collapse-button" });
+        },
+      };
 
   function splitterGeometryProps(pane: SplitterId) {
     return {
@@ -223,13 +234,7 @@ export function DesktopSplitGrid({
         onPreviewChange?.(pane, withPaneGeometry(layout.geometry.getSnapshot(), pane, next), meta);
       },
       onCommitGeometry(next: GlobalPaneGeometry, meta: SplitterChangeMeta) {
-        const merged = withPaneGeometry(layout.geometry.getSnapshot(), pane, next);
-        if (onCommitChange) {
-          onCommitChange(pane, merged, meta);
-          return;
-        }
-        layout.setGeometry(merged);
-        layout.commitGeometry();
+        commitPaneGeometry(pane, next, meta);
       },
     };
   }
@@ -339,7 +344,7 @@ export function DesktopSplitGrid({
             style={isPhone || terminalState !== "open" ? undefined : { height: `${fitted.terminalPx}px` }}
             hidden={isPhone ? activeSlot !== "terminal" : terminalState === "hidden"}
           >
-            <TerminalPaneContext value={terminalPaneControl}>{terminal}</TerminalPaneContext>
+            <TerminalPaneContext value={terminalCollapse}>{terminal}</TerminalPaneContext>
           </section>
         </>
       ) : null}

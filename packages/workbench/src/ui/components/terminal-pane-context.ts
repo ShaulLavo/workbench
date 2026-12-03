@@ -1,19 +1,18 @@
 import { createContext, useContext } from "react";
 
-/** The desktop terminal slot's collapse state, published by `DesktopSplitGrid` to its terminal. */
-export interface TerminalPaneControl {
-  /** True while the slot shows only a header strip; the terminal body must not take focus. */
+/** A terminal's collapse state and the one way to change it. */
+export interface TerminalCollapseControl {
+  /** True while only the terminal's header shows; its body is hidden and cannot take focus. */
   readonly collapsed: boolean;
-  /** Switches the layout's terminal between open and collapsed. */
-  toggleCollapsed(): void;
+  toggle(): void;
 }
 
-export const TerminalPaneContext = createContext<TerminalPaneControl | null>(null);
-
 /**
- * The enclosing `DesktopSplitGrid` terminal slot's collapse control, or null outside a desktop
- * grid. Custom terminal content reads it to hide or disable its body while collapsed.
+ * Published by a desktop `DesktopSplitGrid` around its terminal slot. Inside one, the grid's
+ * geometry is the only collapse state: it wins over any collapse control a terminal was given.
  */
-export function useTerminalPaneControl(): TerminalPaneControl | null {
+export const TerminalPaneContext = createContext<TerminalCollapseControl | null>(null);
+
+export function useTerminalPaneCollapse(): TerminalCollapseControl | null {
   return useContext(TerminalPaneContext);
 }

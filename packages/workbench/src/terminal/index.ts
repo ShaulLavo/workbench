@@ -39,3 +39,4 @@ export {
   type TerminalViewProps,
 } from "./terminal-view";
 export { TerminalPanel, type TerminalPanelProps } from "./terminal-panel";
+export type { TerminalCollapseControl } from "../ui/components/terminal-pane-context";

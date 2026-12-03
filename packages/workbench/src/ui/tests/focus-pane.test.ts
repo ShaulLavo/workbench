@@ -95,3 +95,16 @@ test("scopes to root and reports a missing pane", () => {
   expect(document.activeElement?.id).toBe("inside");
   expect(focusPane("terminal")).toBe(false);
 });
+
+test("focus inside a shadow root counts as landing and stops at the first control", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = `
+    <section data-wb-pane="preview">
+      <button id="first"></button>
+      <button id="second"></button>
+    </section>`;
+  expect(focusPane("preview", shadow)).toBe(true);
+  expect(shadow.activeElement?.id).toBe("first");
+});

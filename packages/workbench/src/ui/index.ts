@@ -20,7 +20,6 @@ export {
   type DesktopSplitSlot,
 } from "./components/desktop-split-grid";
 export { focusPane } from "./focus-pane";
-export { useTerminalPaneControl, type TerminalPaneControl } from "./components/terminal-pane-context";
 export { FilterField, type FilterFieldHandle, type FilterFieldProps } from "./components/filter-field";
 export { InlineRenameInput, type InlineRenameInputProps } from "./components/inline-rename-input";
 export { Kbd, type KbdProps } from "./components/kbd";

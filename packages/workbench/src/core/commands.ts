@@ -5,7 +5,6 @@ import {
   type BrowserDispatcher,
   type FocusNode,
   type HostedFocusNode,
-  type KeyContext,
   type KeymapEntry,
 } from "@shaulavo/hotkeys";
 import type { HotkeyAdapter, TerminalHotkeyParentScope, WorkbenchCommand } from "./adapters/hotkeys.js";
@@ -113,9 +112,10 @@ export interface HotkeyAdapterOptions {
 
 /**
  * `HotkeyAdapter` over an `@shaulavo/hotkeys` browser dispatcher: commands run when the dispatcher
- * resolves their binding under `root`. A command's bindings are the keymap chords that the
- * dispatcher would resolve to it in `root`'s context, so hints follow unbinds, `command: null`
- * overrides and context predicates exactly as key dispatch does.
+ * resolves their binding and the key's focus path reaches `root`. A command's bindings are the
+ * keymap chords that the dispatcher itself resolves to it from its current focus, so hints follow
+ * unbinds, `command: null` overrides and context filtering exactly as a key press would. Attach
+ * `root` to the document element so it is the focus when nothing more specific is.
  */
 export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapter {
   const { dispatcher, root } = options;
@@ -124,11 +124,8 @@ export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapte
 
   const getBindings = (commandId: string): readonly string[] => {
     const chords = chordsByCommand.get(commandId);
-    if (!chords) return [];
-    const contextStack = focusPathContexts(root);
-    return chords.filter(
-      (chord) => dispatcher.explain(chord, { contextStack }).active[0]?.command === commandId,
-    );
+    if (!chords || !isOnPath(root, dispatcher.focused())) return [];
+    return chords.filter((chord) => dispatcher.explain(chord).active[0]?.command === commandId);
   };
 
   return {
@@ -166,11 +163,10 @@ function groupChordsByCommand(
   return byCommand;
 }
 
-/** Contexts from the outermost ancestor down to `node`, the order key dispatch matches against. */
-function focusPathContexts(node: HostedFocusNode): KeyContext[] {
-  const contexts: KeyContext[] = [];
-  for (let current: HostedFocusNode | null = node; current; current = current.parent) {
-    contexts.push(current.context());
+/** True when `node` is `focused` or one of its ancestors, so a key there bubbles up to `node`. */
+function isOnPath(node: HostedFocusNode, focused: HostedFocusNode | null): boolean {
+  for (let current = focused; current; current = current.parent) {
+    if (current === node) return true;
   }
-  return contexts.reverse();
+  return false;
 }

@@ -854,9 +854,7 @@ import {
   useViewportMode,
   useWorkbenchTheme,
   focusPane,
-  useTerminalPaneControl,
   type InlineRenameInputProps,
-  type TerminalPaneControl,
   type RenderErrorFallbackProps,
   type SearchMatch,
   type SearchQueryOptions,
@@ -918,6 +916,7 @@ import {
   TerminalAccessoryBar,
   TERMINAL_KEYS,
   controlKeyFor,
+  type TerminalCollapseControl,
   type TerminalKey,
 } from "@shaulavo/workbench/terminal";
 import { PreviewPane } from "@shaulavo/workbench/preview";
@@ -943,7 +942,6 @@ import { DiffEditorView } from "@shaulavo/workbench/editor/diff";
 
 export type AllConsumerTypes = [
   InlineRenameInputProps,
-  TerminalPaneControl,
   RenderErrorFallbackProps,
   SearchMatch,
   SearchQueryOptions,
@@ -978,6 +976,7 @@ export type AllConsumerTypes = [
   FileTreeKeyboardCommand,
   FileTreeViewHandle,
   TerminalKey,
+  TerminalCollapseControl,
   TerminalSavedScroll,
   CodeEditorProps,
   EditorRevealTarget,
@@ -1000,7 +999,6 @@ export const allConsumerValues = [
   useViewportMode,
   useWorkbenchTheme,
   focusPane,
-  useTerminalPaneControl,
   createDerivedSubscribable,
   createHotkeyAdapter,
   isDetachedDocumentId,

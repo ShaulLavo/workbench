@@ -444,15 +444,31 @@ test("focusPane skips a closed pane and reaches a collapsed terminal's selected 
   });
 
   // Tabbing through the collapsed header never reaches the hidden terminal body.
-  for (let step = 0; step < 6; step += 1) {
-    await page.keyboard.press("Tab");
-    expect(await page.evaluate(() => Boolean(document.activeElement?.closest(".wb-terminal-stage")))).toBe(
-      false,
-    );
-  }
+  const tabStaysInHeader = async () => {
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press("Tab");
+      const inBody = await page.evaluate(() => Boolean(document.activeElement?.closest(".wb-terminal-body")));
+      expect(inBody).toBe(false);
+    }
+  };
+  await tabStaysInHeader();
 
   await page.getByTestId("wb-term-collapse").click();
   await expect(terminalPane).toHaveAttribute("data-terminal-state", "open");
   await expect(terminalPane.locator(".wb-terminal-stage")).toBeVisible();
+
+  // With every session closed, the collapsed empty state sits behind the same boundary.
+  const sessionTabs = terminalPane.locator("[data-wb-term-session]");
+  while ((await sessionTabs.count()) > 0) {
+    const tab = sessionTabs.first();
+    await tab.hover();
+    await tab.getByRole("button", { name: /^Close/ }).click();
+  }
+  await expect(page.getByTestId("wb-term-empty-new")).toBeVisible();
+  await page.getByTestId("wb-term-collapse").click();
+  await expect(terminalPane).toHaveAttribute("data-terminal-state", "collapsed");
+  await expect(page.getByTestId("wb-term-empty-new")).toBeHidden();
+  await page.getByTestId("wb-term-collapse").focus();
+  await tabStaysInHeader();
   expect(errors).toEqual([]);
 });

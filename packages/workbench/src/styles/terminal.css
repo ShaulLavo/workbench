@@ -195,7 +195,12 @@
     border-left: 1px solid var(--wb-border-subtle);
   }
 
-  .wb-terminal-panel[data-collapsed="true"] .wb-terminal-stage {
+  /* Lays its children out as the panel's own; hidden while collapsed. */
+  .wb-terminal-body {
+    display: contents;
+  }
+
+  .wb-terminal-body[hidden] {
     display: none;
   }
 

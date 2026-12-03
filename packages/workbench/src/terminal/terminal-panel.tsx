@@ -19,14 +19,11 @@ import type {
 import { useSubscribable } from "../core/react/index";
 import { StrokeIcon } from "../icons/react";
 import type { ThemeVersionSource } from "../tokens/index";
+import { BarTab, BarTabStrip, cx, InlineRenameInput, type ContextMenuItem } from "../ui/index";
 import {
-  BarTab,
-  BarTabStrip,
-  cx,
-  InlineRenameInput,
-  useTerminalPaneControl,
-  type ContextMenuItem,
-} from "../ui/index";
+  useTerminalPaneCollapse,
+  type TerminalCollapseControl,
+} from "../ui/components/terminal-pane-context";
 import type { GhosttyRuntime, Terminal } from "ghostty-webgpu";
 import type { TerminalThemeInput } from "./theme";
 import { TerminalView } from "./terminal-view";
@@ -35,11 +32,11 @@ export interface TerminalPanelProps {
   readonly adapter: TerminalAdapter;
   readonly active?: boolean;
   /**
-   * When true, hides the terminal stage while keeping the tab strip visible. Inside a desktop
-   * `DesktopSplitGrid` both default to the grid's terminal state, so geometry drives the panel.
+   * Collapse state and toggle for a standalone or phone panel: while collapsed only the header
+   * shows. Inside a desktop `DesktopSplitGrid` the grid's terminal geometry owns collapse and this
+   * prop is not read.
    */
-  readonly collapsed?: boolean;
-  readonly onToggleCollapsed?: () => void;
+  readonly collapse?: TerminalCollapseControl;
   /**
    * Retains a session's TerminalView after its first display so the renderer survives tab switches.
    * Sessions that have not been displayed have no renderer.
@@ -203,8 +200,7 @@ function useRetainedSessions(
 export function TerminalPanel({
   adapter,
   active = true,
-  collapsed: collapsedProp,
-  onToggleCollapsed: onToggleCollapsedProp,
+  collapse: collapseProp,
   keepAlive = false,
   splitCreatesSession = false,
   theme,
@@ -238,9 +234,9 @@ export function TerminalPanel({
   onError,
   className,
 }: TerminalPanelProps) {
-  const pane = useTerminalPaneControl();
-  const collapsed = collapsedProp ?? pane?.collapsed ?? false;
-  const onToggleCollapsed = onToggleCollapsedProp ?? pane?.toggleCollapsed;
+  const collapse = useTerminalPaneCollapse() ?? collapseProp;
+  const collapsed = collapse?.collapsed ?? false;
+  const onToggleCollapsed = collapse?.toggle;
   const sessions = useSubscribable(adapter.sessions);
   const activeId = useSubscribable(adapter.activeId);
   const splitId = useSubscribable(adapter.splitId);
@@ -761,7 +757,10 @@ export function TerminalPanel({
         </div>
       </div>
 
-      {stageContent}
+      {/* One boundary for every body variant, so a collapsed panel leaves nothing focusable below its header. */}
+      <div className="wb-terminal-body" hidden={collapsed}>
+        {stageContent}
+      </div>
     </section>
   );
 }

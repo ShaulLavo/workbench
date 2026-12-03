@@ -555,9 +555,8 @@ describe("@shaulavo/workbench-terminal", () => {
       <TerminalPanel
         adapter={adapter}
         keepAlive
-        collapsed={collapsed}
+        collapse={{ collapsed, toggle: onToggleCollapsed }}
         splitCreatesSession
-        onToggleCollapsed={onToggleCollapsed}
         headerTrailing={<span data-testid="term-state-badge">ready</span>}
         onError={() => {}}
       />
@@ -1601,19 +1600,19 @@ describe("@shaulavo/workbench-terminal", () => {
       });
       expect(document.activeElement).toBe(newBtn);
 
-      // Empty New while collapsed calls onToggleCollapsed.
+      // Collapsed: the empty state sits behind the hidden body; the header's New expands the panel.
       act(() => {
         rerender(
           <TerminalPanel
             adapter={adapter}
-            collapsed
-            onToggleCollapsed={onToggleCollapsed}
+            collapse={{ collapsed: true, toggle: onToggleCollapsed }}
             loadRuntime={async () => ({}) as GhosttyRuntime}
           />,
         );
       });
+      expect(root.querySelector('[data-testid="wb-term-empty-new"]')?.closest("[hidden]")).not.toBeNull();
       act(() => {
-        root.querySelector<HTMLButtonElement>('[data-testid="wb-term-empty-new"]')?.click();
+        root.querySelector<HTMLButtonElement>('[data-testid="wb-term-new"]')?.click();
       });
       expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
     } finally {
@@ -2302,8 +2301,7 @@ describe("@shaulavo/workbench-terminal", () => {
       const host = mount(
         <TerminalPanel
           adapter={adapter}
-          collapsed={false}
-          onToggleCollapsed={vi.fn()}
+          collapse={{ collapsed: false, toggle: vi.fn() }}
           loadRuntime={async () => ({}) as GhosttyRuntime}
         />,
       );
@@ -2345,8 +2343,7 @@ describe("@shaulavo/workbench-terminal", () => {
       const sameStateHost = mount(
         <TerminalPanel
           adapter={adapter}
-          collapsed={false}
-          onToggleCollapsed={vi.fn()}
+          collapse={{ collapsed: false, toggle: vi.fn() }}
           loadRuntime={async () => ({}) as GhosttyRuntime}
         />,
       );
@@ -2377,8 +2374,7 @@ describe("@shaulavo/workbench-terminal", () => {
       const remountedHost = mount(
         <TerminalPanel
           adapter={adapter}
-          collapsed={false}
-          onToggleCollapsed={vi.fn()}
+          collapse={{ collapsed: false, toggle: vi.fn() }}
           loadRuntime={async () => ({}) as GhosttyRuntime}
         />,
       );
@@ -2418,8 +2414,7 @@ describe("@shaulavo/workbench-terminal", () => {
       const deferredHost = mount(
         <TerminalPanel
           adapter={deferredAdapter}
-          collapsed={false}
-          onToggleCollapsed={vi.fn()}
+          collapse={{ collapsed: false, toggle: vi.fn() }}
           loadRuntime={async () => ({}) as GhosttyRuntime}
         />,
       );
@@ -2465,8 +2460,7 @@ describe("@shaulavo/workbench-terminal", () => {
           <input data-testid="external-focus-target" />
           <TerminalPanel
             adapter={twoStepAdapter}
-            collapsed={false}
-            onToggleCollapsed={vi.fn()}
+            collapse={{ collapsed: false, toggle: vi.fn() }}
             loadRuntime={async () => ({}) as GhosttyRuntime}
           />
         </div>,
@@ -2573,8 +2567,7 @@ describe("@shaulavo/workbench-terminal", () => {
       const finalHost = mount(
         <TerminalPanel
           adapter={adapter}
-          collapsed={false}
-          onToggleCollapsed={vi.fn()}
+          collapse={{ collapsed: false, toggle: vi.fn() }}
           loadRuntime={async () => ({}) as GhosttyRuntime}
         />,
       );
@@ -2615,8 +2608,7 @@ describe("@shaulavo/workbench-terminal", () => {
         rerenderBare(
           <TerminalPanel
             adapter={adapter}
-            collapsed={true}
-            onToggleCollapsed={vi.fn()}
+            collapse={{ collapsed: true, toggle: vi.fn() }}
             loadRuntime={async () => ({}) as GhosttyRuntime}
           />,
         );
@@ -3020,15 +3012,12 @@ describe("TerminalPanel inside DesktopSplitGrid", () => {
     cleanupMounted();
   });
 
-  it("follows a collapsed geometry snapshot and toggles the layout from its header", async () => {
-    const createSpy = vi
-      .spyOn(Terminal, "create")
-      .mockImplementation(async () => createMockPanelTerminal(new Set(), () => {}));
+  function collapsedLayout(onCommit?: () => void) {
     const geometry = createSubscribable<GlobalPaneGeometry>({
       ...DEFAULT_PANE_GEOMETRY,
       terminalState: "collapsed",
     });
-    const commitGeometry = vi.fn();
+    const commitGeometry = vi.fn(onCommit);
     const layout: LayoutAdapter = {
       geometry,
       setGeometry: (next) => geometry.set(next),
@@ -3036,17 +3025,40 @@ describe("TerminalPanel inside DesktopSplitGrid", () => {
       mobileActivePane: createSubscribable<WorkbenchPaneId>("editor"),
       setMobileActivePane: () => {},
     };
-    const adapter = createTestTerminalAdapter({
+    return { geometry, commitGeometry, layout };
+  }
+
+  const oneSession = () =>
+    createTestTerminalAdapter({
       sessions: createSubscribable<readonly TerminalSessionInfo[]>([
         { id: "s1", title: "bash", status: "ready" },
       ]),
     });
+
+  it("lets the grid's geometry own collapse even when the panel is given its own control", async () => {
+    const createSpy = vi
+      .spyOn(Terminal, "create")
+      .mockImplementation(async () => createMockPanelTerminal(new Set(), () => {}));
+    const { geometry, commitGeometry, layout } = collapsedLayout();
+    const ownToggle = vi.fn();
+    // Neither a collapse control nor stray expanded-state props may compete with the grid.
+    const competing = {
+      collapse: { collapsed: false, toggle: ownToggle },
+      collapsed: false,
+      onToggleCollapsed: ownToggle,
+    };
     try {
       const host = mount(
         <DesktopSplitGrid
           layout={layout}
           editor={<div />}
-          terminal={<TerminalPanel adapter={adapter} loadRuntime={async () => ({}) as GhosttyRuntime} />}
+          terminal={
+            <TerminalPanel
+              adapter={oneSession()}
+              loadRuntime={async () => ({}) as GhosttyRuntime}
+              {...(competing as object)}
+            />
+          }
         />,
       );
       await act(async () => {
@@ -3056,12 +3068,14 @@ describe("TerminalPanel inside DesktopSplitGrid", () => {
       const collapse = () => host.querySelector<HTMLButtonElement>('[data-testid="wb-term-collapse"]')!;
       expect(panel().dataset.collapsed).toBe("true");
       expect(collapse().getAttribute("aria-expanded")).toBe("false");
+      expect(host.querySelector(".wb-terminal-body")?.hasAttribute("hidden")).toBe(true);
 
       act(() => collapse().click());
       expect(geometry.getSnapshot().terminalState).toBe("open");
       expect(commitGeometry).toHaveBeenCalledTimes(1);
+      expect(ownToggle).not.toHaveBeenCalled();
       expect(panel().dataset.collapsed).toBe("false");
-      expect(collapse().getAttribute("aria-expanded")).toBe("true");
+      expect(host.querySelector(".wb-terminal-body")?.hasAttribute("hidden")).toBe(false);
 
       act(() => collapse().click());
       expect(geometry.getSnapshot().terminalState).toBe("collapsed");
@@ -3071,18 +3085,57 @@ describe("TerminalPanel inside DesktopSplitGrid", () => {
     }
   });
 
+  it("sends the collapse button through the host's onCommitGeometry like a splitter commit", () => {
+    const { geometry, commitGeometry, layout } = collapsedLayout();
+    const commits: Array<{ pane: string; state: string; source: string }> = [];
+    const host = mount(
+      <DesktopSplitGrid
+        layout={layout}
+        editor={<div />}
+        terminal={<TerminalPanel adapter={oneSession()} loadRuntime={async () => ({}) as GhosttyRuntime} />}
+        onCommitGeometry={(pane, next, meta) => {
+          commits.push({ pane, state: next.terminalState, source: meta.source });
+          layout.setGeometry(next);
+        }}
+      />,
+    );
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="wb-term-collapse"]')!.click());
+    expect(commits).toEqual([{ pane: "terminal", state: "open", source: "collapse-button" }]);
+    expect(geometry.getSnapshot().terminalState).toBe("open");
+    expect(commitGeometry).not.toHaveBeenCalled();
+  });
+
+  it("hides every body variant behind the collapsed boundary", () => {
+    const { layout } = collapsedLayout();
+    const host = mount(
+      <DesktopSplitGrid
+        layout={layout}
+        editor={<div />}
+        terminal={<TerminalPanel adapter={createTestTerminalAdapter()} />}
+      />,
+    );
+    expect(host.querySelector('[data-testid="wb-term-empty-new"]')?.closest("[hidden]")).not.toBeNull();
+
+    act(() =>
+      rerender(
+        <DesktopSplitGrid
+          layout={layout}
+          editor={<div />}
+          terminal={
+            <TerminalPanel
+              adapter={createTestTerminalAdapter()}
+              renderEmpty={() => <button data-testid="custom-empty">Start</button>}
+            />
+          }
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-testid="custom-empty"]')?.closest("[hidden]")).not.toBeNull();
+    expect(host.querySelector('[data-testid="wb-term-new"]')?.closest("[hidden]")).toBeNull();
+  });
+
   it("shows the whole terminal with no collapse control in phone mode", () => {
-    const geometry = createSubscribable<GlobalPaneGeometry>({
-      ...DEFAULT_PANE_GEOMETRY,
-      terminalState: "collapsed",
-    });
-    const layout: LayoutAdapter = {
-      geometry,
-      setGeometry: (next) => geometry.set(next),
-      commitGeometry: () => {},
-      mobileActivePane: createSubscribable<WorkbenchPaneId>("terminal"),
-      setMobileActivePane: () => {},
-    };
+    const { layout } = collapsedLayout();
     const host = mount(
       <DesktopSplitGrid
         layout={layout}
