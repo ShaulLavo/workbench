@@ -26,8 +26,15 @@
             "paths": [
               {
                 "name": "@playwright/test",
-                "importNames": ["test"],
-                "message": "Import `test` from ./harness so every spec fails at once on Chromium network-change aborts."
+                "allowImportNames": ["expect"],
+                "allowTypeImports": true,
+                "message": "Import `test` from ./harness so every spec fails at once on Chromium network-change aborts; only `expect` and types may come from Playwright directly."
+              },
+              {
+                "name": "playwright/test",
+                "allowImportNames": ["expect"],
+                "allowTypeImports": true,
+                "message": "Import `test` from ./harness so every spec fails at once on Chromium network-change aborts; only `expect` and types may come from Playwright directly."
               }
             ]
           }

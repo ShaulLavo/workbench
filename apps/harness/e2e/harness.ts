@@ -24,19 +24,28 @@ function networkChangedMessage(url: string): string {
 /**
  * Fails the test as soon as Chromium aborts a request because the host's network changed, instead
  * of letting it time out later on whatever the lost module was going to render. Returns the
- * teardown check, which also fails a test that finished before the close interrupted it.
+ * teardown check, which also fails a test that finished before the close interrupted it. A close
+ * that rejects (the browser is already shutting down) is kept as the error's cause, never left
+ * unhandled.
  */
-export function guardNetworkChanges(context: GuardedContext): () => void {
+export function guardNetworkChanges(context: GuardedContext): () => Promise<void> {
   let message: string | undefined;
+  let closeError: Promise<unknown> = Promise.resolve(undefined);
   const onRequestFailed = (request: FailedRequest) => {
     if (message !== undefined || request.failure()?.errorText !== NETWORK_CHANGED) return;
     message = networkChangedMessage(request.url());
-    void context.close({ reason: message });
+    closeError = context.close({ reason: message }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
   };
   context.on("requestfailed", onRequestFailed);
-  return () => {
+  return async () => {
     context.off("requestfailed", onRequestFailed);
-    if (message !== undefined) throw new Error(message);
+    if (message === undefined) return;
+    const cause = await closeError;
+    if (cause === undefined) throw new Error(message);
+    throw new Error(message, { cause });
   };
 }
 
@@ -45,7 +54,7 @@ export const test = base.extend({
   context: async ({ context }, use) => {
     const check = guardNetworkChanges(context);
     await use(context);
-    check();
+    await check();
   },
 });
 

@@ -100,7 +100,7 @@ test("a themed desktop shell keeps touch-sized tree rows on coarse pointers", as
   } finally {
     await page.close();
   }
-  checkNetwork();
+  await checkNetwork();
 });
 
 test("per-activation touch focus never focuses editor on file-tab tap", async ({ page }, testInfo) => {

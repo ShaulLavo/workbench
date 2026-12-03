@@ -234,3 +234,52 @@ test("duplicate baseline validates reasons, allowances, exact scan counts, and b
     /must be a full commit ID/,
   );
 });
+
+/** Lints one spec placed where the harness override applies, using the repository's Oxlint config. */
+function lintHarnessSpec(source: string): { ok: boolean; output: string } {
+  let result = { ok: true, output: "" };
+  withFixture((dir) => {
+    const specDir = path.join(dir, "apps/harness/e2e");
+    mkdirSync(specDir, { recursive: true });
+    writeFileSync(path.join(specDir, "probe.spec.ts"), `${source}\nexport {};\n`);
+    const config = path.join(dir, ".oxlintrc.json");
+    writeFileSync(config, readFileSync(path.resolve(import.meta.dirname, "../.oxlintrc.json"), "utf8"));
+    const oxlint = path.resolve(import.meta.dirname, "../node_modules/.bin/oxlint");
+    try {
+      execFileSync(oxlint, ["-c", config, "-A", "no-unused-vars", "apps/harness/e2e"], {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+    } catch (error) {
+      result = { ok: false, output: String((error as { stdout?: string }).stdout) };
+    }
+  });
+  return result;
+}
+
+test("harness specs cannot take `test` from Playwright directly in any import form", () => {
+  const bypasses = [
+    'import { test } from "@playwright/test";',
+    'import test from "@playwright/test";',
+    'import { test } from "playwright/test";',
+    'import test from "playwright/test";',
+    'import * as playwright from "@playwright/test";',
+    'export { test } from "@playwright/test";',
+  ];
+  for (const source of bypasses) {
+    const result = lintHarnessSpec(source);
+    expect({ source, ok: result.ok }).toEqual({ source, ok: false });
+    expect(result.output).toContain("no-restricted-imports");
+  }
+});
+
+test("harness specs may import `expect` and types from Playwright", () => {
+  const allowed = [
+    'import { expect, type Page } from "@playwright/test";',
+    'import type { Browser } from "@playwright/test";',
+    'import { expect } from "playwright/test";',
+  ];
+  for (const source of allowed)
+    expect({ source, ...lintHarnessSpec(source) }).toEqual({ source, ok: true, output: "" });
+});
