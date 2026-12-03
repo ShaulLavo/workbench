@@ -62,7 +62,7 @@ function withPaneGeometry(
     case "preview":
       return { ...geometry, previewOpen: next.previewOpen, previewFraction: next.previewFraction };
     case "terminal":
-      return { ...geometry, terminalOpen: next.terminalOpen, terminalHeightPx: next.terminalHeightPx };
+      return { ...geometry, terminalState: next.terminalState, terminalHeightPx: next.terminalHeightPx };
   }
 }
 
@@ -186,8 +186,9 @@ export function DesktopSplitGrid({
     ...displayed,
     explorerOpen: explorer !== undefined && displayed.explorerOpen,
     previewOpen: preview !== undefined && displayed.previewOpen,
-    terminalOpen: terminal !== undefined && displayed.terminalOpen,
+    terminalState: terminal === undefined ? "hidden" : displayed.terminalState,
   };
+  const terminalState = effectiveGeometry.terminalState;
   const fitted = fitPaneGeometry(effectiveGeometry, space);
 
   function setPaneDraft(pane: SplitterId, next: GlobalPaneGeometry | null | undefined): void {
@@ -319,10 +320,11 @@ export function DesktopSplitGrid({
             role={isPhone ? "tabpanel" : undefined}
             aria-labelledby={isPhone ? tabIdForSlot(baseId, "terminal", mountedTabs) : undefined}
             data-wb-pane="terminal"
-            data-open={effectiveGeometry.terminalOpen ? "true" : "false"}
+            data-open={terminalState === "open" ? "true" : "false"}
+            data-terminal-state={terminalState}
             className="wb-pane wb-pane-terminal"
-            style={isPhone ? undefined : { height: `${fitted.terminalPx}px` }}
-            hidden={isPhone ? activeSlot !== "terminal" : !effectiveGeometry.terminalOpen}
+            style={isPhone || terminalState !== "open" ? undefined : { height: `${fitted.terminalPx}px` }}
+            hidden={isPhone ? activeSlot !== "terminal" : terminalState === "hidden"}
           >
             {terminal}
           </section>

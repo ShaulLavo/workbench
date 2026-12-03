@@ -6,11 +6,11 @@ import type {
   EditorGroupAdapter,
   EditorGroupsSnapshot,
   EditorTabDescriptor,
-  LspHostAdapter,
   LspServerStatus,
   Subscribable,
   LoadedDocument,
 } from "../../core/index";
+import { isDetachedDocumentId, originalDocumentPath } from "../../core/index";
 import { WorkbenchPortalProvider } from "../../ui/index";
 import {
   createAnchorSelection,
@@ -1650,13 +1650,6 @@ describe("@shaulavo/workbench-editor", () => {
       errorCount: 2,
       warningCount: 1,
     });
-    const lspAdapter: LspHostAdapter = {
-      status: lspStatus,
-      pathToUri: (p) => `file:///${p}`,
-      uriToPath: (u) => u.replace(/^file:\/\/\//, ""),
-      openLocation: () => true,
-    };
-
     const peekModel = {
       severity: "error" as const,
       message: "Type string is not assignable to number",
@@ -1675,7 +1668,7 @@ describe("@shaulavo/workbench-editor", () => {
         <button type="button" data-testid="outside-btn">
           Outside
         </button>
-        <LspStatusBadge adapter={lspAdapter} />
+        <LspStatusBadge status={lspStatus} />
         <DiagnosticPeek model={peekModel} onClose={(r) => onCloseA(r)} onOpenTarget={onOpenTarget} />
         <DiagnosticPeek model={peekModel} onClose={(r) => onCloseB(r)} />
       </div>,
@@ -1693,7 +1686,7 @@ describe("@shaulavo/workbench-editor", () => {
           <button type="button" data-testid="outside-btn">
             Outside
           </button>
-          <LspStatusBadge adapter={lspAdapter} />
+          <LspStatusBadge status={lspStatus} />
           <DiagnosticPeek model={peekModel} onClose={(r) => onCloseA(r)} onOpenTarget={onOpenTarget} />
           <DiagnosticPeek model={peekModel} onClose={(r) => onCloseB(r)} />
         </div>,
@@ -2004,7 +1997,8 @@ describe("@shaulavo/workbench-editor", () => {
       expect(result.renamed).toEqual([{ from: "src/a.ts", to: "dst/a.ts" }]);
       expect(result.displaced).toHaveLength(1);
       const displacedId = result.displaced[0]!.to;
-      expect(displacedId.startsWith("\0displaced:")).toBe(true);
+      expect(isDetachedDocumentId(displacedId)).toBe(true);
+      expect(originalDocumentPath(displacedId)).toBe("dst/a.ts");
       expect(getDocumentDraft(adapter, displacedId)?.missing).toBe(true);
       expect(getDocumentDraft(adapter, "dst/a.ts")).toBe(moving);
       expect(moving.documentId).toBe("dst/a.ts");

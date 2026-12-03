@@ -30,10 +30,6 @@ export interface DocumentConflict {
   readonly diskRevision: string | undefined;
 }
 
-export interface MoveLockHandle {
-  release(moved: boolean): void;
-}
-
 export interface RecoveredDocumentDraft {
   readonly text: string;
   readonly baseRevision: string | undefined;
@@ -121,7 +117,6 @@ export interface EditorDocumentAdapter {
     text: string,
     expectedRevision: string | undefined,
   ): Promise<WriteOutcome>;
-  lockPaths?(roots: readonly string[]): Promise<MoveLockHandle>;
   /** Called once a save succeeds durably so consumers can clear recovery checkpoints up to `savedBufferRevision`. */
   onDurableSave?(documentId: DocumentId, savedBufferRevision: number): void;
   /** Called once a conflict is resolved via `take-theirs` and reloaded from disk so consumers can clear recovery drafts. */

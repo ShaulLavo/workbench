@@ -953,7 +953,7 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
           leading={<span>{activeTab}</span>}
           trailing={
             <>
-              <LspStatusBadge adapter={editorBundle.lsp} />
+              <LspStatusBadge status={editorBundle.lspStatus} />
               <span>{mode}</span>
             </>
           }

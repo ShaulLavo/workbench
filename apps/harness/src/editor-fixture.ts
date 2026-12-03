@@ -11,6 +11,7 @@ import {
   type LoadedDocument,
   type LspHostAdapter,
   type LspServerStatus,
+  type Subscribable,
   type TabId,
 } from "@shaulavo/workbench/core";
 import type { ComposerMentionItem, ComposerSlashCommand } from "@shaulavo/workbench/editor/composer";
@@ -48,6 +49,7 @@ export interface HarnessEditorBundle {
   readonly documents: EditorDocumentAdapter;
   readonly groups: EditorGroupAdapter;
   readonly lsp: LspHostAdapter;
+  readonly lspStatus: Subscribable<LspServerStatus>;
   readonly mentionItems: readonly ComposerMentionItem[];
   readonly slashCommands: readonly ComposerSlashCommand[];
   failNextSave(): void;
@@ -462,6 +464,7 @@ export function createHarnessEditorBundle({
     documents,
     groups,
     lsp,
+    lspStatus,
     mentionItems,
     slashCommands,
     failNextSave() {

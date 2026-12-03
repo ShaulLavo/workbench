@@ -1,4 +1,4 @@
-import type { ActivationFocusDecision, LspHostAdapter } from "../../core/index";
+import { isDetachedDocumentId, type ActivationFocusDecision, type LspHostAdapter } from "../../core/index";
 import type { LspManagedTransport } from "@singapore-editor/lsp";
 import {
   createLanguageServerAdapterPlugin,
@@ -76,8 +76,15 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       );
     },
   };
-  if (options.documentSync?.uriForDocument) {
-    return createLanguageServerAdapterPlugin({ ...config, documentSync: options.documentSync });
+  const customUri = options.documentSync?.uriForDocument;
+  if (customUri) {
+    return createLanguageServerAdapterPlugin({
+      ...config,
+      documentSync: {
+        ...options.documentSync,
+        uriForDocument: (snapshot) => (isSyncedDocumentId(snapshot.documentId) ? customUri(snapshot) : null),
+      },
+    });
   }
 
   return createPathAwareLspPlugin((resolvePath) =>
@@ -86,7 +93,7 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       documentSync: {
         ...options.documentSync,
         uriForDocument: ({ documentId }) => {
-          if (documentId === null) return null;
+          if (!isSyncedDocumentId(documentId)) return null;
           const path = resolvePath?.(documentId) ?? documentId;
           if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path;
           return adapter.pathToUri(path);
@@ -94,4 +101,9 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       },
     }),
   );
+}
+
+/** Detached drafts have no file on disk, so language servers never see them. */
+function isSyncedDocumentId(documentId: string | null): documentId is string {
+  return documentId !== null && !isDetachedDocumentId(documentId);
 }

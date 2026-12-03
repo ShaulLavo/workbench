@@ -8,13 +8,15 @@ import {
   type EditorTextBufferChange,
   type TextEdit,
 } from "@singapore-editor/core";
-import type {
-  DocumentConflict,
-  DocumentId,
-  EditorDocumentAdapter,
-  LoadedDocument,
-  RecoveredDocumentDraft,
-  WriteOutcome,
+import {
+  displacedDocumentId,
+  isDetachedDocumentId,
+  type DocumentConflict,
+  type DocumentId,
+  type EditorDocumentAdapter,
+  type LoadedDocument,
+  type RecoveredDocumentDraft,
+  type WriteOutcome,
 } from "../../core/index";
 
 type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>;
@@ -192,7 +194,7 @@ function lockRootsOverlap(left: readonly string[], right: readonly string[]): bo
 
 function isSameOrInsidePath(path: string, root: string): boolean {
   if (path === root) return true;
-  if (root === "") return !path.startsWith("\0");
+  if (root === "") return !isDetachedDocumentId(path);
   return path.startsWith(`${root}/`);
 }
 
@@ -919,7 +921,7 @@ function evictOrDisplaceOccupant(
   store.entries.delete(targetId);
   if (isDraftEntryDirty(occupant) && occupant.hasBuffer) {
     store.displacedSeq += 1;
-    const detachedId = `\0displaced:${store.displacedSeq}/${targetId}`;
+    const detachedId = displacedDocumentId(store.displacedSeq, targetId);
     occupant.documentId = detachedId;
     occupant.missing = true;
     occupant.needsReconciliation = false;

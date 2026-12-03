@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { LspHostAdapter, LspLocation } from "../../core/index";
+import type { LspLocation, LspServerStatus, Subscribable } from "../../core/index";
 import { useSubscribable } from "../../core/react/index";
 import { StrokeIcon } from "../../icons/react";
 import { cx } from "../../ui/index";
@@ -203,13 +203,13 @@ export function DiagnosticPeek({ model, onClose, onOpenTarget, className }: Diag
 
 /** Compact status-bar indicator displaying active LSP server state and error/warning counts. */
 export function LspStatusBadge({
-  adapter,
+  status: source,
   className,
 }: {
-  readonly adapter: LspHostAdapter;
+  readonly status: Subscribable<LspServerStatus>;
   readonly className?: string;
 }) {
-  const status = useSubscribable(adapter.status);
+  const status = useSubscribable(source);
   return (
     <span
       data-wb-lsp-status={status.state}
