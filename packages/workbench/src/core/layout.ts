@@ -1,4 +1,4 @@
-import type { GlobalPaneGeometry } from "./adapters/layout.js";
+import type { GlobalPaneGeometry, TerminalPaneState } from "./adapters/layout.js";
 
 export type SplitterId = "explorer" | "preview" | "terminal";
 
@@ -33,7 +33,7 @@ export const DEFAULT_PANE_GEOMETRY: GlobalPaneGeometry = {
   terminalHeightPx: 220,
   explorerOpen: true,
   previewOpen: true,
-  terminalOpen: true,
+  terminalState: "open",
 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -44,7 +44,12 @@ function clamp(value: number, min: number, max: number): number {
 export function isSplitterOpen(geometry: GlobalPaneGeometry, splitter: SplitterId): boolean {
   if (splitter === "explorer") return geometry.explorerOpen;
   if (splitter === "preview") return geometry.previewOpen;
-  return geometry.terminalOpen;
+  return geometry.terminalState === "open";
+}
+
+/** Closing keeps a collapsed terminal collapsed; closing an open one hides it. */
+function closedTerminalState(geometry: GlobalPaneGeometry): TerminalPaneState {
+  return geometry.terminalState === "collapsed" ? "collapsed" : "hidden";
 }
 
 export function setSplitterOpen(
@@ -54,7 +59,7 @@ export function setSplitterOpen(
 ): GlobalPaneGeometry {
   if (splitter === "explorer") return { ...geometry, explorerOpen: open };
   if (splitter === "preview") return { ...geometry, previewOpen: open };
-  return { ...geometry, terminalOpen: open };
+  return { ...geometry, terminalState: open ? "open" : closedTerminalState(geometry) };
 }
 
 /** Fits saved pane preferences into the actual container room without letting the editor collapse. */
@@ -84,9 +89,10 @@ export function fitPaneGeometry(geometry: GlobalPaneGeometry, space: Space): Fit
       space.height - LAYOUT_LIMITS.codeAreaMinPx,
     ),
   );
-  const terminalPx = geometry.terminalOpen
-    ? clamp(geometry.terminalHeightPx, Math.min(LAYOUT_LIMITS.terminalMinPx, maxTerminal), maxTerminal)
-    : 0;
+  const terminalPx =
+    geometry.terminalState === "open"
+      ? clamp(geometry.terminalHeightPx, Math.min(LAYOUT_LIMITS.terminalMinPx, maxTerminal), maxTerminal)
+      : 0;
 
   return { explorerPx, previewPx, editorPx, terminalPx };
 }
@@ -98,7 +104,11 @@ export interface DragGeometryInput {
   readonly space: Space;
 }
 
-/** Updates geometry during a splitter drag; returning within the click threshold restores start geometry, and dragging below half the minimum snaps closed. */
+/**
+ * Updates geometry during a splitter drag; returning within the click threshold restores start
+ * geometry, and dragging below half the minimum snaps closed. A collapsed terminal dragged up too
+ * little stays collapsed, and dragged down it hides.
+ */
 export function dragPaneGeometry(splitter: SplitterId, input: DragGeometryInput): GlobalPaneGeometry {
   if (Math.abs(input.growth) < DRAG_THRESHOLD_PX) return input.startGeometry;
   const raw = input.startPx + input.growth;
@@ -125,14 +135,17 @@ export function dragPaneGeometry(splitter: SplitterId, input: DragGeometryInput)
     };
   }
 
-  if (raw < LAYOUT_LIMITS.terminalMinPx / 2) return { ...input.startGeometry, terminalOpen: false };
+  if (raw < LAYOUT_LIMITS.terminalMinPx / 2) {
+    const stillCollapsed = input.startGeometry.terminalState === "collapsed" && input.growth > 0;
+    return { ...input.startGeometry, terminalState: stillCollapsed ? "collapsed" : "hidden" };
+  }
   const max = Math.min(
     Math.round(input.space.height * LAYOUT_LIMITS.terminalMaxFraction),
     input.space.height - LAYOUT_LIMITS.codeAreaMinPx,
   );
   return {
     ...input.startGeometry,
-    terminalOpen: true,
+    terminalState: "open",
     terminalHeightPx: clamp(Math.round(raw), LAYOUT_LIMITS.terminalMinPx, max),
   };
 }
@@ -163,12 +176,17 @@ export function loadGlobalPaneGeometry(
         typeof parsed.explorerOpen === "boolean" ? parsed.explorerOpen : DEFAULT_PANE_GEOMETRY.explorerOpen,
       previewOpen:
         typeof parsed.previewOpen === "boolean" ? parsed.previewOpen : DEFAULT_PANE_GEOMETRY.previewOpen,
-      terminalOpen:
-        typeof parsed.terminalOpen === "boolean" ? parsed.terminalOpen : DEFAULT_PANE_GEOMETRY.terminalOpen,
+      terminalState: isTerminalPaneState(parsed.terminalState)
+        ? parsed.terminalState
+        : DEFAULT_PANE_GEOMETRY.terminalState,
     };
   } catch {
     return DEFAULT_PANE_GEOMETRY;
   }
+}
+
+function isTerminalPaneState(value: unknown): value is TerminalPaneState {
+  return value === "open" || value === "collapsed" || value === "hidden";
 }
 
 export function saveGlobalPaneGeometry(

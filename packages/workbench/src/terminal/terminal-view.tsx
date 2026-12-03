@@ -97,6 +97,32 @@ interface ContextMenuState {
   readonly x: number;
   readonly y: number;
   readonly selectionText: string;
+  readonly hints: TerminalMenuHints;
+}
+
+interface TerminalMenuHints {
+  readonly copy: string | undefined;
+  readonly paste: string | undefined;
+  readonly selectAll: string | undefined;
+  readonly clear: string | undefined;
+}
+
+const NO_MENU_HINTS: TerminalMenuHints = {
+  copy: undefined,
+  paste: undefined,
+  selectAll: undefined,
+  clear: undefined,
+};
+
+/** Read when the menu opens; the state keeps them through the close animation. */
+function readMenuHints(hotkeys: HotkeyAdapter | undefined): TerminalMenuHints {
+  if (!hotkeys) return NO_MENU_HINTS;
+  return {
+    copy: hotkeys.formatHint("terminal.copy"),
+    paste: hotkeys.formatHint("terminal.paste"),
+    selectAll: hotkeys.formatHint("terminal.selectAll"),
+    clear: hotkeys.formatHint("terminal.clear"),
+  };
 }
 
 async function writeClipboardText(text: string): Promise<void> {
@@ -186,7 +212,7 @@ interface TerminalContextMenuProps {
   readonly x: number;
   readonly y: number;
   readonly selectionText: string;
-  readonly hotkeys?: HotkeyAdapter;
+  readonly hints: TerminalMenuHints;
   readonly extraItems?: readonly ContextMenuItem[];
   readonly onOpenChange: (open: boolean) => void;
   readonly onCopy: (text: string) => void;
@@ -200,7 +226,7 @@ function TerminalContextMenu({
   x,
   y,
   selectionText,
-  hotkeys,
+  hints,
   extraItems,
   onOpenChange,
   onCopy,
@@ -212,7 +238,7 @@ function TerminalContextMenu({
     {
       id: "copy",
       label: "Copy",
-      hint: hotkeys?.formatHint("terminal.copy"),
+      hint: hints.copy,
       disabled: selectionText.length === 0,
       testId: "wb-term-ctx-copy",
       onSelect: () => {
@@ -222,14 +248,14 @@ function TerminalContextMenu({
     {
       id: "paste",
       label: "Paste",
-      hint: hotkeys?.formatHint("terminal.paste"),
+      hint: hints.paste,
       testId: "wb-term-ctx-paste",
       onSelect: onPaste,
     },
     {
       id: "select-all",
       label: "Select all",
-      hint: hotkeys?.formatHint("terminal.selectAll"),
+      hint: hints.selectAll,
       separatorBefore: true,
       testId: "wb-term-ctx-select-all",
       onSelect: onSelectAll,
@@ -237,7 +263,7 @@ function TerminalContextMenu({
     {
       id: "clear",
       label: "Clear terminal",
-      hint: hotkeys?.formatHint("terminal.clear"),
+      hint: hints.clear,
       separatorBefore: true,
       testId: "wb-term-ctx-clear",
       onSelect: onClear,
@@ -611,6 +637,7 @@ export function TerminalView({
     x: 0,
     y: 0,
     selectionText: "",
+    hints: NO_MENU_HINTS,
   });
   const [prevActive, setPrevActive] = useState(active);
   if (prevActive !== active) {
@@ -1065,6 +1092,7 @@ export function TerminalView({
       x: event.clientX,
       y: event.clientY,
       selectionText,
+      hints: readMenuHints(propsRef.current.hotkeys),
     });
   }
 
@@ -1158,7 +1186,7 @@ export function TerminalView({
           x={contextMenu.x}
           y={contextMenu.y}
           selectionText={contextMenu.selectionText}
-          hotkeys={hotkeys}
+          hints={contextMenu.hints}
           extraItems={extraContextMenuItems}
           onOpenChange={(open) => setContextMenu((prev) => ({ ...prev, open }))}
           onCopy={handleMenuCopy}

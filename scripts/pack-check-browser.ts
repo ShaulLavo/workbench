@@ -315,12 +315,8 @@ createRoot(document.getElementById("root")!).render(
       "main.tsx": `
 import { createRoot } from "react-dom/client";
 import { DiagnosticPeek, LspStatusBadge } from "@shaulavo/workbench/editor/lsp";
-const READY_STATUS = { state: "ready" as const, languageId: "typescript" };
-const EMPTY_DIAGS: readonly never[] = [];
-const lsp = {
-  status: { getSnapshot: () => READY_STATUS, subscribe: () => () => {} },
-  diagnosticsForDocument: () => ({ getSnapshot: () => EMPTY_DIAGS, subscribe: () => () => {} }),
-};
+const READY_STATUS = { state: "ready" as const, errorCount: 0, warningCount: 0 };
+const status = { getSnapshot: () => READY_STATUS, subscribe: () => () => {} };
 const model = {
   severity: "error" as const,
   message: "Type mismatch",
@@ -333,7 +329,7 @@ const model = {
 };
 createRoot(document.getElementById("root")!).render(
   <div style={{ position: "relative", width: 800, height: 600 }}>
-    <LspStatusBadge adapter={lsp} />
+    <LspStatusBadge status={status} />
     <DiagnosticPeek model={model} onClose={() => {}} />
   </div>,
 );

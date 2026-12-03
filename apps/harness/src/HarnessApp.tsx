@@ -839,8 +839,12 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
         ) : undefined
       }
       active={!phoneShell || mobilePane === "terminal"}
-      collapsed={terminalCollapsed}
-      onToggleCollapsed={() => setTerminalCollapsed((c) => !c)}
+      // On desktop DesktopSplitGrid's terminal geometry owns collapse; the phone shell has no grid.
+      collapse={
+        phoneShell
+          ? { collapsed: terminalCollapsed, toggle: () => setTerminalCollapsed((c) => !c) }
+          : undefined
+      }
       theme={terminalTransparent ? terminalBundle.transparentOverride : undefined}
       showAccessoryBar
       onFramePainted={
@@ -953,7 +957,7 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
           leading={<span>{activeTab}</span>}
           trailing={
             <>
-              <LspStatusBadge adapter={editorBundle.lsp} />
+              <LspStatusBadge status={editorBundle.lspStatus} />
               <span>{mode}</span>
             </>
           }

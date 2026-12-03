@@ -19,7 +19,8 @@ export interface LspServerStatus {
  * Typed Singapore transport creation lives in `@shaulavo/workbench-editor/lsp`.
  */
 export interface LspHostAdapter {
-  readonly status: Subscribable<LspServerStatus>;
+  /** Server state for status UI; hosts without one leave it out. */
+  readonly status?: Subscribable<LspServerStatus>;
   pathToUri(path: string): string;
   uriToPath(uri: string): string | null;
   openLocation(location: LspLocation, focus: ActivationFocusDecision): boolean;

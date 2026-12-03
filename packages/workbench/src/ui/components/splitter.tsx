@@ -50,7 +50,8 @@ type DragOutcome = { readonly kind: "cancel" } | { readonly kind: "commit"; read
 export type SplitterKeyAction = "grow" | "shrink" | "min" | "max" | "toggle";
 
 export interface SplitterChangeMeta {
-  readonly source: "drag" | "keyboard" | "double-click";
+  /** What changed the geometry; `collapse-button` is a terminal header's collapse toggle. */
+  readonly source: "drag" | "keyboard" | "double-click" | "collapse-button";
   /** Signed drag distance along the grow axis in CSS pixels when `source === "drag"`. */
   readonly dragGrowthPx?: number;
   /** Keyboard action when `source === "keyboard"`. */

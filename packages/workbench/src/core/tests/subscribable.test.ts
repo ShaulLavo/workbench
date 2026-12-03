@@ -48,3 +48,90 @@ test("derived snapshots publish to every subscriber after a synchronous read", (
   expect(second).toHaveBeenCalledTimes(2);
   unsubscribeReader();
 });
+
+function countingSource<T>(source: ReturnType<typeof createSubscribable<T>>) {
+  const counter = { active: 0 };
+  return {
+    counter,
+    subscribable: {
+      getSnapshot: source.getSnapshot,
+      subscribe(listener: () => void) {
+        const unsubscribe = source.subscribe(listener);
+        counter.active += 1;
+        return () => {
+          unsubscribe();
+          counter.active -= 1;
+        };
+      },
+    },
+  };
+}
+
+test("derived snapshots combine several sources and recompute only when one changes", () => {
+  const left = createSubscribable(1);
+  const right = createSubscribable("a");
+  const project = vi.fn((count: number, label: string) => ({ text: `${label}${count}` }));
+  const leftCount = countingSource(left);
+  const rightCount = countingSource(right);
+  const derived = createDerivedSubscribable(
+    [leftCount.subscribable, rightCount.subscribable],
+    project,
+    (a, b) => a.text === b.text,
+  );
+  expect(derived.getSnapshot()).toEqual({ text: "a1" });
+  const initial = derived.getSnapshot();
+  expect(derived.getSnapshot()).toBe(initial);
+  expect(project).toHaveBeenCalledTimes(1);
+
+  const listener = vi.fn();
+  const stop = derived.subscribe(listener);
+  expect(leftCount.counter.active).toBe(1);
+  expect(rightCount.counter.active).toBe(1);
+
+  right.set("b");
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(derived.getSnapshot()).toEqual({ text: "b1" });
+  left.set(2);
+  expect(listener).toHaveBeenCalledTimes(2);
+  expect(derived.getSnapshot()).toEqual({ text: "b2" });
+
+  stop();
+  expect(leftCount.counter.active).toBe(0);
+  expect(rightCount.counter.active).toBe(0);
+});
+
+test("derived snapshots subscribe once to a source listed twice", () => {
+  const source = createSubscribable(3);
+  const counted = countingSource(source);
+  const derived = createDerivedSubscribable(
+    [counted.subscribable, counted.subscribable],
+    (a: number, b: number) => a * b,
+  );
+  const listener = vi.fn();
+  const stop = derived.subscribe(listener);
+  expect(counted.counter.active).toBe(1);
+  source.set(4);
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(derived.getSnapshot()).toBe(16);
+  stop();
+  expect(counted.counter.active).toBe(0);
+});
+
+test("derived snapshots keep the sources they were created with when the caller mutates its array", () => {
+  const original = createSubscribable(1);
+  const replacement = createSubscribable(10);
+  const sources = [original];
+  const derived = createDerivedSubscribable(sources, (value: number) => value);
+  const listener = vi.fn();
+  const stop = derived.subscribe(listener);
+
+  sources[0] = replacement;
+  replacement.set(20);
+  expect(derived.getSnapshot()).toBe(1);
+  expect(listener).not.toHaveBeenCalled();
+
+  original.set(2);
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(derived.getSnapshot()).toBe(2);
+  stop();
+});

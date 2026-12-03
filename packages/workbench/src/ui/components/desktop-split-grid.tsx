@@ -11,6 +11,7 @@ import { useSubscribable } from "../../core/react/index";
 import { cx } from "../utils/cx";
 import { PaneSwitcherBar, type MobilePaneTab } from "./mobile-pane-shell";
 import { Splitter, type SplitterChangeMeta } from "./splitter";
+import { TerminalPaneContext, type TerminalCollapseControl } from "./terminal-pane-context";
 
 export type DesktopSplitSlot = "explorer" | "editor" | "preview" | "terminal";
 
@@ -62,7 +63,7 @@ function withPaneGeometry(
     case "preview":
       return { ...geometry, previewOpen: next.previewOpen, previewFraction: next.previewFraction };
     case "terminal":
-      return { ...geometry, terminalOpen: next.terminalOpen, terminalHeightPx: next.terminalHeightPx };
+      return { ...geometry, terminalState: next.terminalState, terminalHeightPx: next.terminalHeightPx };
   }
 }
 
@@ -186,8 +187,9 @@ export function DesktopSplitGrid({
     ...displayed,
     explorerOpen: explorer !== undefined && displayed.explorerOpen,
     previewOpen: preview !== undefined && displayed.previewOpen,
-    terminalOpen: terminal !== undefined && displayed.terminalOpen,
+    terminalState: terminal === undefined ? "hidden" : displayed.terminalState,
   };
+  const terminalState = effectiveGeometry.terminalState;
   const fitted = fitPaneGeometry(effectiveGeometry, space);
 
   function setPaneDraft(pane: SplitterId, next: GlobalPaneGeometry | null | undefined): void {
@@ -196,6 +198,29 @@ export function DesktopSplitGrid({
       return { ...previous, panes: { ...previous.panes, [pane]: next } };
     });
   }
+
+  /** The one commit path for pane geometry: splitter gestures and the terminal's collapse button. */
+  function commitPaneGeometry(pane: SplitterId, next: GlobalPaneGeometry, meta: SplitterChangeMeta): void {
+    const merged = withPaneGeometry(layout.geometry.getSnapshot(), pane, next);
+    if (onCommitChange) {
+      onCommitChange(pane, merged, meta);
+      return;
+    }
+    layout.setGeometry(merged);
+    layout.commitGeometry();
+  }
+
+  // Phone panes always show the whole terminal, so only the desktop grid owns a collapse state.
+  const terminalCollapse: TerminalCollapseControl | null = isPhone
+    ? null
+    : {
+        collapsed: terminalState === "collapsed",
+        toggle() {
+          const current = layout.geometry.getSnapshot();
+          const next = current.terminalState === "collapsed" ? "open" : "collapsed";
+          commitPaneGeometry("terminal", { ...current, terminalState: next }, { source: "collapse-button" });
+        },
+      };
 
   function splitterGeometryProps(pane: SplitterId) {
     return {
@@ -209,13 +234,7 @@ export function DesktopSplitGrid({
         onPreviewChange?.(pane, withPaneGeometry(layout.geometry.getSnapshot(), pane, next), meta);
       },
       onCommitGeometry(next: GlobalPaneGeometry, meta: SplitterChangeMeta) {
-        const merged = withPaneGeometry(layout.geometry.getSnapshot(), pane, next);
-        if (onCommitChange) {
-          onCommitChange(pane, merged, meta);
-          return;
-        }
-        layout.setGeometry(merged);
-        layout.commitGeometry();
+        commitPaneGeometry(pane, next, meta);
       },
     };
   }
@@ -319,12 +338,13 @@ export function DesktopSplitGrid({
             role={isPhone ? "tabpanel" : undefined}
             aria-labelledby={isPhone ? tabIdForSlot(baseId, "terminal", mountedTabs) : undefined}
             data-wb-pane="terminal"
-            data-open={effectiveGeometry.terminalOpen ? "true" : "false"}
+            data-open={terminalState === "open" ? "true" : "false"}
+            data-terminal-state={terminalState}
             className="wb-pane wb-pane-terminal"
-            style={isPhone ? undefined : { height: `${fitted.terminalPx}px` }}
-            hidden={isPhone ? activeSlot !== "terminal" : !effectiveGeometry.terminalOpen}
+            style={isPhone || terminalState !== "open" ? undefined : { height: `${fitted.terminalPx}px` }}
+            hidden={isPhone ? activeSlot !== "terminal" : terminalState === "hidden"}
           >
-            {terminal}
+            <TerminalPaneContext value={terminalCollapse}>{terminal}</TerminalPaneContext>
           </section>
         </>
       ) : null}

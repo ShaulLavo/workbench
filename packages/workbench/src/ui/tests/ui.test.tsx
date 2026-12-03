@@ -6,6 +6,7 @@ import {
   DEFAULT_PANE_GEOMETRY,
   type GlobalPaneGeometry,
   type LayoutAdapter,
+  type TerminalPaneState,
   type WorkbenchPaneId,
 } from "../../core/index";
 import { useViewportMode, useWorkbenchTheme } from "../../core/react/index";
@@ -268,7 +269,7 @@ describe("@shaulavo/workbench-ui", () => {
 
   it("keeps Home idempotent at minimum bounds and lets grow arrows open closed panes", () => {
     const events: Array<{ readonly geometry: GlobalPaneGeometry; readonly keyAction?: string }> = [];
-    const closedTerminal: GlobalPaneGeometry = { ...DEFAULT_PANE_GEOMETRY, terminalOpen: false };
+    const closedTerminal: GlobalPaneGeometry = { ...DEFAULT_PANE_GEOMETRY, terminalState: "hidden" };
     const host = mountBare(
       <Splitter
         splitter="terminal"
@@ -291,15 +292,15 @@ describe("@shaulavo/workbench-ui", () => {
     });
     expect(events[0]).toMatchObject({
       keyAction: "grow",
-      geometry: { terminalOpen: true, terminalHeightPx: 144 },
+      geometry: { terminalState: "open", terminalHeightPx: 144 },
     });
     expect(events[1]).toMatchObject({
       keyAction: "shrink",
-      geometry: { terminalOpen: false },
+      geometry: { terminalState: "hidden" },
     });
     expect(events[2]).toMatchObject({
       keyAction: "min",
-      geometry: { terminalOpen: true, terminalHeightPx: 120 },
+      geometry: { terminalState: "open", terminalHeightPx: 120 },
     });
 
     // On a wide viewport (2560px), Home and shrink ArrowRight must agree on the preview minimum (15%).
@@ -549,13 +550,13 @@ describe("@shaulavo/workbench-ui", () => {
     expect(commitGeometry).not.toHaveBeenCalled();
 
     act(() => {
-      saved.set({ ...DEFAULT_PANE_GEOMETRY, explorerWidthPx: 300, terminalOpen: false });
+      saved.set({ ...DEFAULT_PANE_GEOMETRY, explorerWidthPx: 300, terminalState: "hidden" });
       dispatch("pointerup", 640);
     });
     expect(saved.getSnapshot()).toEqual({
       ...DEFAULT_PANE_GEOMETRY,
       explorerWidthPx: 300,
-      terminalOpen: false,
+      terminalState: "hidden",
       previewFraction: 0.47,
     });
     expect(commitGeometry).toHaveBeenCalledOnce();
@@ -1263,7 +1264,7 @@ describe("@shaulavo/workbench-ui", () => {
   it("preserves pane DOM nodes across desktop and phone modes and forwards drag preview/commit metadata in DesktopSplitGrid", async () => {
     const geometry = createSubscribable<GlobalPaneGeometry>({
       ...DEFAULT_PANE_GEOMETRY,
-      terminalOpen: false,
+      terminalState: "hidden",
     });
     const mobileActivePane = createSubscribable<WorkbenchPaneId>("files");
     const layout: LayoutAdapter = {
@@ -1273,8 +1274,8 @@ describe("@shaulavo/workbench-ui", () => {
       mobileActivePane,
       setMobileActivePane: (pane) => mobileActivePane.set(pane),
     };
-    const previews: Array<{ pane: string; open: boolean | undefined }> = [];
-    const commits: Array<{ pane: string; open: boolean; growth: number | undefined }> = [];
+    const previews: Array<{ pane: string; state: TerminalPaneState | undefined }> = [];
+    const commits: Array<{ pane: string; state: TerminalPaneState; growth: number | undefined }> = [];
     const mobileTabs = [
       { id: "files", slot: "explorer" as const, label: "Files" },
       { id: "code", slot: "editor" as const, label: "Code" },
@@ -1292,9 +1293,9 @@ describe("@shaulavo/workbench-ui", () => {
           editor={<div data-testid="pane-editor">editor</div>}
           preview={<iframe data-testid="pane-preview-iframe" title="preview" />}
           terminal={<div data-testid="pane-terminal">terminal</div>}
-          onPreviewGeometry={(pane, next) => previews.push({ pane, open: next?.terminalOpen })}
+          onPreviewGeometry={(pane, next) => previews.push({ pane, state: next?.terminalState })}
           onCommitGeometry={(pane, next, meta) => {
-            commits.push({ pane, open: next.terminalOpen, growth: meta.dragGrowthPx });
+            commits.push({ pane, state: next.terminalState, growth: meta.dragGrowthPx });
             layout.setGeometry(next);
             layout.commitGeometry();
           }}
@@ -1320,9 +1321,9 @@ describe("@shaulavo/workbench-ui", () => {
         new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientY: 640 }),
       );
     });
-    expect(previews.some((entry) => entry.pane === "terminal" && entry.open === false)).toBe(true);
-    expect(previews.at(-1)).toEqual({ pane: "terminal", open: undefined });
-    expect(commits).toEqual([{ pane: "terminal", open: false, growth: -40 }]);
+    expect(previews.some((entry) => entry.pane === "terminal" && entry.state === "hidden")).toBe(true);
+    expect(previews.at(-1)).toEqual({ pane: "terminal", state: undefined });
+    expect(commits).toEqual([{ pane: "terminal", state: "hidden", growth: -40 }]);
 
     // Switching desktop -> phone -> desktop keeps the exact same iframe DOM node mounted (0 reloads).
     act(() => {
@@ -1341,6 +1342,34 @@ describe("@shaulavo/workbench-ui", () => {
     });
     expect(host.querySelector("[data-wb-pane-switcher]")).toBeNull();
     expect(host.querySelector('[data-testid="pane-preview-iframe"]')).toBe(iframeBefore);
+  });
+
+  it("renders a collapsed terminal pane as a visible strip and hides it only when hidden", () => {
+    const geometry = createSubscribable<GlobalPaneGeometry>({
+      ...DEFAULT_PANE_GEOMETRY,
+      terminalState: "collapsed",
+    });
+    const layout: LayoutAdapter = {
+      geometry,
+      setGeometry: (next) => geometry.set(next),
+      commitGeometry: vi.fn(),
+      mobileActivePane: createSubscribable<WorkbenchPaneId>("editor"),
+      setMobileActivePane: vi.fn(),
+    };
+    const host = mountBare(<DesktopSplitGrid layout={layout} editor={<div />} terminal={<div />} />);
+    const pane = () => host.querySelector<HTMLElement>('[data-wb-pane="terminal"]')!;
+    expect(pane().hidden).toBe(false);
+    expect(pane().dataset.terminalState).toBe("collapsed");
+    expect(pane().dataset.open).toBe("false");
+    expect(pane().style.height).toBe("");
+
+    act(() => geometry.set({ ...DEFAULT_PANE_GEOMETRY, terminalState: "hidden" }));
+    expect(pane().hidden).toBe(true);
+
+    act(() => geometry.set(DEFAULT_PANE_GEOMETRY));
+    expect(pane().hidden).toBe(false);
+    expect(pane().dataset.open).toBe("true");
+    expect(pane().style.height).not.toBe("");
   });
 
   it("keeps a tab selected when mobileActivePane uses a slot name and filters omitted optional panes in phone mode", () => {
