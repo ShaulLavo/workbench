@@ -5,6 +5,7 @@ import {
   type BrowserDispatcher,
   type FocusNode,
   type HostedFocusNode,
+  type KeyContext,
   type KeymapEntry,
 } from "@shaulavo/hotkeys";
 import type { HotkeyAdapter, TerminalHotkeyParentScope, WorkbenchCommand } from "./adapters/hotkeys.js";
@@ -113,9 +114,10 @@ export interface HotkeyAdapterOptions {
 /**
  * `HotkeyAdapter` over an `@shaulavo/hotkeys` browser dispatcher: commands run when the dispatcher
  * resolves their binding and the key's focus path reaches `root`. A command's bindings are the
- * keymap chords that the dispatcher itself resolves to it from its current focus, so hints follow
- * unbinds, `command: null` overrides and context filtering exactly as a key press would. Attach
- * `root` to the document element so it is the focus when nothing more specific is.
+ * keymap chords that the dispatcher itself resolves to it from the focus the next keydown would
+ * see, so hints follow unbinds, `command: null` overrides and context filtering exactly as a key
+ * press would. Attach `root` to the document element so it is the focus when nothing more
+ * specific is.
  */
 export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapter {
   const { dispatcher, root } = options;
@@ -124,8 +126,13 @@ export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapte
 
   const getBindings = (commandId: string): readonly string[] => {
     const chords = chordsByCommand.get(commandId);
-    if (!chords || !isOnPath(root, dispatcher.focused())) return [];
-    return chords.filter((chord) => dispatcher.explain(chord).active[0]?.command === commandId);
+    // The dispatcher only refocuses on keydown, so its cached focus can lag behind the DOM.
+    const focus = nextKeyFocus(dispatcher);
+    if (!chords || !focus || !isOnPath(root, focus)) return [];
+    const contextStack = contextStackFor(focus);
+    return chords.filter(
+      (chord) => dispatcher.explain(chord, { contextStack }).active[0]?.command === commandId,
+    );
   };
 
   return {
@@ -161,6 +168,32 @@ function groupChordsByCommand(
     else if (!chords.includes(payload.chord)) chords.push(payload.chord);
   }
   return byCommand;
+}
+
+/**
+ * The node the next keydown focuses: the browser dispatcher takes the closest attached element of
+ * the key's target, which is the deep active element, or the body when nothing has focus.
+ */
+function nextKeyFocus(dispatcher: BrowserDispatcher): HostedFocusNode | null {
+  if (typeof document === "undefined") return null;
+  const target = deepActiveElement(document) ?? document.body;
+  return target ? dispatcher.nodeForElement(target) : null;
+}
+
+function deepActiveElement(doc: Document): Element | null {
+  let active = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+/** Non-empty contexts from the outermost node to `node`, the stack the dispatcher resolves keys in. */
+function contextStackFor(node: HostedFocusNode): KeyContext[] {
+  const stack: KeyContext[] = [];
+  for (let current: HostedFocusNode | null = node; current; current = current.parent) {
+    const context = current.context();
+    if (context.identifiers.size || context.values.size) stack.push(context);
+  }
+  return stack.reverse();
 }
 
 /** True when `node` is `focused` or one of its ancestors, so a key there bubbles up to `node`. */

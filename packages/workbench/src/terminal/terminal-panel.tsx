@@ -236,7 +236,8 @@ export function TerminalPanel({
 }: TerminalPanelProps) {
   const collapse = useTerminalPaneCollapse() ?? collapseProp;
   const collapsed = collapse?.collapsed ?? false;
-  const onToggleCollapsed = collapse?.toggle;
+  // Called as a method so a class-based controller keeps its receiver.
+  const onToggleCollapsed = collapse ? () => collapse.toggle() : undefined;
   const sessions = useSubscribable(adapter.sessions);
   const activeId = useSubscribable(adapter.activeId);
   const splitId = useSubscribable(adapter.splitId);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createBrowserDispatcher, keyInputFromKeyboardEvent } from "@shaulavo/hotkeys";
+import { createBrowserDispatcher } from "@shaulavo/hotkeys";
 import { createCommandRegistry, createDefaultHotkeyAdapter, createHotkeyAdapter } from "../commands";
 
 describe("commands and default HotkeyAdapter", () => {
@@ -61,28 +61,51 @@ describe("createHotkeyAdapter", () => {
     "workbench.palette",
   ];
 
+  function focusable(id: string): HTMLElement {
+    const element = document.createElement("div");
+    element.id = id;
+    element.tabIndex = 0;
+    return element;
+  }
+
   function setup() {
     const dispatcher = createBrowserDispatcher({ platform: "linux", keymap, root: document });
+    const elements = {
+      ancestor: focusable("ancestor"),
+      root: focusable("root"),
+      terminal: focusable("terminal"),
+    };
+    elements.ancestor.append(elements.root);
+    elements.root.append(elements.terminal);
+    document.body.append(elements.ancestor);
     const ancestor = dispatcher.createNode({ context: "Ancestor" });
     // The workbench root carries no context of its own; dispatch skips empty contexts.
     const root = dispatcher.createNode({ parent: ancestor });
     const terminal = dispatcher.createNode({ parent: root, context: "Terminal" });
-    dispatcher.focus(root);
+    dispatcher.attachElement(ancestor, elements.ancestor);
+    dispatcher.attachElement(root, elements.root);
+    dispatcher.attachElement(terminal, elements.terminal);
+    elements.root.focus();
     const adapter = createHotkeyAdapter({ dispatcher, root, keymap, platform: "linux" });
     const ran: string[] = [];
     const unregister = adapter.registerCommands(
       commandIds.map((id) => ({ id, label: id, run: () => void ran.push(id) })),
     );
+    // Real keydowns on the focused element, so the dispatcher resolves focus the way a browser key does.
     const press = (
       ...strokes: readonly { readonly key: string; readonly ctrlKey?: boolean; readonly shiftKey?: boolean }[]
     ) => {
       for (const stroke of strokes) {
-        const event = new KeyboardEvent("keydown", { ...stroke, bubbles: true, cancelable: true });
-        dispatcher.handleKey(keyInputFromKeyboardEvent(event), event);
+        const target = document.activeElement ?? document.body;
+        target.dispatchEvent(new KeyboardEvent("keydown", { ...stroke, bubbles: true, cancelable: true }));
       }
     };
     const hinted = () => commandIds.filter((id) => adapter.getBindings(id).length > 0);
-    return { adapter, dispatcher, ancestor, root, terminal, ran, unregister, press, hinted };
+    const dispose = () => {
+      dispatcher.dispose();
+      elements.ancestor.remove();
+    };
+    return { adapter, dispatcher, elements, root, ran, unregister, press, hinted, dispose };
   }
 
   const ALL_KEYS = [
@@ -98,7 +121,7 @@ describe("createHotkeyAdapter", () => {
   ];
 
   test("hints list exactly the chords that dispatch the command from the focused root", () => {
-    const { adapter, ran, press, dispatcher, hinted } = setup();
+    const { adapter, ran, press, hinted, dispose } = setup();
     for (const strokes of ALL_KEYS) press(...strokes);
     expect(ran).toEqual(["workbench.toggleExplorer", "workbench.save", "workbench.saveAll"]);
     expect(hinted()).toEqual(ran);
@@ -109,38 +132,52 @@ describe("createHotkeyAdapter", () => {
     expect(adapter.getBindings("workbench.palette")).toEqual([]);
     expect(adapter.formatHint("workbench.save")).toBe("Ctrl+S");
     expect(adapter.formatHint("workbench.quickOpen")).toBeUndefined();
-    dispatcher.dispose();
+    dispose();
   });
 
-  test("hints follow focus into a context that unbinds a key", () => {
-    const { adapter, ran, press, dispatcher, terminal, root } = setup();
-    dispatcher.focus(terminal);
-    press({ key: "s", ctrlKey: true });
-    expect(ran).toEqual([]);
-    expect(adapter.getBindings("workbench.save")).toEqual([]);
-
-    dispatcher.focus(root);
+  test("hints follow DOM focus before any key reaches the dispatcher", () => {
+    const { adapter, ran, press, dispatcher, elements, root, dispose } = setup();
     press({ key: "s", ctrlKey: true });
     expect(ran).toEqual(["workbench.save"]);
+    expect(dispatcher.focused()).toBe(root);
+
+    // Focus moves with no keydown, so the dispatcher's own focus is still the root.
+    elements.terminal.focus();
+    expect(adapter.getBindings("workbench.save")).toEqual([]);
+    press({ key: "s", ctrlKey: true });
+    expect(ran).toEqual(["workbench.save"]);
+
+    elements.root.focus();
     expect(adapter.getBindings("workbench.save")).toEqual(["Control+S"]);
-    dispatcher.dispose();
+    press({ key: "s", ctrlKey: true });
+    expect(ran).toEqual(["workbench.save", "workbench.save"]);
+    dispose();
   });
 
-  test("focus outside the root's subtree runs nothing and advertises nothing", () => {
-    const { ran, press, dispatcher, ancestor, hinted } = setup();
-    dispatcher.focus(ancestor);
-    for (const strokes of ALL_KEYS) press(...strokes);
-    expect(ran).toEqual([]);
+  test("focus outside the root's subtree, or nowhere, runs nothing and advertises nothing", () => {
+    const { ran, press, elements, hinted, dispose } = setup();
+    press({ key: "s", ctrlKey: true });
+    expect(ran).toEqual(["workbench.save"]);
+
+    elements.ancestor.focus();
     expect(hinted()).toEqual([]);
-    dispatcher.dispose();
+    for (const strokes of ALL_KEYS) press(...strokes);
+    expect(ran).toEqual(["workbench.save"]);
+
+    elements.ancestor.blur();
+    expect(document.activeElement).toBe(document.body);
+    expect(hinted()).toEqual([]);
+    for (const strokes of ALL_KEYS) press(...strokes);
+    expect(ran).toEqual(["workbench.save"]);
+    dispose();
   });
 
   test("unregistering stops key dispatch, and the root is the terminal parent scope", () => {
-    const { adapter, ran, press, unregister, dispatcher, root } = setup();
+    const { adapter, ran, press, unregister, dispatcher, root, dispose } = setup();
     unregister();
     press({ key: "s", ctrlKey: true });
     expect(ran).toEqual([]);
     expect(adapter.getTerminalParentScope?.()).toEqual({ dispatcher, parent: root });
-    dispatcher.dispose();
+    dispose();
   });
 });

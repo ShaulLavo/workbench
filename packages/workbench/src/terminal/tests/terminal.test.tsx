@@ -313,6 +313,24 @@ describe("@shaulavo/workbench-terminal", () => {
     expect(createSession).toHaveBeenCalledTimes(1);
   });
 
+  it("calls a class-based collapse controller's toggle with its receiver", () => {
+    class CollapseController {
+      collapsed = false;
+      toggles = 0;
+      toggle(): void {
+        this.toggles += 1;
+        this.collapsed = !this.collapsed;
+      }
+    }
+    const controller = new CollapseController();
+    const host = mount(<TerminalPanel adapter={createTestTerminalAdapter()} collapse={controller} />);
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="wb-term-collapse"]')?.click();
+    });
+    expect(controller.toggles).toBe(1);
+    expect(controller.collapsed).toBe(true);
+  });
+
   it("keeps ReplayGate recoverable on willReconnect disconnect and closes it on permanent disconnect", () => {
     const readyEvents: boolean[] = [];
     const gate = createReplayGate({
