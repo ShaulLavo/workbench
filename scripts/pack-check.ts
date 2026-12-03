@@ -1,34 +1,12 @@
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import os from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { argValue, run } from "./pack-utils";
 import type { CandidateManifest } from "./pack-release";
-import { runPackedBrowserChecks } from "./pack-check-browser";
+import { PACKED_FIXTURES_FILE, type PackedFixtures } from "./pack-check-browser";
+import { createPackFixturesDir, removePackFixturesDir } from "./pack-fixtures";
 import { readPackage, verifyDependencyLicenses, verifyPackedNotices } from "./package-licenses";
 import { readChunkGraph } from "./packed-chunks";
-
-interface PackCheckRecord {
-  readonly ciRunId: string | null;
-  readonly ciRunAttempt: string | null;
-  readonly workflowEvent: string | null;
-  readonly gitCommit: string;
-  readonly gitTree: string;
-  readonly packageName: string;
-  readonly packageVersion: string;
-  readonly tarballFile: string;
-  readonly verifiedSha256: string;
-  readonly dirty: boolean;
-}
 
 const ROOT = process.cwd();
 const ALL_JS_SUBPATHS = [
@@ -72,13 +50,11 @@ function validateArgsAndManifest(): {
   readonly tarballPath: string;
   readonly manifest: CandidateManifest;
   readonly verifiedSha256: string;
-  readonly recordPath: string | undefined;
 } {
   const tarballArg = argValue("--tarball");
   const manifestArg = argValue("--manifest");
-  const recordArg = argValue("--record");
   if (!tarballArg || !manifestArg) {
-    throw new Error("Usage: bun scripts/pack-check.ts --tarball <path> --manifest <path> [--record <path>]");
+    throw new Error("Usage: bun scripts/pack-check.ts --tarball <path> --manifest <path>");
   }
   const tarballPath = path.resolve(ROOT, tarballArg);
   const manifestPath = path.resolve(ROOT, manifestArg);
@@ -134,7 +110,6 @@ function validateArgsAndManifest(): {
     tarballPath,
     manifest,
     verifiedSha256,
-    recordPath: recordArg ? path.resolve(ROOT, recordArg) : undefined,
   };
 }
 
@@ -319,7 +294,7 @@ function runTsc(
   run(tscBin, ["-p", tsconfigPath, "--noEmit"], cwd);
 }
 
-const { tarballPath, manifest, verifiedSha256, recordPath } = validateArgsAndManifest();
+const { tarballPath, manifest, verifiedSha256 } = validateArgsAndManifest();
 
 const rootManifest = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
   readonly workspaces: { readonly catalog: Readonly<Record<string, string>> };
@@ -332,7 +307,9 @@ const catalogPin = (name: string): string => {
   return version;
 };
 
-const tempRoot = mkdtempSync(path.join(os.tmpdir(), "workbench-pack-check-"));
+// Installed here on the real network; `pack-check-browser.ts` mounts them later under loopback.
+const fixturesDir = createPackFixturesDir();
+const tempRoot = fixturesDir;
 const standaloneDir = path.join(tempRoot, "fixture-standalone");
 const minReactDir = path.join(tempRoot, "fixture-min-react");
 const iconsOnlyDir = path.join(tempRoot, "fixture-icons-only");
@@ -1033,17 +1010,9 @@ export const allConsumerValues = [
     },
   );
 
-  // Per-entry browser checks, Tailwind token overrides, and dark-phone hydration in Chromium and WebKit
-  await runPackedBrowserChecks({
-    minReactDir,
-    iconsOnlyDir,
-    bareEditorDir,
-    composerOnlyDir,
-    fullPeerDir,
-  });
-
-  if (recordPath) {
-    const record: PackCheckRecord = {
+  const fixtures: PackedFixtures = {
+    dirs: { minReactDir, iconsOnlyDir, bareEditorDir, composerOnlyDir, fullPeerDir },
+    record: {
       ciRunId: manifest.ciRunId,
       ciRunAttempt: manifest.ciRunAttempt,
       workflowEvent: manifest.workflowEvent,
@@ -1054,14 +1023,16 @@ export const allConsumerValues = [
       tarballFile: manifest.tarballFile,
       verifiedSha256,
       dirty: manifest.dirty,
-    };
-    mkdirSync(path.dirname(recordPath), { recursive: true });
-    writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
-  }
+    },
+  };
+  writeFileSync(path.join(fixturesDir, PACKED_FIXTURES_FILE), `${JSON.stringify(fixtures, null, 2)}\n`);
 
-  console.log(
-    `pack-check: ok (${manifest.packageName}@${manifest.packageVersion} sha256=${verifiedSha256.slice(0, 12)}: ${dependencyCount} dependency licenses + DOM-free imports + peer floors and singletons + browser mounts and hydration in Chromium & WebKit)`,
+  console.error(
+    `pack-check: ok (${manifest.packageName}@${manifest.packageVersion} sha256=${verifiedSha256.slice(0, 12)}: ${dependencyCount} dependency licenses + DOM-free imports + peer floors and singletons)`,
   );
-} finally {
-  rmSync(tempRoot, { recursive: true, force: true });
+  // The only stdout line: the fixtures directory for `pack-check-browser.ts --fixtures`.
+  console.log(fixturesDir);
+} catch (error) {
+  removePackFixturesDir(fixturesDir);
+  throw error;
 }

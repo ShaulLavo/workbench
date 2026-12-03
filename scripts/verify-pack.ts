@@ -4,30 +4,40 @@ import os from "node:os";
 import path from "node:path";
 
 const ROOT = process.cwd();
-const tempDir = mkdtempSync(path.join(os.tmpdir(), "workbench-verify-pack-"));
 
-function runInherit(cmd: string, args: readonly string[]): void {
-  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: "inherit" });
+/** Runs a command with its stdout sent to stderr, so this script's stdout carries only the result. */
+function runQuiet(cmd: string, args: readonly string[]): void {
+  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: ["inherit", process.stderr, "inherit"] });
   if (result.status !== 0) {
     throw new Error(`Command failed (${cmd} ${args.join(" ")}) with status ${result.status}`);
   }
 }
 
+/** Runs a command and returns its stdout. */
+function runCapture(cmd: string, args: readonly string[]): string {
+  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(`Command failed (${cmd} ${args.join(" ")}) with status ${result.status}`);
+  }
+  return result.stdout.trim();
+}
+
+// Packs the release candidate, then installs and checks its fixtures, which needs the registry.
+// Prints only the fixtures directory, for `pack-check-browser.ts --fixtures`.
+const candidateDir = mkdtempSync(path.join(os.tmpdir(), "workbench-verify-pack-candidate-"));
 try {
-  runInherit("bun", ["scripts/pack-release.ts", "--out-dir", tempDir, "--allow-dirty"]);
-  const manifestPath = path.join(tempDir, "candidate-manifest.json");
+  runQuiet("bun", ["scripts/pack-release.ts", "--out-dir", candidateDir, "--allow-dirty"]);
+  const manifestPath = path.join(candidateDir, "candidate-manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { readonly tarballFile: string };
-  const tarballPath = path.join(tempDir, manifest.tarballFile);
-  const recordPath = path.join(tempDir, "pack-check-record.json");
-  runInherit("bun", [
+  const tarballPath = path.join(candidateDir, manifest.tarballFile);
+  const fixturesDir = runCapture("bun", [
     "scripts/pack-check.ts",
     "--tarball",
     tarballPath,
     "--manifest",
     manifestPath,
-    "--record",
-    recordPath,
   ]);
+  console.log(fixturesDir);
 } finally {
-  rmSync(tempDir, { recursive: true, force: true });
+  rmSync(candidateDir, { recursive: true, force: true });
 }

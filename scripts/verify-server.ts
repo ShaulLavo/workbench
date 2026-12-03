@@ -3,6 +3,7 @@ import path from "node:path";
 import { once } from "node:events";
 import { createServer as createViteServer } from "vite";
 import { withLoopbackServer } from "./loopback-server";
+import { requireLoopback } from "./require-loopback";
 
 const apps = {
   harness: { root: "apps/harness", title: "Workbench Harness" },
@@ -13,6 +14,7 @@ export async function withVerifyServer<T>(
   app: keyof typeof apps,
   run: (baseUrl: string) => Promise<T>,
 ): Promise<T> {
+  requireLoopback();
   const { root, title } = apps[app];
   const server = createServer();
   return await withLoopbackServer(server, async (baseUrl) => {
