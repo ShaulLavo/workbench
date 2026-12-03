@@ -7,6 +7,7 @@ export * from "./adapters/lsp.js";
 export * from "./adapters/preview.js";
 export * from "./adapters/terminal.js";
 export * from "./commands.js";
+export * from "./document-id.js";
 export * from "./errors.js";
 export * from "./focus-policy.js";
 export * from "./keyboard-inset.js";

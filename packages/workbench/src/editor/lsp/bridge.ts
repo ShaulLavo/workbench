@@ -1,4 +1,4 @@
-import type { ActivationFocusDecision, LspHostAdapter } from "../../core/index";
+import { isDetachedDocumentId, type ActivationFocusDecision, type LspHostAdapter } from "../../core/index";
 import type { LspManagedTransport } from "@singapore-editor/lsp";
 import {
   createLanguageServerAdapterPlugin,
@@ -76,8 +76,17 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       );
     },
   };
-  if (options.documentSync?.uriForDocument) {
-    return createLanguageServerAdapterPlugin({ ...config, documentSync: options.documentSync });
+  const documentSync = options.documentSync;
+  if (documentSync?.uriForDocument) {
+    return createLanguageServerAdapterPlugin({
+      ...config,
+      documentSync: {
+        ...documentSync,
+        // Called through `documentSync` so a method override keeps its receiver.
+        uriForDocument: (snapshot) =>
+          isDetachedDocument(snapshot.documentId) ? null : (documentSync.uriForDocument?.(snapshot) ?? null),
+      },
+    });
   }
 
   return createPathAwareLspPlugin((resolvePath) =>
@@ -86,7 +95,7 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       documentSync: {
         ...options.documentSync,
         uriForDocument: ({ documentId }) => {
-          if (documentId === null) return null;
+          if (documentId === null || isDetachedDocumentId(documentId)) return null;
           const path = resolvePath?.(documentId) ?? documentId;
           if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path;
           return adapter.pathToUri(path);
@@ -94,4 +103,9 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       },
     }),
   );
+}
+
+/** Detached drafts have no file on disk, so language servers never see them. */
+function isDetachedDocument(documentId: string | null): boolean {
+  return documentId !== null && isDetachedDocumentId(documentId);
 }

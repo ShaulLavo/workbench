@@ -269,6 +269,11 @@
     background: var(--wb-bg-panel);
   }
 
+  /* A collapsed terminal keeps only its header strip; override the height to match a custom header. */
+  .wb-split-grid[data-wb-mode="desktop"] > .wb-pane-terminal[data-terminal-state="collapsed"] {
+    height: var(--wb-terminal-collapsed-height, var(--wb-bar-height));
+  }
+
   .wb-pane-editor {
     flex: 1;
     background: var(--wb-bg-well);

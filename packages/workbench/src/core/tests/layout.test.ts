@@ -1,10 +1,13 @@
 import { describe, expect, test } from "vitest";
+import type { GlobalPaneGeometry } from "../adapters/layout";
 import {
   DEFAULT_PANE_GEOMETRY,
   dragPaneGeometry,
   fitPaneGeometry,
+  isSplitterOpen,
   loadGlobalPaneGeometry,
   saveGlobalPaneGeometry,
+  setSplitterOpen,
 } from "../layout";
 
 describe("layout", () => {
@@ -55,8 +58,32 @@ describe("layout", () => {
         map.set(k, v);
       },
     };
-    const next = { ...DEFAULT_PANE_GEOMETRY, explorerWidthPx: 312, terminalOpen: false };
+    const next = { ...DEFAULT_PANE_GEOMETRY, explorerWidthPx: 312, terminalState: "collapsed" as const };
     saveGlobalPaneGeometry(next, storage);
     expect(loadGlobalPaneGeometry(storage)).toEqual(next);
+  });
+
+  test("keeps the terminal's three states through fit, toggle and drag", () => {
+    const space = { width: 1200, height: 800 };
+    const collapsed: GlobalPaneGeometry = { ...DEFAULT_PANE_GEOMETRY, terminalState: "collapsed" };
+    expect(fitPaneGeometry(collapsed, space).terminalPx).toBe(0);
+    expect(isSplitterOpen(collapsed, "terminal")).toBe(false);
+    expect(setSplitterOpen(collapsed, "terminal", true).terminalState).toBe("open");
+    expect(setSplitterOpen(collapsed, "terminal", false).terminalState).toBe("collapsed");
+    expect(setSplitterOpen(DEFAULT_PANE_GEOMETRY, "terminal", false).terminalState).toBe("hidden");
+
+    const drag = (startGeometry: GlobalPaneGeometry, startPx: number, growth: number) =>
+      dragPaneGeometry("terminal", { startGeometry, startPx, growth, space }).terminalState;
+    expect(drag(collapsed, 0, 30)).toBe("collapsed");
+    expect(drag(collapsed, 0, -10)).toBe("hidden");
+    expect(drag(collapsed, 0, 200)).toBe("open");
+    expect(drag(DEFAULT_PANE_GEOMETRY, 220, -200)).toBe("hidden");
+  });
+
+  test("loads only known terminal states", () => {
+    const storage = (value: unknown) => ({ getItem: () => JSON.stringify(value) });
+    expect(loadGlobalPaneGeometry(storage({ terminalState: "hidden" })).terminalState).toBe("hidden");
+    expect(loadGlobalPaneGeometry(storage({ terminalState: "bogus" })).terminalState).toBe("open");
+    expect(loadGlobalPaneGeometry(storage({ terminalOpen: false })).terminalState).toBe("open");
   });
 });
