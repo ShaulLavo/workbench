@@ -76,13 +76,15 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       );
     },
   };
-  const customUri = options.documentSync?.uriForDocument;
-  if (customUri) {
+  const documentSync = options.documentSync;
+  if (documentSync?.uriForDocument) {
     return createLanguageServerAdapterPlugin({
       ...config,
       documentSync: {
-        ...options.documentSync,
-        uriForDocument: (snapshot) => (isSyncedDocumentId(snapshot.documentId) ? customUri(snapshot) : null),
+        ...documentSync,
+        // Called through `documentSync` so a method override keeps its receiver.
+        uriForDocument: (snapshot) =>
+          isDetachedDocument(snapshot.documentId) ? null : (documentSync.uriForDocument?.(snapshot) ?? null),
       },
     });
   }
@@ -93,7 +95,7 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
       documentSync: {
         ...options.documentSync,
         uriForDocument: ({ documentId }) => {
-          if (!isSyncedDocumentId(documentId)) return null;
+          if (documentId === null || isDetachedDocumentId(documentId)) return null;
           const path = resolvePath?.(documentId) ?? documentId;
           if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path;
           return adapter.pathToUri(path);
@@ -104,6 +106,6 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
 }
 
 /** Detached drafts have no file on disk, so language servers never see them. */
-function isSyncedDocumentId(documentId: string | null): documentId is string {
-  return documentId !== null && !isDetachedDocumentId(documentId);
+function isDetachedDocument(documentId: string | null): boolean {
+  return documentId !== null && isDetachedDocumentId(documentId);
 }

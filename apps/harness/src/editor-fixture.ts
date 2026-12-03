@@ -431,7 +431,6 @@ export function createHarnessEditorBundle({
   });
 
   const lsp: LspHostAdapter = {
-    status: lspStatus,
     pathToUri: (p) => `file:///workspace/${p}`,
     uriToPath: (u) => (u.startsWith("file:///workspace/") ? u.slice("file:///workspace/".length) : null),
     openLocation(loc, focus) {

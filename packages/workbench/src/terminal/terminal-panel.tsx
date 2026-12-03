@@ -19,7 +19,14 @@ import type {
 import { useSubscribable } from "../core/react/index";
 import { StrokeIcon } from "../icons/react";
 import type { ThemeVersionSource } from "../tokens/index";
-import { BarTab, BarTabStrip, cx, InlineRenameInput, type ContextMenuItem } from "../ui/index";
+import {
+  BarTab,
+  BarTabStrip,
+  cx,
+  InlineRenameInput,
+  useTerminalPaneControl,
+  type ContextMenuItem,
+} from "../ui/index";
 import type { GhosttyRuntime, Terminal } from "ghostty-webgpu";
 import type { TerminalThemeInput } from "./theme";
 import { TerminalView } from "./terminal-view";
@@ -27,7 +34,10 @@ import { TerminalView } from "./terminal-view";
 export interface TerminalPanelProps {
   readonly adapter: TerminalAdapter;
   readonly active?: boolean;
-  /** When true, hides the terminal stage while keeping the tab strip visible. */
+  /**
+   * When true, hides the terminal stage while keeping the tab strip visible. Inside a desktop
+   * `DesktopSplitGrid` both default to the grid's terminal state, so geometry drives the panel.
+   */
   readonly collapsed?: boolean;
   readonly onToggleCollapsed?: () => void;
   /**
@@ -193,8 +203,8 @@ function useRetainedSessions(
 export function TerminalPanel({
   adapter,
   active = true,
-  collapsed = false,
-  onToggleCollapsed,
+  collapsed: collapsedProp,
+  onToggleCollapsed: onToggleCollapsedProp,
   keepAlive = false,
   splitCreatesSession = false,
   theme,
@@ -228,6 +238,9 @@ export function TerminalPanel({
   onError,
   className,
 }: TerminalPanelProps) {
+  const pane = useTerminalPaneControl();
+  const collapsed = collapsedProp ?? pane?.collapsed ?? false;
+  const onToggleCollapsed = onToggleCollapsedProp ?? pane?.toggleCollapsed;
   const sessions = useSubscribable(adapter.sessions);
   const activeId = useSubscribable(adapter.activeId);
   const splitId = useSubscribable(adapter.splitId);

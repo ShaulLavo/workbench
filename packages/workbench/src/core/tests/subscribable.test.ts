@@ -116,3 +116,22 @@ test("derived snapshots subscribe once to a source listed twice", () => {
   stop();
   expect(counted.counter.active).toBe(0);
 });
+
+test("derived snapshots keep the sources they were created with when the caller mutates its array", () => {
+  const original = createSubscribable(1);
+  const replacement = createSubscribable(10);
+  const sources = [original];
+  const derived = createDerivedSubscribable(sources, (value: number) => value);
+  const listener = vi.fn();
+  const stop = derived.subscribe(listener);
+
+  sources[0] = replacement;
+  replacement.set(20);
+  expect(derived.getSnapshot()).toBe(1);
+  expect(listener).not.toHaveBeenCalled();
+
+  original.set(2);
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(derived.getSnapshot()).toBe(2);
+  stop();
+});

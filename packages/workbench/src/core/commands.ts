@@ -4,6 +4,8 @@ import {
   formatForDisplay,
   type BrowserDispatcher,
   type FocusNode,
+  type HostedFocusNode,
+  type KeyContext,
   type KeymapEntry,
 } from "@shaulavo/hotkeys";
 import type { HotkeyAdapter, TerminalHotkeyParentScope, WorkbenchCommand } from "./adapters/hotkeys.js";
@@ -104,20 +106,30 @@ export interface HotkeyAdapterOptions {
   readonly dispatcher: BrowserDispatcher;
   /** Focus node that runs registered commands; it is also the parent scope for hosted terminals. */
   readonly root: FocusNode<KeyboardEvent>;
-  /** The keymap the dispatcher was created with. Bindings and hints are read from it. */
+  /** The keymap the dispatcher was created with; it lists the chords each command could use. */
   readonly keymap: readonly KeymapEntry[];
   readonly platform?: HotkeyPlatform;
 }
 
 /**
  * `HotkeyAdapter` over an `@shaulavo/hotkeys` browser dispatcher: commands run when the dispatcher
- * resolves their binding under `root`, and bindings come from the dispatcher's keymap.
+ * resolves their binding under `root`. A command's bindings are the keymap chords that the
+ * dispatcher would resolve to it in `root`'s context, so hints follow unbinds, `command: null`
+ * overrides and context predicates exactly as key dispatch does.
  */
 export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapter {
   const { dispatcher, root } = options;
   const platform = options.platform ?? detectPlatform();
-  const bindingsByCommand = collectCommandBindings(options.keymap, platform);
-  const getBindings = (commandId: string): readonly string[] => bindingsByCommand.get(commandId) ?? [];
+  const chordsByCommand = groupChordsByCommand(options.keymap, platform);
+
+  const getBindings = (commandId: string): readonly string[] => {
+    const chords = chordsByCommand.get(commandId);
+    if (!chords) return [];
+    const contextStack = focusPathContexts(root);
+    return chords.filter(
+      (chord) => dispatcher.explain(chord, { contextStack }).active[0]?.command === commandId,
+    );
+  };
 
   return {
     registerCommands(commands) {
@@ -139,20 +151,26 @@ export function createHotkeyAdapter(options: HotkeyAdapterOptions): HotkeyAdapte
   };
 }
 
-/** Each command's chords in keymap order, with later unbinds removing the chords they name. */
-function collectCommandBindings(
+/** The distinct chords each command is bound to, in keymap order, before any resolution. */
+function groupChordsByCommand(
   keymap: readonly KeymapEntry[],
   platform: HotkeyPlatform,
 ): ReadonlyMap<string, readonly string[]> {
-  const byCommand = new Map<string, readonly string[]>();
+  const byCommand = new Map<string, string[]>();
   for (const { payload } of compileKeymap(keymap, platform).bindings) {
-    if (payload.command !== null) {
-      byCommand.set(payload.command, (byCommand.get(payload.command) ?? []).concat([payload.chord]));
-      continue;
-    }
-    if (payload.unbind === null) continue;
-    const remaining = byCommand.get(payload.unbind)?.filter((chord) => chord !== payload.chord);
-    if (remaining) byCommand.set(payload.unbind, remaining);
+    if (payload.command === null) continue;
+    const chords = byCommand.get(payload.command);
+    if (!chords) byCommand.set(payload.command, [payload.chord]);
+    else if (!chords.includes(payload.chord)) chords.push(payload.chord);
   }
   return byCommand;
+}
+
+/** Contexts from the outermost ancestor down to `node`, the order key dispatch matches against. */
+function focusPathContexts(node: HostedFocusNode): KeyContext[] {
+  const contexts: KeyContext[] = [];
+  for (let current: HostedFocusNode | null = node; current; current = current.parent) {
+    contexts.push(current.context());
+  }
+  return contexts.reverse();
 }

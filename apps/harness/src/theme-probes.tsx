@@ -3,6 +3,7 @@ import { VirtualList, WorkbenchShell } from "@shaulavo/workbench";
 import { createSubscribable } from "@shaulavo/workbench/core";
 import { FileTreeModel, FileTreeView, prepareFileTreeInput } from "@shaulavo/workbench/tree";
 
+export { focusPane } from "@shaulavo/workbench";
 export { createDerivedSubscribable, createSubscribable } from "@shaulavo/workbench/core";
 export { buildWorkbenchEditorTheme } from "@shaulavo/workbench/editor";
 export {

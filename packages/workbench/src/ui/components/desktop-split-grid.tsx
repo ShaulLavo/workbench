@@ -11,6 +11,7 @@ import { useSubscribable } from "../../core/react/index";
 import { cx } from "../utils/cx";
 import { PaneSwitcherBar, type MobilePaneTab } from "./mobile-pane-shell";
 import { Splitter, type SplitterChangeMeta } from "./splitter";
+import { TerminalPaneContext, type TerminalPaneControl } from "./terminal-pane-context";
 
 export type DesktopSplitSlot = "explorer" | "editor" | "preview" | "terminal";
 
@@ -189,6 +190,18 @@ export function DesktopSplitGrid({
     terminalState: terminal === undefined ? "hidden" : displayed.terminalState,
   };
   const terminalState = effectiveGeometry.terminalState;
+  // Phone panes always show the whole terminal, so only the desktop grid publishes a collapse state.
+  const terminalPaneControl: TerminalPaneControl | null = isPhone
+    ? null
+    : {
+        collapsed: terminalState === "collapsed",
+        toggleCollapsed() {
+          const current = layout.geometry.getSnapshot();
+          const next = current.terminalState === "collapsed" ? "open" : "collapsed";
+          layout.setGeometry({ ...current, terminalState: next });
+          layout.commitGeometry();
+        },
+      };
   const fitted = fitPaneGeometry(effectiveGeometry, space);
 
   function setPaneDraft(pane: SplitterId, next: GlobalPaneGeometry | null | undefined): void {
@@ -326,7 +339,7 @@ export function DesktopSplitGrid({
             style={isPhone || terminalState !== "open" ? undefined : { height: `${fitted.terminalPx}px` }}
             hidden={isPhone ? activeSlot !== "terminal" : terminalState === "hidden"}
           >
-            {terminal}
+            <TerminalPaneContext value={terminalPaneControl}>{terminal}</TerminalPaneContext>
           </section>
         </>
       ) : null}

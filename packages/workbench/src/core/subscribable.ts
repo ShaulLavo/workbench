@@ -60,8 +60,9 @@ export function createDerivedSubscribable<TOutput>(
   project: (...inputs: never[]) => TOutput,
   equals: (a: TOutput, b: TOutput) => boolean = Object.is,
 ): Subscribable<TOutput> {
+  // Copy the list once so later caller mutations can't split reads from subscriptions.
   const sources: readonly Subscribable<unknown>[] = isSourceList(sourceOrSources)
-    ? sourceOrSources
+    ? sourceOrSources.slice()
     : [sourceOrSources];
   const run = project as (...inputs: unknown[]) => TOutput;
   const lastInputs = sources.map((source) => source.getSnapshot());

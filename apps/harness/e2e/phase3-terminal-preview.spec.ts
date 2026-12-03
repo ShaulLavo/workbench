@@ -393,3 +393,66 @@ test("attaches retained terminals on first display and resizes only while visibl
   );
   await expect(stats).toHaveAttribute("data-terminal-detaches", "0");
 });
+
+test("focusPane skips a closed pane and reaches a collapsed terminal's selected tab", async ({
+  page,
+}, testInfo) => {
+  test.skip(isTouchProject(testInfo), "The desktop grid owns pane geometry; phones show one pane at a time.");
+  const errors = await openHarness(page, "/");
+  const probes = "/src/theme-probes.tsx";
+  const focusPaneIn = (pane: "explorer" | "terminal") =>
+    page.evaluate(
+      async ({ url, target }) => {
+        const { focusPane }: typeof import("../src/theme-probes") = await import(url);
+        const before = document.activeElement;
+        const ok = focusPane(target);
+        const active = document.activeElement;
+        return {
+          ok,
+          moved: active !== before,
+          role: active?.getAttribute("role") ?? null,
+          selected: active?.getAttribute("aria-selected") ?? null,
+          inPane: Boolean(active?.closest(`[data-wb-pane="${target}"]`)),
+        };
+      },
+      { url: probes, target: pane },
+    );
+
+  // A closed desktop pane keeps its DOM but must not take focus.
+  await page.getByRole("separator", { name: "Resize explorer" }).press("Enter");
+  await expect(page.locator('[data-wb-pane="explorer"]')).toBeHidden();
+  expect(await focusPaneIn("explorer")).toMatchObject({ ok: false, moved: false });
+
+  // The header chevron collapses the grid's terminal geometry; the panel follows it.
+  const terminalPane = page.locator('[data-wb-pane="terminal"]');
+  await expect(terminalPane.locator('[data-wb-terminal][data-session-id="bash-1"]')).toHaveAttribute(
+    "data-ready",
+    "true",
+    { timeout: 15000 },
+  );
+  await page.getByTestId("wb-term-collapse").click();
+  await expect(terminalPane).toHaveAttribute("data-terminal-state", "collapsed");
+  await expect(page.getByTestId("wb-term-collapse")).toHaveAttribute("aria-expanded", "false");
+  await expect(terminalPane.locator(".wb-terminal-stage")).toBeHidden();
+
+  expect(await focusPaneIn("terminal")).toEqual({
+    ok: true,
+    moved: true,
+    role: "tab",
+    selected: "true",
+    inPane: true,
+  });
+
+  // Tabbing through the collapsed header never reaches the hidden terminal body.
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest(".wb-terminal-stage")))).toBe(
+      false,
+    );
+  }
+
+  await page.getByTestId("wb-term-collapse").click();
+  await expect(terminalPane).toHaveAttribute("data-terminal-state", "open");
+  await expect(terminalPane.locator(".wb-terminal-stage")).toBeVisible();
+  expect(errors).toEqual([]);
+});

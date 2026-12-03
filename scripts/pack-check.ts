@@ -854,7 +854,9 @@ import {
   useViewportMode,
   useWorkbenchTheme,
   focusPane,
+  useTerminalPaneControl,
   type InlineRenameInputProps,
+  type TerminalPaneControl,
   type RenderErrorFallbackProps,
   type SearchMatch,
   type SearchQueryOptions,
@@ -941,6 +943,7 @@ import { DiffEditorView } from "@shaulavo/workbench/editor/diff";
 
 export type AllConsumerTypes = [
   InlineRenameInputProps,
+  TerminalPaneControl,
   RenderErrorFallbackProps,
   SearchMatch,
   SearchQueryOptions,
@@ -997,6 +1000,7 @@ export const allConsumerValues = [
   useViewportMode,
   useWorkbenchTheme,
   focusPane,
+  useTerminalPaneControl,
   createDerivedSubscribable,
   createHotkeyAdapter,
   isDetachedDocumentId,

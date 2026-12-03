@@ -4,13 +4,18 @@ import { createBrowserDispatcher, detectPlatform } from "@shaulavo/hotkeys";
 import {
   createDefaultHotkeyAdapter,
   createReplayGate,
+  DEFAULT_PANE_GEOMETRY,
+  type GlobalPaneGeometry,
   type HotkeyAdapter,
+  type LayoutAdapter,
   type Subscribable,
   type TerminalAdapter,
   type TerminalAttachment,
   type TerminalSessionInfo,
   type TerminalStreamEvent,
+  type WorkbenchPaneId,
 } from "../../core/index";
+import { DesktopSplitGrid } from "../../ui/index";
 import { Terminal, type GhosttyRuntime, type LinkProvider, type TerminalTheme } from "ghostty-webgpu";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachConfiguredTerminalHotkeys } from "../terminal-view";
@@ -3007,5 +3012,86 @@ describe("@shaulavo/workbench-terminal", () => {
       dispatcher.dispose();
       createSpy.mockRestore();
     }
+  });
+});
+
+describe("TerminalPanel inside DesktopSplitGrid", () => {
+  afterEach(() => {
+    cleanupMounted();
+  });
+
+  it("follows a collapsed geometry snapshot and toggles the layout from its header", async () => {
+    const createSpy = vi
+      .spyOn(Terminal, "create")
+      .mockImplementation(async () => createMockPanelTerminal(new Set(), () => {}));
+    const geometry = createSubscribable<GlobalPaneGeometry>({
+      ...DEFAULT_PANE_GEOMETRY,
+      terminalState: "collapsed",
+    });
+    const commitGeometry = vi.fn();
+    const layout: LayoutAdapter = {
+      geometry,
+      setGeometry: (next) => geometry.set(next),
+      commitGeometry,
+      mobileActivePane: createSubscribable<WorkbenchPaneId>("editor"),
+      setMobileActivePane: () => {},
+    };
+    const adapter = createTestTerminalAdapter({
+      sessions: createSubscribable<readonly TerminalSessionInfo[]>([
+        { id: "s1", title: "bash", status: "ready" },
+      ]),
+    });
+    try {
+      const host = mount(
+        <DesktopSplitGrid
+          layout={layout}
+          editor={<div />}
+          terminal={<TerminalPanel adapter={adapter} loadRuntime={async () => ({}) as GhosttyRuntime} />}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const panel = () => host.querySelector<HTMLElement>("[data-wb-terminal-panel]")!;
+      const collapse = () => host.querySelector<HTMLButtonElement>('[data-testid="wb-term-collapse"]')!;
+      expect(panel().dataset.collapsed).toBe("true");
+      expect(collapse().getAttribute("aria-expanded")).toBe("false");
+
+      act(() => collapse().click());
+      expect(geometry.getSnapshot().terminalState).toBe("open");
+      expect(commitGeometry).toHaveBeenCalledTimes(1);
+      expect(panel().dataset.collapsed).toBe("false");
+      expect(collapse().getAttribute("aria-expanded")).toBe("true");
+
+      act(() => collapse().click());
+      expect(geometry.getSnapshot().terminalState).toBe("collapsed");
+      expect(panel().dataset.collapsed).toBe("true");
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it("shows the whole terminal with no collapse control in phone mode", () => {
+    const geometry = createSubscribable<GlobalPaneGeometry>({
+      ...DEFAULT_PANE_GEOMETRY,
+      terminalState: "collapsed",
+    });
+    const layout: LayoutAdapter = {
+      geometry,
+      setGeometry: (next) => geometry.set(next),
+      commitGeometry: () => {},
+      mobileActivePane: createSubscribable<WorkbenchPaneId>("terminal"),
+      setMobileActivePane: () => {},
+    };
+    const host = mount(
+      <DesktopSplitGrid
+        layout={layout}
+        mode="phone"
+        editor={<div />}
+        terminal={<TerminalPanel adapter={createTestTerminalAdapter()} />}
+      />,
+    );
+    expect(host.querySelector<HTMLElement>("[data-wb-terminal-panel]")?.dataset.collapsed).toBe("false");
+    expect(host.querySelector('[data-testid="wb-term-collapse"]')).toBeNull();
   });
 });

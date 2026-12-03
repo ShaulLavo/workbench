@@ -54,3 +54,21 @@ test("a custom uriForDocument never sees detached drafts", () => {
   expect(uriFor(displacedDocumentId(2, "src/a.ts"))).toBeNull();
   expect(custom).toHaveBeenCalledTimes(1);
 });
+
+test("a custom uriForDocument still names anonymous buffers and keeps its receiver", () => {
+  const documentSync = {
+    root: "memory://host",
+    uriForDocument(this: { readonly root: string }, { documentId }: { readonly documentId: string | null }) {
+      return `${this.root}/${documentId ?? "untitled"}`;
+    },
+  };
+  createWorkbenchLspPlugin({
+    adapter,
+    languageId: "typescript",
+    rootUri: "file:///workspace",
+    documentSync: documentSync as unknown as NonNullable<LanguageServerAdapterPluginOptions["documentSync"]>,
+  });
+  expect(uriFor(null)).toBe("memory://host/untitled");
+  expect(uriFor("src/a.ts")).toBe("memory://host/src/a.ts");
+  expect(uriFor(displacedDocumentId(3, "src/a.ts"))).toBeNull();
+});
