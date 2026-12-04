@@ -75,7 +75,7 @@
     "test:browser": "bun run build && bun run test:browser:run",
     "verify:browser": "bun scripts/verify-browser.ts",
     "verify": "bun scripts/verify.ts",
-    "verify:loopback": "bun scripts/pack-check-browser.ts --fixtures \"$WORKBENCH_PACK_FIXTURES\" && bun run gates:no-build && bun run test:unit:no-build && bun run bench:tree:gate && bun run test:browser:run"
+    "verify:loopback": "bun scripts/pack-check-browser.ts --fixtures \"$WORKBENCH_PACK_FIXTURES\" && bun run gates:no-build && bun run test:unit:no-build && bun run test:browser:run"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",

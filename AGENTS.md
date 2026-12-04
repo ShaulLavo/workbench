@@ -27,10 +27,12 @@
 ## Verification
 
 - Drive `apps/harness` through `.agents/skills/verify-workbench/SKILL.md` (`bun run verify:browser look --doctor`, `bun run test:browser`).
-- Run `bun run verify` before opening a PR. It runs `verify:pack` (packs the release candidate, installs its fixtures from the registry into a fresh directory and prints that directory), then `verify:loopback` with it as `WORKBENCH_PACK_FIXTURES` (the pack check's browser stage, `gates:no-build`, `test:unit:no-build`, `bench:tree:gate`, `test:browser:run`).
+- Run `bun run verify` before opening a PR. It runs `verify:pack` (packs the release candidate, installs its fixtures from the registry into a fresh directory and prints that directory), then `verify:loopback` with it as `WORKBENCH_PACK_FIXTURES` (the pack check's browser stage, `gates:no-build`, `test:unit:no-build`, `test:browser:run`).
 - On the shared build host (Linux with `/work/heavy-runner/current/run.js` installed), every browser entry (the verification server behind the Playwright suite and `verify:browser`, and the pack check's browser stage) refuses to start unless the only visible interface is loopback, and prints the heavy-runner `--net loopback ... -- env` prefix to put in front of your unchanged command. Other jobs' Docker containers change interfaces there, and Chromium then cancels every in-flight request, localhost ones included, with `net::ERR_NETWORK_CHANGED`, which leaves the harness blank. The check does nothing anywhere else. The heavy runner puts `--class browser` jobs in that loopback namespace by default (`--net host` opts out); jobs of other classes that launch browsers, `--class suite` included, still need `--net loopback`. The fixture install needs the registry, so verify there in two steps:
 
 ```sh
 dir=$(bun /work/heavy-runner/current/run.js --host local --class suite verify-pack -- env bun run --silent verify:pack) &&
   bun /work/heavy-runner/current/run.js --host local --class browser --net loopback verify-loopback -- env WORKBENCH_PACK_FIXTURES="$dir" bun run verify:loopback
 ```
+
+- Run `bun run bench:tree:gate` separately for tree performance. It compares the checkout against `origin/main` in the same process. Set `BENCH_TREE_BASE_REF` to use another local Git ref.
