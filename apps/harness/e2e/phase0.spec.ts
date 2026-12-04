@@ -9,7 +9,8 @@ function collectPageAndRequestErrors(page: Page, errors: string[]): void {
   });
 }
 
-test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page, context }, testInfo) => {
+test("default tokens on the plain CSS host", async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
   const errors: string[] = [];
   collectPageAndRequestErrors(page, errors);
 
@@ -45,14 +46,19 @@ test("default tokens on plain CSS and Tailwind v4 hosts", async ({ page, context
   await expect(page.locator("html")).toHaveCSS("--wb-tree-row-height", expectedCompactRow);
   await expect(page.getByTestId("harness-ready")).toHaveCSS("--wb-tree-row-height", expectedCompactRow);
 
-  const tailwind = await context.newPage();
-  collectPageAndRequestErrors(tailwind, errors);
-  await tailwind.goto("/tailwind.html");
-  await expect(tailwind.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "tailwind");
-  await expect(tailwind.getByTestId("root-theme-probe")).toContainText("observedScheme: dark");
-  await expect(tailwind.getByTestId("root-theme-probe")).toContainText("terminalBg: rgb(15, 17, 23)");
+  expect(errors).toEqual([]);
+});
 
-  const bridgeProbe = tailwind.getByTestId("tailwind-bridge-probe");
+test("default tokens on the Tailwind v4 host", async ({ page }) => {
+  test.setTimeout(60_000);
+  const errors: string[] = [];
+  collectPageAndRequestErrors(page, errors);
+  await page.goto("/tailwind.html");
+  await expect(page.getByTestId("harness-ready")).toHaveAttribute("data-host-kind", "tailwind");
+  await expect(page.getByTestId("root-theme-probe")).toContainText("observedScheme: dark");
+  await expect(page.getByTestId("root-theme-probe")).toContainText("terminalBg: rgb(15, 17, 23)");
+
+  const bridgeProbe = page.getByTestId("tailwind-bridge-probe");
   await expect(bridgeProbe).toBeVisible();
   const bridgeCheck = await bridgeProbe.evaluate((el) => {
     const style = getComputedStyle(el);

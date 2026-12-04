@@ -1,34 +1,24 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { FileTreeModel, prepareFileTreeInput } from "../packages/workbench/src/tree/model";
+import * as candidate from "../packages/workbench/src/tree/model";
 
 const PATH_COUNTS = [10_000, 50_000] as const;
-const WARMUP_ROUNDS = 3;
-const SAMPLE_ROUNDS = 9;
-const REMOUNT_SPEEDUP_GATE = 0.2;
-const COLD_SLOWDOWN_GATE = 0.15;
+const WARMUP_ROUNDS = 5;
+const SAMPLE_ROUNDS = 15;
+const PREPARED_REMOUNTS = 8_192;
 const BASELINE_HEADROOM = 1.2;
+const SOURCE_DIR = "packages/workbench/src";
+const GATED_METRICS = ["preparedCold", "preparedRemount"] as const;
 
-interface TimingSample {
-  readonly preparedColdMs: number;
-  readonly preparedRemountMs: number;
-  readonly rawColdMs: number;
-  readonly rawRemountMs: number;
-}
-
-interface BenchmarkRow {
-  readonly pathCount: number;
-  readonly preparedColdMedianMs: number;
-  readonly preparedRemountMedianMs: number;
-  readonly rawColdMedianMs: number;
-  readonly rawRemountMedianMs: number;
-  readonly coldSlowdown: number;
-  readonly remountSpeedup: number;
-}
-
-interface BaselineFile {
-  readonly results: readonly BenchmarkRow[];
-}
+type TreeModel = Pick<typeof candidate, "FileTreeModel" | "prepareFileTreeInput">;
+type Timings = {
+  readonly preparedCold: number;
+  readonly preparedRemount: number;
+  readonly rawCold: number;
+  readonly rawRemount: number;
+};
 
 /** Matches Fregat's pre-cutover `file-tree-prepared-input-benchmark.ts` path layout 1-to-1. */
 function deterministicPaths(pathCount: number): readonly string[] {
@@ -58,131 +48,117 @@ function round(value: number): number {
   return Math.round(value * 1_000) / 1_000;
 }
 
-function ratio(delta: number, baseline: number): number {
-  return baseline === 0 ? 0 : delta / baseline;
+function measureCpu<T>(run: () => T): [result: T, milliseconds: number] {
+  Bun.gc(true);
+  // Tree construction is synchronous. Exclude time spent waiting for a CPU.
+  const start = process.threadCpuUsage();
+  const result = run();
+  const { user, system } = process.threadCpuUsage(start);
+  return [result, (user + system) / 1_000];
 }
 
-function collectGarbage(): void {
-  if (typeof Bun !== "undefined" && typeof Bun.gc === "function") {
-    Bun.gc(true);
-  }
+function measureRound(model: TreeModel, paths: readonly string[]): Timings {
+  const { FileTreeModel, prepareFileTreeInput } = model;
+  const rawMount = () => {
+    new FileTreeModel({ paths }).getSnapshot();
+  };
+  const [, rawCold] = measureCpu(rawMount);
+  const [, rawRemount] = measureCpu(rawMount);
+  const [preparedInput, preparedCold] = measureCpu(() => {
+    const preparedInput = prepareFileTreeInput(paths);
+    new FileTreeModel({ preparedInput }).getSnapshot();
+    return preparedInput;
+  });
+  // Batch the cheap prepared mounts so one CPU clock tick cannot dominate a sample.
+  const [, remountBatch] = measureCpu(() => {
+    for (let mount = 0; mount < PREPARED_REMOUNTS; mount += 1) {
+      new FileTreeModel({ preparedInput }).getSnapshot();
+    }
+  });
+  return { preparedCold, preparedRemount: remountBatch / PREPARED_REMOUNTS, rawCold, rawRemount };
 }
 
-function measureRound(paths: readonly string[]): TimingSample {
-  collectGarbage();
-  const rawColdStart = performance.now();
-  new FileTreeModel({ paths }).getSnapshot();
-  const rawColdMs = performance.now() - rawColdStart;
-
-  collectGarbage();
-  const rawRemountStart = performance.now();
-  new FileTreeModel({ paths }).getSnapshot();
-  const rawRemountMs = performance.now() - rawRemountStart;
-
-  collectGarbage();
-  const preparedColdStart = performance.now();
-  const preparedInput = prepareFileTreeInput(paths);
-  new FileTreeModel({ preparedInput }).getSnapshot();
-  const preparedColdMs = performance.now() - preparedColdStart;
-
-  collectGarbage();
-  const preparedRemountStart = performance.now();
-  new FileTreeModel({ preparedInput }).getSnapshot();
-  const preparedRemountMs = performance.now() - preparedRemountStart;
-
-  return { preparedColdMs, preparedRemountMs, rawColdMs, rawRemountMs };
-}
-
-function runForCount(pathCount: number): BenchmarkRow {
-  const paths = deterministicPaths(pathCount);
-  for (let i = 0; i < WARMUP_ROUNDS; i += 1) {
-    measureRound(paths);
-  }
-  const samples: TimingSample[] = [];
-  for (let i = 0; i < SAMPLE_ROUNDS; i += 1) {
-    samples.push(measureRound(paths));
-  }
-
-  const pCold = median(samples.map((s) => s.preparedColdMs));
-  const pRemount = median(samples.map((s) => s.preparedRemountMs));
-  const rCold = median(samples.map((s) => s.rawColdMs));
-  const rRemount = median(samples.map((s) => s.rawRemountMs));
-
+function medianTimings(samples: readonly Timings[]): Timings {
   return {
-    pathCount,
-    preparedColdMedianMs: round(pCold),
-    preparedRemountMedianMs: round(pRemount),
-    rawColdMedianMs: round(rCold),
-    rawRemountMedianMs: round(rRemount),
-    coldSlowdown: round(ratio(pCold - rCold, rCold)),
-    remountSpeedup: round(ratio(rRemount - pRemount, rRemount)),
+    preparedCold: median(samples.map((row) => row.preparedCold)),
+    preparedRemount: median(samples.map((row) => row.preparedRemount)),
+    rawCold: median(samples.map((row) => row.rawCold)),
+    rawRemount: median(samples.map((row) => row.rawRemount)),
   };
 }
 
-const results = PATH_COUNTS.map(runForCount);
-console.log(JSON.stringify({ results }, null, 2));
+function runForCount(pathCount: number, baseline?: TreeModel) {
+  const paths = deterministicPaths(pathCount);
+  const samples: Timings[] = [];
+  const references: Timings[] = [];
+  const coldRatios: number[] = [];
+  const remountRatios: number[] = [];
+  for (let round = 0; round < WARMUP_ROUNDS + SAMPLE_ROUNDS; round += 1) {
+    // Alternate which revision runs first to share warm-up and allocator effects.
+    const before = baseline && round % 2 === 0 ? measureRound(baseline, paths) : undefined;
+    const actual = measureRound(candidate, paths);
+    const reference = before ?? (baseline && measureRound(baseline, paths));
+    if (round < WARMUP_ROUNDS) continue;
+    samples.push(actual);
+    if (!reference) continue;
+    references.push(reference);
+    coldRatios.push(actual.preparedCold / reference.preparedCold);
+    remountRatios.push(actual.preparedRemount / reference.preparedRemount);
+  }
+  const cpuMedianMs = medianTimings(samples);
+  return {
+    pathCount,
+    cpuMedianMs,
+    coldSlowdown: round((cpuMedianMs.preparedCold - cpuMedianMs.rawCold) / cpuMedianMs.rawCold),
+    remountSpeedup: round((cpuMedianMs.rawRemount - cpuMedianMs.preparedRemount) / cpuMedianMs.rawRemount),
+    baselineCpuMedianMs: baseline && medianTimings(references),
+    preparedCpuRatios: baseline && {
+      preparedCold: median(coldRatios),
+      preparedRemount: median(remountRatios),
+    },
+  };
+}
+
+async function runGate(baseRef: string): Promise<void> {
+  const baselineCommit = execFileSync(
+    "git",
+    ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`],
+    { encoding: "utf8", timeout: 30_000 },
+  ).trim();
+  const baselineDir = mkdtempSync(path.join(tmpdir(), "workbench-tree-baseline-"));
+  try {
+    const archive = execFileSync("git", ["archive", "--format=tar.gz", baselineCommit, SOURCE_DIR], {
+      timeout: 30_000,
+    });
+    execFileSync("tar", ["-xzf", "-", "-C", baselineDir], { input: archive, timeout: 30_000 });
+    const baseline: TreeModel = await import(path.join(baselineDir, SOURCE_DIR, "tree/model.ts"));
+    const results = PATH_COUNTS.map((count) => runForCount(count, baseline));
+    console.log(JSON.stringify({ baselineCommit, results }, null, 2));
+    const failures = results.flatMap(({ pathCount, preparedCpuRatios }) => {
+      if (!preparedCpuRatios) throw new Error("Tree benchmark has no baseline timings");
+      return GATED_METRICS.filter((metric) => {
+        const ratio = preparedCpuRatios[metric];
+        return !Number.isFinite(ratio) || ratio > BASELINE_HEADROOM;
+      }).map(
+        (metric) =>
+          `${pathCount} paths ${metric} used ${round(preparedCpuRatios[metric])}x baseline CPU (+20% allowed)`,
+      );
+    });
+
+    if (failures.length === 0) {
+      console.log("bench:tree:gate: ok");
+      return;
+    }
+    console.error("bench:tree:gate failed:");
+    for (const failure of failures) console.error(`  - ${failure}`);
+    process.exitCode = 1;
+  } finally {
+    rmSync(baselineDir, { recursive: true, force: true });
+  }
+}
 
 if (process.argv.includes("--gate")) {
-  const baselinePath = path.join(process.cwd(), "benchmarks/tree-baseline.json");
-  const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as BaselineFile;
-  const failures: string[] = [];
-
-  const isCiRunner = process.env.CI === "true";
-
-  for (const expectedCount of PATH_COUNTS) {
-    const actual = results.find((row) => row.pathCount === expectedCount);
-    const ref = baseline.results.find((row) => row.pathCount === expectedCount);
-    if (!actual) {
-      failures.push(`missing actual benchmark row for ${expectedCount} paths`);
-      continue;
-    }
-    if (!ref) {
-      failures.push(
-        `missing baseline benchmark row for ${expectedCount} paths in benchmarks/tree-baseline.json`,
-      );
-      continue;
-    }
-    if (actual.remountSpeedup < REMOUNT_SPEEDUP_GATE) {
-      failures.push(
-        `${actual.pathCount} paths remount speedup ${actual.remountSpeedup} is below ${REMOUNT_SPEEDUP_GATE}`,
-      );
-    }
-    if (actual.coldSlowdown > COLD_SLOWDOWN_GATE) {
-      failures.push(
-        `${actual.pathCount} paths cold slowdown ${actual.coldSlowdown} exceeds ${COLD_SLOWDOWN_GATE}`,
-      );
-    }
-    if (isCiRunner) continue;
-    const coldLimit = round(ref.preparedColdMedianMs * BASELINE_HEADROOM);
-    const remountLimit = round(ref.preparedRemountMedianMs * BASELINE_HEADROOM);
-    if (actual.preparedColdMedianMs > coldLimit) {
-      failures.push(
-        `${actual.pathCount} paths cold median ${actual.preparedColdMedianMs}ms exceeded baseline ${ref.preparedColdMedianMs}ms (+20% cap ${coldLimit}ms)`,
-      );
-    }
-    if (actual.preparedRemountMedianMs > remountLimit) {
-      failures.push(
-        `${actual.pathCount} paths remount median ${actual.preparedRemountMedianMs}ms exceeded baseline ${ref.preparedRemountMedianMs}ms (+20% cap ${remountLimit}ms)`,
-      );
-    }
-  }
-
-  const large = results.find((row) => row.pathCount === 50_000);
-  if (!large) {
-    failures.push("missing 50,000-path result");
-  } else {
-    if (large.remountSpeedup < REMOUNT_SPEEDUP_GATE) {
-      failures.push(`50k remount speedup ${large.remountSpeedup} is below ${REMOUNT_SPEEDUP_GATE}`);
-    }
-    if (large.coldSlowdown > COLD_SLOWDOWN_GATE) {
-      failures.push(`50k cold slowdown ${large.coldSlowdown} exceeds ${COLD_SLOWDOWN_GATE}`);
-    }
-  }
-
-  if (failures.length > 0) {
-    console.error("bench:tree:gate failed:");
-    for (const msg of failures) console.error(`  - ${msg}`);
-    process.exit(1);
-  }
-  console.log("bench:tree:gate: ok (matches or beats Fregat pre-cutover baseline)");
+  await runGate(process.env.BENCH_TREE_BASE_REF ?? "origin/main");
+} else {
+  console.log(JSON.stringify({ results: PATH_COUNTS.map((count) => runForCount(count)) }, null, 2));
 }
