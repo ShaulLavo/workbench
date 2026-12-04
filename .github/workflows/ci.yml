@@ -88,16 +88,16 @@ jobs:
             release-candidate/pack-check-record.json
 
   tree-benchmark:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
       - run: bun run bench:tree:gate
         env:
-          BENCH_TREE_BASE_REF: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || 'origin/main' }}
+          BENCH_TREE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
