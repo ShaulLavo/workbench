@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "key": "wide-component apps/harness/src/HarnessApp.tsx#HarnessWorkspace",
+      "allowance": 47,
+      "reason": "Pre-existing interactive verification harness workspace combining all workbench surface fixtures; shrink as harness controls are extracted."
+    },
+    {
+      "key": "wide-component packages/workbench/src/tree/react/file-tree-view.tsx#WorkspaceFileTreeView",
+      "allowance": 21,
+      "reason": "Pre-existing file-tree view coordinating selection, rename, upload, drag/drop, and keyboard state; shrink as sub-hooks are extracted."
+    }
+  ]
+}
