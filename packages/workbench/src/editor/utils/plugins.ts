@@ -3,8 +3,8 @@ import {
   createDocumentLinkPlugin,
   createMergeConflictPlugin,
   createOccurrenceHighlightPlugin,
+  type EditorPlugin,
 } from "@singapore-editor/dom";
-import type { EditorPlugin } from "@singapore-editor/dom";
 import type { EditorSyntaxLanguageId } from "@singapore-editor/core";
 import { createEditorFindPlugin } from "@singapore-editor/find";
 import {

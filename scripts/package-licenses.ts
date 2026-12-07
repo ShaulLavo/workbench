@@ -58,19 +58,27 @@ function dependencyEdges(manifest: PackageManifest): Map<string, boolean> {
   return edges;
 }
 
+function enqueueDependencies(
+  parent: InstalledPackage,
+  visited: Set<string>,
+  packages: InstalledPackage[],
+): void {
+  for (const [name, optional] of dependencyEdges(parent.manifest)) {
+    const resolved = findDependency(parent.root, name);
+    if (!resolved && optional) continue;
+    if (!resolved) throw new Error(`${parent.manifest.name} has an unresolved dependency: ${name}`);
+    if (visited.has(resolved)) continue;
+    visited.add(resolved);
+    packages.push(readPackage(resolved));
+  }
+}
+
 function dependencyGraph(root: string): readonly InstalledPackage[] {
   const visited = new Set([realpathSync(root)]);
   const entry = readPackage(root);
   const packages = [entry];
   for (const parent of packages) {
-    for (const [name, optional] of dependencyEdges(parent.manifest)) {
-      const resolved = findDependency(parent.root, name);
-      if (!resolved && optional) continue;
-      if (!resolved) throw new Error(`${parent.manifest.name} has an unresolved dependency: ${name}`);
-      if (visited.has(resolved)) continue;
-      visited.add(resolved);
-      packages.push(readPackage(resolved));
-    }
+    enqueueDependencies(parent, visited, packages);
   }
   return packages.slice(1);
 }
@@ -140,14 +148,18 @@ function chunkSources(file: string): readonly string[] {
   return [];
 }
 
+function collectChunkPackagePaths(dist: string, chunk: string, paths: Set<string>): void {
+  for (const source of chunkSources(path.join(dist, chunk))) {
+    const match = source.match(/^(.*(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+)\//);
+    if (match?.[1]) paths.add(path.resolve(WORKBENCH_DIR, "dist", path.dirname(chunk), match[1]));
+  }
+}
+
 function bundlePackages(packedDir: string): readonly InstalledPackage[] {
   const dist = path.join(packedDir, "dist");
   const paths = new Set<string>();
   for (const chunk of new Bun.Glob("**/*.js").scanSync({ cwd: dist })) {
-    for (const source of chunkSources(path.join(dist, chunk))) {
-      const match = source.match(/^(.*(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+)\//);
-      if (match?.[1]) paths.add(path.resolve(WORKBENCH_DIR, "dist", path.dirname(chunk), match[1]));
-    }
+    collectChunkPackagePaths(dist, chunk, paths);
   }
   return Array.from(paths, readPackage);
 }
@@ -162,6 +174,14 @@ function noticeTexts(pkg: InstalledPackage): readonly string[] {
     throw new Error(`${pkg.manifest.name} is missing its upstream license text`);
   }
   return files.map((file) => readFileSync(path.join(pkg.root, file), "utf8"));
+}
+
+function verifyPackageNoticeTexts(pkg: InstalledPackage, header: string, actual: string): void {
+  for (const text of noticeTexts(pkg)) {
+    if (!text.trim() || !actual.includes(normalizeNotice(text))) {
+      throw new Error(`${NOTICE_FILE} is missing upstream license or notice text for ${header}`);
+    }
+  }
 }
 
 export function verifyNoticeContents(packedDir: string, bundled: readonly InstalledPackage[]): void {
@@ -179,12 +199,7 @@ export function verifyNoticeContents(packedDir: string, bundled: readonly Instal
     const header = `${pkg.manifest.name}@${pkg.manifest.version}`;
     const section = sections.find((item) => item.startsWith(`${header}\n`));
     if (!section) throw new Error(`${NOTICE_FILE} is missing the section for ${header}`);
-    const actual = normalizeNotice(section.slice(header.length));
-    for (const text of noticeTexts(pkg)) {
-      if (!text.trim() || !actual.includes(normalizeNotice(text))) {
-        throw new Error(`${NOTICE_FILE} is missing upstream license or notice text for ${header}`);
-      }
-    }
+    verifyPackageNoticeTexts(pkg, header, normalizeNotice(section.slice(header.length)));
   }
 }
 

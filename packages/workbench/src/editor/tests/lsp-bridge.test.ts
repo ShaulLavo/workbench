@@ -1,7 +1,6 @@
 import type { LanguageServerAdapterPluginOptions } from "@singapore-editor/lsp/editor";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { LspHostAdapter } from "../../core/index";
-import { displacedDocumentId } from "../../core/index";
+import { displacedDocumentId, type LspHostAdapter } from "../../core/index";
 
 const captured: LanguageServerAdapterPluginOptions[] = [];
 

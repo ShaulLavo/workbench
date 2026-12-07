@@ -54,10 +54,8 @@ export function resolveFileIconName(fileName: string): FileIconRuleName {
     if (exact) return exact;
   }
   for (const suffix of extensionCandidates(normalized)) {
-    if (Object.hasOwn(FILE_ICON_EXTENSIONS, suffix)) {
-      const matched = FILE_ICON_EXTENSIONS[suffix];
-      if (matched) return matched;
-    }
+    const matched = Object.hasOwn(FILE_ICON_EXTENSIONS, suffix) ? FILE_ICON_EXTENSIONS[suffix] : undefined;
+    if (matched) return matched;
   }
   return "file-duo";
 }

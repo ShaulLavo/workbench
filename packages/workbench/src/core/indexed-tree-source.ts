@@ -78,14 +78,17 @@ export function createIndexedTreeSource(
   ): TreeEditResult {
     const mutations: OptimisticTreeMutation[] = [];
     let count = 0;
-    let result: TreeEditResult = { status: "completed" };
-    try {
+    const applyAll = (): TreeEditResult => {
       for (const target of targets) {
-        if (edit?.signal?.aborted) break;
+        if (edit?.signal?.aborted) return { status: "stopped", count };
         mutations.push(apply(target));
         count += 1;
       }
-      if (count < targets.length) result = { status: "stopped", count };
+      return { status: "completed" };
+    };
+    let result: TreeEditResult;
+    try {
+      result = applyAll();
     } catch (error) {
       result = { status: "failed", count, error };
     }

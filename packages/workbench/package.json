@@ -109,7 +109,7 @@
     "access": "public"
   },
   "scripts": {
-    "generate": "bun scripts/build-icons.ts && bunx oxfmt --write src/icons/generated/glyphs.ts",
+    "generate": "bun scripts/build-icons.ts && bun x --no-install standards oxfmt --write src/icons/generated/glyphs.ts",
     "build": "vite build && tsc -p tsconfig.build.json && bun scripts/postbuild.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

@@ -81,8 +81,9 @@ export function isEditableTextSurface(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return true;
   if (target.isContentEditable) return true;
-  if ("editContext" in target && (target as HTMLElement & { editContext?: unknown }).editContext != null) {
-    return true;
+  if ("editContext" in target) {
+    const editContext = (target as HTMLElement & { editContext?: unknown }).editContext;
+    if (editContext !== null && editContext !== undefined) return true;
   }
   const role = target.getAttribute("role");
   return role === "textbox" || role === "searchbox" || role === "combobox";

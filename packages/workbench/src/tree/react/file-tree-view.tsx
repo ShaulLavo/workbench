@@ -479,29 +479,28 @@ function WorkspaceFileTreeView({
     let cancelled = false;
     const { path, seq } = pendingRename;
     const dirs = [""].concat(ancestorsOf(path));
-    void (async () => {
-      try {
-        for (const dir of dirs) {
-          if (cancelled) return;
-          const loading = ensureRenameDirectory(model, bound, dir);
-          if (loading) await loading;
-        }
-        if (
-          cancelled ||
-          readOnlyRef.current ||
-          !adapter.writable.getSnapshot() ||
-          model.getSnapshot().draft !== undefined
-        ) {
-          return;
-        }
-        if (model.index.hasPath(path)) startModelRename(model, path);
-      } catch (error) {
-        if (!cancelled) emitError(`Unable to rename ${baseName(path)}`, error);
+    const runPendingRename = async (): Promise<void> => {
+      for (const dir of dirs) {
+        if (cancelled) return;
+        const loading = ensureRenameDirectory(model, bound, dir);
+        if (loading) await loading;
       }
-      if (!cancelled) {
-        setPendingRename((current) => (current?.seq === seq ? null : current));
+      if (
+        cancelled ||
+        readOnlyRef.current ||
+        !adapter.writable.getSnapshot() ||
+        model.getSnapshot().draft !== undefined
+      ) {
+        return;
       }
-    })();
+      if (model.index.hasPath(path)) startModelRename(model, path);
+      setPendingRename((current) => (current?.seq === seq ? null : current));
+    };
+    void runPendingRename().catch((error: unknown) => {
+      if (cancelled) return;
+      emitError(`Unable to rename ${baseName(path)}`, error);
+      setPendingRename((current) => (current?.seq === seq ? null : current));
+    });
     return () => {
       cancelled = true;
     };
@@ -978,14 +977,10 @@ function WorkspaceFileTreeView({
       if (action.collapse) {
         model.setExpanded(action.collapse, false);
         onExpandChange?.(action.collapse, false);
-        if (action.focus) {
-          model.select(action.focus, "replace", "keyboard");
-          requestRowFocus(action.focus);
-        }
-        return;
       }
       if (action.focus) {
-        model.select(action.focus, event.shiftKey ? "range" : "replace", "keyboard");
+        const mode = action.collapse || !event.shiftKey ? "replace" : "range";
+        model.select(action.focus, mode, "keyboard");
         requestRowFocus(action.focus);
       }
       return;

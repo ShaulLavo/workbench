@@ -138,24 +138,28 @@ export function validateSafeSvgGlyph(glyphName: string, glyph: GeneratedGlyph): 
     }
     if (isClosing) continue;
 
-    let remaining = rawAttrs.trim();
-    const attrRe = /^([a-zA-Z][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*/;
-    while (remaining.length > 0) {
-      const attrMatch = attrRe.exec(remaining);
-      if (!attrMatch) {
-        throw new Error(`Malformed SVG attribute "${remaining.slice(0, 40)}" in glyph "${glyphName}"`);
-      }
-      const attrName = attrMatch[1] ?? "";
-      const attrValue = attrMatch[2] ?? attrMatch[3] ?? "";
-      if (!ALLOWED_SVG_ATTRS.has(attrName) || attrName.toLowerCase().startsWith("on")) {
-        throw new Error(`Disallowed SVG attribute "${attrName}" in glyph "${glyphName}"`);
-      }
-      if (attrName === "id" && !attrValue.startsWith(`wb-icon-${glyphName}-`)) {
-        throw new Error(`Unscoped SVG id "${attrValue}" in glyph "${glyphName}"`);
-      }
-      validateSafeUrlReference(glyphName, attrName, attrValue);
-      remaining = remaining.slice(attrMatch[0].length);
+    validateSvgAttributes(glyphName, rawAttrs);
+  }
+}
+
+function validateSvgAttributes(glyphName: string, rawAttrs: string): void {
+  let remaining = rawAttrs.trim();
+  const attrRe = /^([a-zA-Z][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*/;
+  while (remaining.length > 0) {
+    const attrMatch = attrRe.exec(remaining);
+    if (!attrMatch) {
+      throw new Error(`Malformed SVG attribute "${remaining.slice(0, 40)}" in glyph "${glyphName}"`);
     }
+    const attrName = attrMatch[1] ?? "";
+    const attrValue = attrMatch[2] ?? attrMatch[3] ?? "";
+    if (!ALLOWED_SVG_ATTRS.has(attrName) || attrName.toLowerCase().startsWith("on")) {
+      throw new Error(`Disallowed SVG attribute "${attrName}" in glyph "${glyphName}"`);
+    }
+    if (attrName === "id" && !attrValue.startsWith(`wb-icon-${glyphName}-`)) {
+      throw new Error(`Unscoped SVG id "${attrValue}" in glyph "${glyphName}"`);
+    }
+    validateSafeUrlReference(glyphName, attrName, attrValue);
+    remaining = remaining.slice(attrMatch[0].length);
   }
 }
 

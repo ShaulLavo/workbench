@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
@@ -43,6 +44,50 @@ function applyStickyPushUp(overlay: HTMLDivElement | null, pushUpPx: number): vo
   overlay.style.transform = pushUpPx > 0 ? `translateY(${-pushUpPx}px)` : "";
 }
 
+interface StickyAncestorsStore {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => StickyAncestorsState;
+  readonly getPushUpPx: () => number;
+  readonly sync: (
+    projection: TreeProjection,
+    scrollTop: number,
+    rowHeight: number,
+    overlay: HTMLDivElement | null,
+  ) => void;
+}
+
+function createStickyAncestorsStore(): StickyAncestorsStore {
+  const listeners = new Set<() => void>();
+  let snapshot: StickyAncestorsState = { rows: [], pushUpPx: 0 };
+  let key = "";
+  let pushUpPx = 0;
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    getPushUpPx() {
+      return pushUpPx;
+    },
+    sync(projection, scrollTop, rowHeight, overlay) {
+      const next = computeStickyAncestors(projection, scrollTop, rowHeight, 3);
+      pushUpPx = next.pushUpPx;
+      applyStickyPushUp(overlay, next.pushUpPx);
+      const nextKey = stickyStackKey(next.rows);
+      if (nextKey === key) return;
+      key = nextKey;
+      snapshot = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 export interface FileTreeViewportProps {
   readonly projection: TreeProjection;
   readonly parkedIndices: readonly number[];
@@ -70,6 +115,10 @@ export interface FileTreeViewportProps {
   readonly onRootDragLeave?: (event: DragEvent<HTMLDivElement>) => void;
   readonly onRootDragOver?: (event: DragEvent<HTMLDivElement>) => void;
   readonly onRootDrop?: (event: DragEvent<HTMLDivElement>) => void;
+}
+
+function assignRef<T>(ref: RefObject<T | null> | undefined, value: T | null): void {
+  if (ref) ref.current = value;
 }
 
 /**
@@ -112,8 +161,6 @@ export function FileTreeViewport({
   const internalScrollerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const stickyOverlayRef = useRef<HTMLDivElement | null>(null);
-  const stickyKeyRef = useRef("");
-  const stickyPushUpRef = useRef(0);
   const lastScrolledSeqRef = useRef(0);
   const pendingInitialScrollRef = useRef<number | null>(
     initialScrollTop !== undefined && initialScrollTop > 0 ? initialScrollTop : null,
@@ -124,12 +171,25 @@ export function FileTreeViewport({
   const [measuredRowHeight, setMeasuredRowHeight] = useState(DEFAULT_WORKBENCH_ROW_HEIGHT);
   const rowHeight =
     explicitRowHeight !== undefined && explicitRowHeight > 0 ? explicitRowHeight : measuredRowHeight;
-  const [stickyRows, setStickyRows] = useState<StickyAncestorsState["rows"]>([]);
+  const [stickyStore] = useState(createStickyAncestorsStore);
+  const stickyState = useSyncExternalStore(
+    stickyStore.subscribe,
+    stickyStore.getSnapshot,
+    stickyStore.getSnapshot,
+  );
+
+  const attachStickyOverlay = useCallback(
+    (node: HTMLDivElement | null) => {
+      stickyOverlayRef.current = node;
+      applyStickyPushUp(node, stickyStore.getPushUpPx());
+    },
+    [stickyStore],
+  );
 
   const attachScroller = useCallback(
     (node: HTMLDivElement | null) => {
       internalScrollerRef.current = node;
-      if (externalScrollerRef) externalScrollerRef.current = node;
+      assignRef(externalScrollerRef, node);
     },
     [externalScrollerRef],
   );
@@ -137,7 +197,6 @@ export function FileTreeViewport({
   const getItemKey = useMemo(() => makeKeyReader(rows), [rows]);
   const modeKey = directDomUpdates ? "direct" : "react";
 
-  // oxlint-disable-next-line react/incompatible-library
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement: () => internalScrollerRef.current,
@@ -189,6 +248,10 @@ export function FileTreeViewport({
     virtualizer.measure();
   }, [rowHeight, virtualizer]);
 
+  function syncStickyFromScrollTop(scrollTop: number): void {
+    stickyStore.sync(projection, scrollTop, rowHeight, stickyOverlayRef.current);
+  }
+
   useLayoutEffect(() => {
     const pending = pendingInitialScrollRef.current;
     if (pending === null) return;
@@ -215,7 +278,7 @@ export function FileTreeViewport({
       pendingInitialScrollRef.current = null;
       onScrollTopChange?.(applied);
     }
-    // oxlint-disable-next-line react/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-deps -- restore initial scroll only when scroll geometry or row count changes
   }, [initialScrollTop, rows.length, rowHeight, deferInitialScroll]);
 
   useLayoutEffect(() => {
@@ -261,20 +324,9 @@ export function FileTreeViewport({
     return () => cancelAnimationFrame(frameId);
   }, [dragging]);
 
-  function syncStickyFromScrollTop(scrollTop: number): void {
-    const next = computeStickyAncestors(projection, scrollTop, rowHeight, 3);
-    stickyPushUpRef.current = next.pushUpPx;
-    applyStickyPushUp(stickyOverlayRef.current, next.pushUpPx);
-    const nextKey = stickyStackKey(next.rows);
-    if (nextKey !== stickyKeyRef.current) {
-      stickyKeyRef.current = nextKey;
-      setStickyRows(next.rows);
-    }
-  }
-
   useLayoutEffect(() => {
     syncStickyFromScrollTop(internalScrollerRef.current?.scrollTop ?? 0);
-    // oxlint-disable-next-line react/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-deps -- sync sticky headers only when projection or row height changes
   }, [projection, rowHeight]);
 
   function cancelPendingInitialScroll(): void {
@@ -312,9 +364,9 @@ export function FileTreeViewport({
   return (
     <div className="wb-tree-viewport-wrap" style={wrapStyle}>
       <StickyAncestorsOverlay
-        rows={stickyRows}
-        initialPushUpPx={stickyPushUpRef.current}
-        overlayRef={stickyOverlayRef}
+        rows={stickyState.rows}
+        initialPushUpPx={stickyState.pushUpPx}
+        overlayRef={attachStickyOverlay}
         onSelectAncestor={(dirPath) => {
           const idx = projection.rowIndexByPath.get(dirPath) ?? -1;
           if (idx >= 0) virtualizer.scrollToIndex(idx, { align: "start" });

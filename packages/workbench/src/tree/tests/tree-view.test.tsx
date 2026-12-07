@@ -692,17 +692,17 @@ describe("@shaulavo/workbench-tree React view", () => {
   });
 
   it("stops a batch delete mid-loop when the readOnly prop flips to true", async () => {
-    let flipReadOnly: (() => void) | undefined;
+    const flipRef: { current?: () => void } = {};
     const { adapter, removed } = createInterruptedBatchDeleteAdapter(
       "test-batch-readonly-prop",
       ["alpha.ts", "beta.ts"],
       createSubscribable(true),
-      () => flipReadOnly?.(),
+      () => flipRef.current?.(),
     );
 
     const model = new FileTreeModel();
     const host = mount(<FileTreeView model={model} adapter={adapter} readOnly={false} />);
-    flipReadOnly = () => {
+    flipRef.current = () => {
       act(() => {
         rerender(<FileTreeView model={model} adapter={adapter} readOnly />);
       });

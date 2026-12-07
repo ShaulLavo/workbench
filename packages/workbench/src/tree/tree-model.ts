@@ -186,13 +186,17 @@ function computeFilterSets(
   const contextDirs = new Set<string>();
   const ignoredDirs = !includeIgnored ? git?.ignoredDirectories : undefined;
 
+  const recordMatch = (path: string): void => {
+    matched.add(path);
+    for (const anc of ancestorsOf(path)) contextDirs.add(anc);
+  };
+
   const walk = (dir: string): void => {
     for (const entry of childrenForFilter(index, filterIndex, dir)) {
       const path = joinPath(dir, entry.name);
       if (ignoredDirs?.has(path)) continue;
       if (path.toLocaleLowerCase().includes(needle) || entry.name.toLocaleLowerCase().includes(needle)) {
-        matched.add(path);
-        for (const anc of ancestorsOf(path)) contextDirs.add(anc);
+        recordMatch(path);
       }
       if (entry.kind === "directory") walk(path);
     }
@@ -469,18 +473,16 @@ export function computeStickyAncestors(
 
   // Compute push-up offset when the row directly beneath the sticky stack exits the bottom sticky folder.
   const bottomSticky = pinned.at(-1);
-  let pushUpPx = 0;
-  if (bottomSticky) {
-    const boundaryIndex = firstIndex + pinned.length;
-    const boundaryRow = rows[boundaryIndex];
-    if (boundaryRow && !boundaryRow.ancestorPaths.includes(bottomSticky.path)) {
-      const boundaryTop = boundaryIndex * rowHeight - scrollTop;
-      const stickyBottom = pinned.length * rowHeight;
-      if (boundaryTop < stickyBottom) {
-        pushUpPx = Math.max(0, Math.min(rowHeight, stickyBottom - boundaryTop));
-      }
-    }
+  if (!bottomSticky) return { rows: pinned, pushUpPx: 0 };
+  const boundaryIndex = firstIndex + pinned.length;
+  const boundaryRow = rows[boundaryIndex];
+  if (!boundaryRow || boundaryRow.ancestorPaths.includes(bottomSticky.path)) {
+    return { rows: pinned, pushUpPx: 0 };
   }
+  const boundaryTop = boundaryIndex * rowHeight - scrollTop;
+  const stickyBottom = pinned.length * rowHeight;
+  const pushUpPx =
+    boundaryTop < stickyBottom ? Math.max(0, Math.min(rowHeight, stickyBottom - boundaryTop)) : 0;
   return { rows: pinned, pushUpPx };
 }
 
@@ -941,16 +943,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     options?: { readonly focusedPath?: string; readonly modality?: "pointer" | "keyboard" },
   ): void {
     const next = new Set(paths);
-    const sameSize = next.size === this.selected.size;
-    let identical = sameSize;
-    if (identical) {
-      for (const path of next) {
-        if (!this.selected.has(path)) {
-          identical = false;
-          break;
-        }
-      }
-    }
+    const identical = setsEqual(next, this.selected);
     const nextFocused = options?.focusedPath !== undefined ? options.focusedPath : this.focusedPath;
     const nextModality = options?.modality ?? this.focusModality;
     if (identical && nextFocused === this.focusedPath && nextModality === this.focusModality) return;
@@ -1091,4 +1084,12 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   notifyIndexChange(): void {
     this.emit();
   }
+}
+
+function setsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false;
+  for (const value of left) {
+    if (!right.has(value)) return false;
+  }
+  return true;
 }

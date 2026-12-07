@@ -21,6 +21,27 @@ const FORBIDDEN_PATTERNS: readonly { readonly label: string; readonly re: RegExp
 ];
 const violations: string[] = [];
 
+function checkForbiddenPatterns(full: string, text: string): void {
+  for (const pattern of FORBIDDEN_PATTERNS) {
+    if (pattern.re.test(text)) {
+      violations.push(`${path.relative(ROOT, full)}: matched forbidden ${pattern.label}`);
+    }
+  }
+}
+
+function compareGeneratedGlyphs(): void {
+  const expectedGlyphs = generateApprovedGlyphs();
+  for (const key of Object.keys(expectedGlyphs) as FileIconGlyphName[]) {
+    const committed = FILE_ICON_GLYPHS[key];
+    const expected = expectedGlyphs[key];
+    if (!committed || committed.viewBox !== expected.viewBox || committed.paths !== expected.paths) {
+      violations.push(
+        `Workbench icons: committed glyph "${key}" does not match validated output from approved inputs`,
+      );
+    }
+  }
+}
+
 function scanSource(dir: string): void {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -38,11 +59,7 @@ function scanSource(dir: string): void {
       continue;
     if (!/\.(?:ts|tsx|css|json|md|html|svg)$|^(?:LICENSE|NOTICE)$/i.test(entry.name)) continue;
     const text = readFileSync(full, "utf8");
-    for (const pattern of FORBIDDEN_PATTERNS) {
-      if (pattern.re.test(text)) {
-        violations.push(`${path.relative(ROOT, full)}: matched forbidden ${pattern.label}`);
-      }
-    }
+    checkForbiddenPatterns(full, text);
   }
 }
 
@@ -76,16 +93,7 @@ function checkIconManifestAndPayload(): void {
 
   // Re-generate from pinned inputs with strict SVG tag/attribute/reference validation and compare exact payloads.
   try {
-    const expectedGlyphs = generateApprovedGlyphs();
-    for (const key of Object.keys(expectedGlyphs) as FileIconGlyphName[]) {
-      const committed = FILE_ICON_GLYPHS[key];
-      const expected = expectedGlyphs[key];
-      if (!committed || committed.viewBox !== expected.viewBox || committed.paths !== expected.paths) {
-        violations.push(
-          `Workbench icons: committed glyph "${key}" does not match validated output from approved inputs`,
-        );
-      }
-    }
+    compareGeneratedGlyphs();
   } catch (error) {
     violations.push(
       `Workbench icons: SVG validation failed: ${error instanceof Error ? error.message : String(error)}`,

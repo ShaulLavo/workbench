@@ -1,16 +1,17 @@
 import { act, StrictMode } from "react";
-import type {
-  ActivationFocusDecision,
-  DocumentConflict,
-  EditorDocumentAdapter,
-  EditorGroupAdapter,
-  EditorGroupsSnapshot,
-  EditorTabDescriptor,
-  LspServerStatus,
-  Subscribable,
-  LoadedDocument,
+import {
+  isDetachedDocumentId,
+  originalDocumentPath,
+  type ActivationFocusDecision,
+  type DocumentConflict,
+  type EditorDocumentAdapter,
+  type EditorGroupAdapter,
+  type EditorGroupsSnapshot,
+  type EditorTabDescriptor,
+  type LoadedDocument,
+  type LspServerStatus,
+  type Subscribable,
 } from "../../core/index";
-import { isDetachedDocumentId, originalDocumentPath } from "../../core/index";
 import { WorkbenchPortalProvider } from "../../ui/index";
 import {
   createAnchorSelection,

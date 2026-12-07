@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { LspLocation, LspServerStatus, Subscribable } from "../../core/index";
 import { useSubscribable } from "../../core/react/index";
 import { StrokeIcon } from "../../icons/react";
@@ -97,10 +97,6 @@ export function DiagnosticPeek({ model, onClose, onOpenTarget, className }: Diag
   const [placement, setPlacement] = useState<DiagnosticPeekPlacement | null>(null);
   const isVisible = model.geometry.kind === "visible";
 
-  const emitClose = useEffectEvent((restoreOrigin: boolean) => {
-    onClose(restoreOrigin);
-  });
-
   useLayoutEffect(() => {
     const layer = layerRef.current;
     const surface = surfaceRef.current;
@@ -136,7 +132,7 @@ export function DiagnosticPeek({ model, onClose, onOpenTarget, className }: Diag
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    emitClose(true);
+    onClose(true);
   }
 
   if (model.geometry.kind !== "visible") return null;

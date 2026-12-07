@@ -75,7 +75,7 @@ const REQUIRED_MIGRATED_SUITES: readonly {
 const ROOT = process.cwd();
 const PKG_DIR = path.join(ROOT, "packages/workbench");
 
-const listed = spawnSync("bunx", ["vitest", "list", "--filesOnly"], {
+const listed = spawnSync("bun", ["x", "--no-install", "vitest", "list", "--filesOnly"], {
   cwd: PKG_DIR,
   encoding: "utf8",
 });

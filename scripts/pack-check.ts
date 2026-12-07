@@ -32,18 +32,48 @@ const REQUIRED_CSS_EXPORTS = [
   "@shaulavo/workbench/tailwind.css",
 ] as const;
 
+function collectBunStorePackages(bunStore: string, pkgName: string, found: Set<string>): void {
+  for (const entry of readdirSync(bunStore)) {
+    const candidate = path.join(bunStore, entry, "node_modules", pkgName, "package.json");
+    if (existsSync(candidate)) found.add(realpathSync(path.dirname(candidate)));
+  }
+}
+
 function findPhysicalPackageDirs(nodeModulesDir: string, pkgName: string): Set<string> {
   const found = new Set<string>();
   const bunStore = path.join(nodeModulesDir, ".bun");
-  if (existsSync(bunStore)) {
-    for (const entry of readdirSync(bunStore)) {
-      const candidate = path.join(bunStore, entry, "node_modules", pkgName, "package.json");
-      if (existsSync(candidate)) found.add(realpathSync(path.dirname(candidate)));
-    }
-  }
+  if (existsSync(bunStore)) collectBunStorePackages(bunStore, pkgName, found);
   const top = path.join(nodeModulesDir, pkgName, "package.json");
   if (existsSync(top)) found.add(realpathSync(path.dirname(top)));
   return found;
+}
+
+function assertAbsentPackages(nodeModulesDir: string, label: string, packages: readonly string[]): void {
+  for (const pkg of packages) {
+    if (findPhysicalPackageDirs(nodeModulesDir, pkg).size !== 0) {
+      throw new Error(`${label} unexpectedly installed ${pkg}`);
+    }
+  }
+}
+
+function assertInstalledVersions(
+  nodeModulesDir: string,
+  label: string,
+  expected: Readonly<Record<string, string | undefined>>,
+): void {
+  for (const [name, version] of Object.entries(expected)) {
+    const installed = readPackage(path.join(nodeModulesDir, name));
+    if (installed.manifest.version !== version) {
+      throw new Error(`${label} expected ${name}@${version}, got ${installed.manifest.version}`);
+    }
+  }
+}
+
+function assertSingletons(nodeModulesDir: string, packages: readonly string[]): void {
+  for (const singleton of packages) {
+    const copies = findPhysicalPackageDirs(nodeModulesDir, singleton).size;
+    if (copies !== 1) throw new Error(`Expected 1 deduplicated ${singleton}, got ${copies}`);
+  }
 }
 
 function validateArgsAndManifest(): {
@@ -131,6 +161,25 @@ function resolveRelativeTarget(current: string, spec: string, isDts: boolean): s
   return existsSync(resolvedBase) ? resolvedBase : `${resolvedBase}.js`;
 }
 
+function enqueuePortableSpecifiers(
+  distDir: string,
+  current: string,
+  isDts: boolean,
+  queue: string[],
+): void {
+  for (const spec of scanRelativeSpecifiers(current)) {
+    if (spec.endsWith(".css")) {
+      throw new Error(`Portable tree/model graph unexpectedly imported CSS: ${spec} from ${current}`);
+    }
+    const target = resolveRelativeTarget(current, spec, isDts);
+    const relFromDist = path.relative(distDir, target).replaceAll(path.sep, "/");
+    if (relFromDist === "core/index.js" || relFromDist === "core/index.d.ts") {
+      throw new Error(`Portable tree/model graph must not reach ${relFromDist} (from ${current})`);
+    }
+    if (existsSync(target)) queue.push(target);
+  }
+}
+
 function verifyTransitiveTreeModelPortability(pkgRoot: string): void {
   const distDir = path.join(pkgRoot, "dist");
   const checkGraph = (entryRel: string, isDts: boolean): void => {
@@ -140,18 +189,7 @@ function verifyTransitiveTreeModelPortability(pkgRoot: string): void {
       const current = queue.shift()!;
       if (visited.has(current)) continue;
       visited.add(current);
-      const specs = scanRelativeSpecifiers(current);
-      for (const spec of specs) {
-        if (spec.endsWith(".css")) {
-          throw new Error(`Portable tree/model graph unexpectedly imported CSS: ${spec} from ${current}`);
-        }
-        const target = resolveRelativeTarget(current, spec, isDts);
-        const relFromDist = path.relative(distDir, target).replaceAll(path.sep, "/");
-        if (relFromDist === "core/index.js" || relFromDist === "core/index.d.ts") {
-          throw new Error(`Portable tree/model graph must not reach ${relFromDist} (from ${current})`);
-        }
-        if (existsSync(target)) queue.push(target);
-      }
+      enqueuePortableSpecifiers(distDir, current, isDts, queue);
       const source = readFileSync(current, "utf8");
       if (/\bfrom\s+["']react(?:\/[^"']*)?["']/.test(source)) {
         throw new Error(`Portable tree/model graph must not reference react: ${current}`);
@@ -160,6 +198,46 @@ function verifyTransitiveTreeModelPortability(pkgRoot: string): void {
   };
   checkGraph("tree/model.js", false);
   checkGraph("tree/model.d.ts", true);
+}
+
+function assertNoHeadlessRuntimeSpecs(entry: string, specs: ReadonlySet<string>): void {
+  for (const spec of specs) {
+    if (
+      spec === "react" ||
+      spec.startsWith("react/") ||
+      spec.endsWith(".css") ||
+      spec.startsWith("@tanstack/")
+    ) {
+      throw new Error(`Headless entry ${entry} must not import ${spec}`);
+    }
+  }
+}
+
+function assertExternalizedSpecs(
+  entry: string,
+  specs: ReadonlySet<string>,
+  mustContain: readonly string[],
+): void {
+  const specList = Array.from(specs);
+  for (const expected of mustContain) {
+    const ok = specList.some((s) => s === expected || s.startsWith(`${expected}/`));
+    if (!ok) {
+      throw new Error(`Entry ${entry} must keep ${expected} externalized (got: ${specList.join(", ")})`);
+    }
+  }
+}
+
+function assertNoOptionalSurfaceSpecs(entry: string, specs: ReadonlySet<string>): void {
+  for (const spec of specs) {
+    if (
+      spec === "ghostty-webgpu" ||
+      spec.startsWith("ghostty-webgpu/") ||
+      spec.startsWith("@singapore-editor/") ||
+      spec.startsWith("@dnd-kit/")
+    ) {
+      throw new Error(`${entry} must not import ${spec}`);
+    }
+  }
 }
 
 function verifyDistExternalImports(pkgRoot: string): void {
@@ -181,17 +259,7 @@ function verifyDistExternalImports(pkgRoot: string): void {
   };
 
   for (const headless of ["core/index.js", "tokens/index.js", "icons/core.js", "tree/model.js"]) {
-    const specs = collectTransitiveSpecs(headless);
-    for (const spec of specs) {
-      if (
-        spec === "react" ||
-        spec.startsWith("react/") ||
-        spec.endsWith(".css") ||
-        spec.startsWith("@tanstack/")
-      ) {
-        throw new Error(`Headless entry ${headless} must not import ${spec}`);
-      }
-    }
+    assertNoHeadlessRuntimeSpecs(headless, collectTransitiveSpecs(headless));
   }
 
   for (const [entry, mustContain] of [
@@ -206,29 +274,11 @@ function verifyDistExternalImports(pkgRoot: string): void {
     ["editor/composer/index.js", ["react", "@singapore-editor/highlighting", "@singapore-editor/markdown"]],
     ["editor/diff/index.js", ["react", "@singapore-editor/diff"]],
   ] as const) {
-    const specs = collectTransitiveSpecs(entry);
-    for (const expected of mustContain) {
-      const ok = Array.from(specs).some((s) => s === expected || s.startsWith(`${expected}/`));
-      if (!ok) {
-        throw new Error(
-          `Entry ${entry} must keep ${expected} externalized (got: ${Array.from(specs).join(", ")})`,
-        );
-      }
-    }
+    assertExternalizedSpecs(entry, collectTransitiveSpecs(entry), mustContain);
   }
 
   for (const nonTermEntry of ["index.js", "tree/index.js", "preview/index.js"]) {
-    const specs = collectTransitiveSpecs(nonTermEntry);
-    for (const spec of specs) {
-      if (
-        spec === "ghostty-webgpu" ||
-        spec.startsWith("ghostty-webgpu/") ||
-        spec.startsWith("@singapore-editor/") ||
-        spec.startsWith("@dnd-kit/")
-      ) {
-        throw new Error(`${nonTermEntry} must not import ${spec}`);
-      }
-    }
+    assertNoOptionalSurfaceSpecs(nonTermEntry, collectTransitiveSpecs(nonTermEntry));
   }
 
   const editor = graph("editor/index.js");
@@ -347,7 +397,7 @@ try {
   run("bun", ["install", "--linker=isolated"], standaloneDir);
 
   const standaloneNm = path.join(standaloneDir, "node_modules");
-  for (const forbidden of [
+  assertAbsentPackages(standaloneNm, "Standalone fixture", [
     "react",
     "react-dom",
     "@base-ui/react",
@@ -355,11 +405,7 @@ try {
     "@singapore-editor/core",
     "@dnd-kit/core",
     "@tanstack/react-virtual",
-  ]) {
-    if (findPhysicalPackageDirs(standaloneNm, forbidden).size !== 0) {
-      throw new Error(`Standalone fixture unexpectedly installed ${forbidden}`);
-    }
-  }
+  ]);
   if (findPhysicalPackageDirs(standaloneNm, "@shaulavo/hotkeys").size !== 1) {
     throw new Error("Expected 1 deduplicated @shaulavo/hotkeys in standalone fixture");
   }
@@ -667,18 +713,14 @@ export function MinReactCheck(props: {
     ),
   );
   run("bun", ["install", "--linker=isolated"], bareEditorDir);
-  for (const absent of [
+  assertAbsentPackages(path.join(bareEditorDir, "node_modules"), "Bare editor fixture", [
     "@dnd-kit/core",
     "@dnd-kit/sortable",
     "@dnd-kit/utilities",
     "@singapore-editor/lsp",
     "@singapore-editor/markdown",
     "ghostty-webgpu",
-  ]) {
-    if (findPhysicalPackageDirs(path.join(bareEditorDir, "node_modules"), absent).size !== 0) {
-      throw new Error(`Bare editor fixture unexpectedly installed ${absent}`);
-    }
-  }
+  ]);
   if (existsSync(path.join(bareEditorDir, "node_modules/@singapore-editor/diff"))) {
     throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
@@ -712,22 +754,16 @@ export function MinReactCheck(props: {
     ),
   );
   run("bun", ["install", "--linker=isolated"], composerOnlyDir);
-  for (const name of [
-    "@singapore-editor/core",
-    "@singapore-editor/highlighting",
-    "@singapore-editor/markdown",
-    "@singapore-editor/react",
-    "react",
-    "react-dom",
-  ] as const) {
-    const installed = readPackage(path.join(composerOnlyDir, "node_modules", name));
-    if (installed.manifest.version !== peerFloor[name]) {
-      throw new Error(
-        `Composer-only fixture expected ${name}@${peerFloor[name]}, got ${installed.manifest.version}`,
-      );
-    }
-  }
-  for (const absent of [
+  const composerNodeModules = path.join(composerOnlyDir, "node_modules");
+  assertInstalledVersions(composerNodeModules, "Composer-only fixture", {
+    "@singapore-editor/core": peerFloor["@singapore-editor/core"],
+    "@singapore-editor/highlighting": peerFloor["@singapore-editor/highlighting"],
+    "@singapore-editor/markdown": peerFloor["@singapore-editor/markdown"],
+    "@singapore-editor/react": peerFloor["@singapore-editor/react"],
+    react: peerFloor.react,
+    "react-dom": peerFloor["react-dom"],
+  });
+  assertAbsentPackages(composerNodeModules, "Composer-only fixture", [
     "@base-ui/react",
     "@dnd-kit/core",
     "@dnd-kit/sortable",
@@ -737,11 +773,7 @@ export function MinReactCheck(props: {
     "@singapore-editor/lsp",
     "@singapore-editor/plugin-ui",
     "ghostty-webgpu",
-  ]) {
-    if (findPhysicalPackageDirs(path.join(composerOnlyDir, "node_modules"), absent).size !== 0) {
-      throw new Error(`Composer-only fixture unexpectedly installed ${absent}`);
-    }
-  }
+  ]);
   if (existsSync(path.join(composerOnlyDir, "node_modules/@singapore-editor/diff"))) {
     throw new Error("Composer-only fixture unexpectedly exposed @singapore-editor/diff at top level");
   }
@@ -783,17 +815,8 @@ export function MinReactCheck(props: {
   );
   run("bun", ["install", "--linker=isolated"], fullPeerDir);
   const fullNodeModules = path.join(fullPeerDir, "node_modules");
-
-  for (const [name, version] of Object.entries(peerFloor)) {
-    const installed = readPackage(path.join(fullNodeModules, name));
-    if (installed.manifest.version !== version) {
-      throw new Error(`Full fixture expected ${name}@${version}, got ${installed.manifest.version}`);
-    }
-  }
-  for (const singleton of Object.keys(peerFloor).concat("@shaulavo/hotkeys")) {
-    const copies = findPhysicalPackageDirs(fullNodeModules, singleton).size;
-    if (copies !== 1) throw new Error(`Expected 1 deduplicated ${singleton}, got ${copies}`);
-  }
+  assertInstalledVersions(fullNodeModules, "Full fixture", peerFloor);
+  assertSingletons(fullNodeModules, Object.keys(peerFloor).concat("@shaulavo/hotkeys"));
 
   verifyDomFreeImports(bareEditorDir, ["@shaulavo/workbench/editor"]);
   verifyDomFreeImports(composerOnlyDir, ["@shaulavo/workbench/editor/composer"]);

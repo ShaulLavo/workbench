@@ -83,19 +83,13 @@ function stripLineCol(candidate: string): TerminalFileReference {
   if (parts.length >= 3) {
     const colStr = parts.at(-1) ?? "";
     const lineStr = parts.at(-2) ?? "";
-    if (/^\d+$/.test(lineStr) && /^\d+$/.test(colStr)) {
-      const path = parts.slice(0, -2).join(":");
-      if (path) {
-        return { path, line: Number(lineStr), column: Number(colStr) };
-      }
-    }
+    const path = /^\d+$/.test(lineStr) && /^\d+$/.test(colStr) ? parts.slice(0, -2).join(":") : "";
+    if (path) return { path, line: Number(lineStr), column: Number(colStr) };
   }
   if (parts.length >= 2) {
     const lineStr = parts.at(-1) ?? "";
-    if (/^\d+$/.test(lineStr)) {
-      const path = parts.slice(0, -1).join(":");
-      if (path) return { path, line: Number(lineStr) };
-    }
+    const path = /^\d+$/.test(lineStr) ? parts.slice(0, -1).join(":") : "";
+    if (path) return { path, line: Number(lineStr) };
   }
   return { path: candidate };
 }
@@ -232,10 +226,8 @@ export function findTerminalSnapshotFileLinks(
       continue;
     }
     const { end, reject } = scanToken(text, cursor);
-    if (!reject) {
-      const matched = matchSnapshotToken(line, cursor, end);
-      if (matched) results.push(matched);
-    }
+    const matched = reject ? null : matchSnapshotToken(line, cursor, end);
+    if (matched) results.push(matched);
     cursor = end;
   }
 

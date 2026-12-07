@@ -11,6 +11,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.sha) || format('ci-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
@@ -19,23 +22,29 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
+          persist-credentials: false
+      - uses: ShaulLavo/standards/actions/setup@6a7b6b745a44274450d9dc16f2833bbd07f42d19 # v0.2.1
         with:
-          bun-version: "1.4.4"
+          toolchains: bun,node
       - run: bun install --frozen-lockfile
       - name: Build and pack single release candidate
         run: bun run pack:candidate -- --out-dir release-candidate
       - name: Static gates and unit tests
         env:
-          JSCPD_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
-        run: bun run gates:no-build && bun run test:unit:no-build
+          STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+        run: |
+          VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
+          bun run gates:no-build && bun x --no-install standards publint "release-candidate/shaulavo-workbench-${VERSION}.tgz" && bun run test:unit:no-build
       - name: Install Playwright browsers (Chromium & WebKit)
-        run: bunx playwright install --with-deps chromium webkit
+        run: bun x --no-install playwright install --with-deps chromium webkit
       - name: Verify packed release candidate
         run: |
           VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
@@ -78,7 +87,7 @@ jobs:
           }
           console.log(`integrity-check: ok (${tgz}, sha256=${actual.slice(0, 12)})`);
           '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: workbench-release-candidate
           if-no-files-found: error
@@ -86,18 +95,45 @@ jobs:
             release-candidate/shaulavo-workbench-*.tgz
             release-candidate/candidate-manifest.json
             release-candidate/pack-check-record.json
+      - name: Code quality report
+        if: always()
+        env:
+          STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+        run: |
+          mkdir -p "$RUNNER_TEMP/code-quality"
+          bun x --no-install standards codequality --report-dir "$RUNNER_TEMP/code-quality" || true
+      - name: Upload code quality report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-quality
+          path: ${{ runner.temp }}/code-quality
+          if-no-files-found: ignore
+      - name: Report CI summary
+        if: always()
+        env:
+          STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+          JOB_STATUS: ${{ job.status }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
+            bun x --no-install standards report --status "$JOB_STATUS" --comment
+          else
+            bun x --no-install standards report --status "$JOB_STATUS"
+          fi
 
   tree-benchmark:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
+          persist-credentials: false
+      - uses: ShaulLavo/standards/actions/setup@6a7b6b745a44274450d9dc16f2833bbd07f42d19 # v0.2.1
         with:
-          bun-version: "1.4.4"
+          toolchains: bun
       - run: bun run bench:tree:gate
         env:
           BENCH_TREE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}

@@ -19,7 +19,6 @@ async function directoryChildren(entry: FileSystemDirectoryEntry): Promise<FileS
   const children: FileSystemEntry[] = [];
   // readEntries returns at most about 100 entries per call; an empty batch is the end.
   for (;;) {
-    // oxlint-disable-next-line no-await-in-loop
     const batch = await readEntries(reader);
     if (batch.length === 0) return children;
     // Each batch is bounded (about 100), so appending in place keeps wide folders linear.

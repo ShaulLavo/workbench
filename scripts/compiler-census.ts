@@ -96,16 +96,20 @@ export function compilerViolations(
   );
 }
 
+function scanRoot(root: string, scanned: Set<string>, violations: string[]): void {
+  for (const name of SOURCE_FILES.scanSync({ cwd: root })) {
+    if (name.split("/").includes("tests") || name.endsWith(".d.ts")) continue;
+    const file = `${root}/${name}`;
+    scanned.add(file);
+    violations.push(...compilerViolations(file, readFileSync(file, "utf8"), EXCEPTIONS));
+  }
+}
+
 function main(): void {
   const scanned = new Set<string>();
   const violations: string[] = [];
   for (const root of SCAN_ROOTS) {
-    for (const name of SOURCE_FILES.scanSync({ cwd: root })) {
-      if (name.split("/").includes("tests") || name.endsWith(".d.ts")) continue;
-      const file = `${root}/${name}`;
-      scanned.add(file);
-      violations.push(...compilerViolations(file, readFileSync(file, "utf8"), EXCEPTIONS));
-    }
+    scanRoot(root, scanned, violations);
   }
   for (const { file, symbol } of EXCEPTIONS) {
     if (!scanned.has(file)) violations.push(`${file}:${symbol}: exception file is no longer scanned`);

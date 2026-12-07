@@ -1,17 +1,10 @@
 {
+  "$schema": "https://www.schemastore.org/tsconfig",
+  "extends": "./node_modules/@shaulavo/standards/config/tsconfig/dom.json",
   "compilerOptions": {
-    "target": "ESNext",
     "module": "ESNext",
-    "moduleResolution": "bundler",
-    "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "jsx": "react-jsx",
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "noFallthroughCasesInSwitch": true,
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
-    "resolveJsonModule": true,
-    "skipLibCheck": true,
-    "noEmit": true
+    "resolveJsonModule": true
   }
 }

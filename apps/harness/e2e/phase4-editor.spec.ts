@@ -215,7 +215,7 @@ test("keeps the protocol URI and diagnostics attached through a conflict reload"
 
 function paintedSyntaxRanges(host: Element, color: string): string[] {
   const ranges: string[] = [];
-  for (const [name, highlight] of CSS.highlights) {
+  const collectHighlight = (name: string, highlight: Highlight): void => {
     for (const range of highlight) {
       const element = range.startContainer.parentElement;
       if (!element || !host.contains(element)) continue;
@@ -225,6 +225,9 @@ function paintedSyntaxRanges(host: Element, color: string): string[] {
       text.setEnd(range.endContainer, range.endOffset);
       ranges.push(text.toString());
     }
+  };
+  for (const [name, highlight] of CSS.highlights) {
+    collectHighlight(name, highlight);
   }
   return ranges;
 }

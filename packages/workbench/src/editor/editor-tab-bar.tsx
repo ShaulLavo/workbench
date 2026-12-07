@@ -63,11 +63,11 @@ function computeAutoHints(tabs: readonly EditorTabDescriptor[]): Map<TabId, stri
   }
   const hints = new Map<TabId, string>();
   for (const tab of tabs) {
-    if (tab.hint !== undefined) {
-      if (tab.hint) hints.set(tab.id, tab.hint);
+    if (tab.hint) {
+      hints.set(tab.id, tab.hint);
       continue;
     }
-    if ((labelCounts.get(tab.label) ?? 0) > 1 && tab.path) {
+    if (tab.hint === undefined && (labelCounts.get(tab.label) ?? 0) > 1 && tab.path) {
       hints.set(tab.id, parentDirectory(tab.path));
     }
   }

@@ -147,11 +147,11 @@ function finishDrag(state: DragState, outcome: DragOutcome): void {
   if (state.frameId) cancelAnimationFrame(state.frameId);
   state.frameId = 0;
   try {
-    if (outcome.kind === "cancel") {
-      if (gesture.dragged)
-        gesture.onPreviewGeometry(gesture.startGeometry, { source: "drag", dragGrowthPx: 0 });
+    if (outcome.kind === "cancel" && gesture.dragged) {
+      gesture.onPreviewGeometry(gesture.startGeometry, { source: "drag", dragGrowthPx: 0 });
       return;
     }
+    if (outcome.kind === "cancel") return;
     const growth = GROWTH[gesture.splitter] * (outcome.coordinate - gesture.startCoord);
     const next = geometryAt(gesture, growth);
     if (gesture.dragged) gesture.onPreviewGeometry(next, { source: "drag", dragGrowthPx: growth });

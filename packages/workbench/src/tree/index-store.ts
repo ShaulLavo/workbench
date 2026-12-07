@@ -249,6 +249,38 @@ function createPathInLayer(layer: MutableLayer, path: string, kind: EntryKind): 
   }
 }
 
+function deleteLayerChildren(layer: MutableLayer, current: string, stack: string[]): void {
+  const entries = childrenInLayer(layer, current);
+  layer.children.delete(current);
+  layer.edits?.delete(current);
+  layer.loaded.delete(current);
+  for (const entry of entries) {
+    const child = joinPath(current, entry.name);
+    layer.kinds.delete(child);
+    if (entry.kind === "directory") stack.push(child);
+  }
+}
+
+function appendSubtreeChildren(
+  layer: MutableLayer,
+  current: string,
+  prefixLen: number,
+  entries: { readonly rel: string; readonly kind: EntryKind }[],
+  stack: string[],
+): void {
+  for (const child of childrenInLayer(layer, current)) {
+    const childPath = joinPath(current, child.name);
+    entries.push({ rel: childPath.slice(prefixLen), kind: child.kind });
+    if (child.kind === "directory") stack.push(childPath);
+  }
+}
+
+function pruneSetExcept(target: Set<string>, retained: ReadonlySet<string>): void {
+  for (const item of Array.from(target)) {
+    if (!retained.has(item)) target.delete(item);
+  }
+}
+
 function deleteSubtreeInLayer(layer: MutableLayer, path: string): void {
   if (!path || !isTreePath(path)) return;
   const kind = layer.kinds.get(path);
@@ -260,16 +292,7 @@ function deleteSubtreeInLayer(layer: MutableLayer, path: string): void {
   const stack: string[] = [path];
   while (stack.length > 0) {
     const current = stack.pop();
-    if (current === undefined) continue;
-    const entries = childrenInLayer(layer, current);
-    layer.children.delete(current);
-    layer.edits?.delete(current);
-    layer.loaded.delete(current);
-    for (const entry of entries) {
-      const child = joinPath(current, entry.name);
-      layer.kinds.delete(child);
-      if (entry.kind === "directory") stack.push(child);
-    }
+    if (current !== undefined) deleteLayerChildren(layer, current, stack);
   }
 }
 
@@ -287,12 +310,7 @@ function collectSubtreeFromLayer(
   const prefixLen = rootPath.length + 1;
   while (stack.length > 0) {
     const current = stack.pop();
-    if (current === undefined) continue;
-    for (const child of childrenInLayer(layer, current)) {
-      const childPath = joinPath(current, child.name);
-      entries.push({ rel: childPath.slice(prefixLen), kind: child.kind });
-      if (child.kind === "directory") stack.push(childPath);
-    }
+    if (current !== undefined) appendSubtreeChildren(layer, current, prefixLen, entries, stack);
   }
   return entries;
 }
@@ -377,19 +395,25 @@ interface PendingBatch extends PendingOptimisticEntry {
   confirmedCount: number;
 }
 
+function normalizeLazyOperation(
+  op: LazyInvalidationOperation,
+): LazyInvalidationOperation | undefined {
+  if (op.kind === "remove") {
+    const path = normalizeTreePath(op.path);
+    return path && isTreePath(path) ? { kind: "remove", path } : undefined;
+  }
+  const from = normalizeTreePath(op.from);
+  const to = normalizeTreePath(op.to);
+  return isValidMove(from, to) ? { kind: "move", from, to } : undefined;
+}
+
 export function normalizeLazyOperations(
   operations: readonly LazyInvalidationOperation[],
 ): LazyInvalidationOperation[] {
   const ops: LazyInvalidationOperation[] = [];
   for (const op of operations) {
-    if (op.kind === "remove") {
-      const path = normalizeTreePath(op.path);
-      if (path && isTreePath(path)) ops.push({ kind: "remove", path });
-      continue;
-    }
-    const from = normalizeTreePath(op.from);
-    const to = normalizeTreePath(op.to);
-    if (isValidMove(from, to)) ops.push({ kind: "move", from, to });
+    const normalized = normalizeLazyOperation(op);
+    if (normalized) ops.push(normalized);
   }
   return ops;
 }
@@ -905,9 +929,7 @@ export class FileTreeIndex {
       this.lazyStates.clear();
       layer.loaded.clear();
       pruneCollapsedSubtrees(layer, retainedDirectories);
-      for (const dir of Array.from(this.retainedDirs)) {
-        if (!retainedDirectories.has(dir)) this.retainedDirs.delete(dir);
-      }
+      pruneSetExcept(this.retainedDirs, retainedDirectories);
       this.rebuildOptimisticOverlay();
       return;
     }

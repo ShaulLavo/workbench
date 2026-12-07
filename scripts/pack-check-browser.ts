@@ -91,7 +91,7 @@ function buildVitePage(
     viteConfigPath,
     `import { fileURLToPath } from "node:url";\nimport path from "node:path";\nimport { defineConfig } from "vite";\nconst __dirname = path.dirname(fileURLToPath(import.meta.url));\nconst outDir = ${JSON.stringify(outDir)};\n${pluginsCode}`,
   );
-  runCmd("bunx", ["vite", "build", "--config", viteConfigPath], fixtureDir);
+  runCmd("bun", ["x", "--no-install", "vite", "build", "--config", viteConfigPath], fixtureDir);
   return { name: pageName, distDir: outDir };
 }
 

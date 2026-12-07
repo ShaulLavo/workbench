@@ -157,13 +157,15 @@ function emitStoreEvent(store: AdapterDraftStore, event: DraftStoreChangeEvent):
   }
 }
 
+function notifyListenerSet(listeners: ReadonlySet<() => void>): void {
+  for (const listener of Array.from(listeners)) {
+    if (listeners.has(listener)) listener();
+  }
+}
+
 function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
   const listeners = store.listenersByDoc.get(documentId);
-  if (listeners) {
-    for (const listener of Array.from(listeners)) {
-      if (listeners.has(listener)) listener();
-    }
-  }
+  if (listeners) notifyListenerSet(listeners);
   emitStoreEvent(store, { kind: "state", documentId });
 }
 
@@ -203,19 +205,22 @@ function remapMovedPath(path: string, from: string, to: string): string {
   return `${to}${path.slice(from.length)}`;
 }
 
+function collectBlockingLocksForTarget(store: AdapterDraftStore, target: string): Promise<void>[] {
+  const blocking: Promise<void>[] = [];
+  for (const lock of store.activeLocks) {
+    if (anyRootOverlaps(lock.roots, target)) blocking.push(lock.done);
+  }
+  return blocking;
+}
+
 async function runTrackedOp<T>(
   store: AdapterDraftStore,
   getPath: () => string,
   run: () => Promise<T>,
 ): Promise<T> {
   while (true) {
-    const target = getPath();
-    const blocking: Promise<void>[] = [];
-    for (const lock of store.activeLocks) {
-      if (anyRootOverlaps(lock.roots, target)) blocking.push(lock.done);
-    }
+    const blocking = collectBlockingLocksForTarget(store, getPath());
     if (blocking.length === 0) break;
-    // oxlint-disable-next-line no-await-in-loop -- re-evaluate locks dynamically after each release
     await Promise.all(blocking);
   }
   // Register in the exact same turn as the clear overlap check so no queued rename lock can slip in.
@@ -765,14 +770,14 @@ async function readDocumentDraft(
   loading: PendingDraftLoad,
 ): Promise<DocumentDraftEntry | undefined> {
   if (store.loads.get(documentId) !== loading) return undefined;
-  let entry: DocumentDraftEntry | undefined;
+  const entryRef: { current?: DocumentDraftEntry } = {};
   let pendingConflict: DocumentConflict | undefined;
   const stopWatching = watchDocumentConflicts(adapter, documentId, (conflict) => {
-    if (!entry) {
+    if (!entryRef.current) {
       pendingConflict = conflict;
       return;
     }
-    if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId);
+    if (updateDraftConflict(entryRef.current, conflict)) notifyDoc(store, entryRef.current.documentId);
   });
   loading.stopWatching = stopWatching;
   const doc = await runTrackedOp(
@@ -783,7 +788,8 @@ async function readDocumentDraft(
   if (store.loads.get(documentId) !== loading) return undefined;
   const existing = store.entries.get(documentId);
   if (existing) return existing;
-  entry = reuseDetachedDraft(store, documentId, doc);
+  const entry = reuseDetachedDraft(store, documentId, doc);
+  entryRef.current = entry;
   entry.stopWatching = stopWatching;
   loading.stopWatching = undefined;
   if (pendingConflict) updateDraftConflict(entry, pendingConflict);
@@ -815,6 +821,28 @@ export function loadDocumentDraft(
   return loading.promise;
 }
 
+function applyDiskBufferContent(
+  buffer: EditorTextBuffer,
+  snapshot: ReturnType<EditorTextBuffer["getSnapshot"]>,
+  text: string,
+  hasTextToReplace: boolean,
+): void {
+  if (hasTextToReplace) {
+    const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
+    const change = buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
+      history: "skip",
+      origin: "external",
+    });
+    if (change.kind === "none") {
+      throw new Error("The document is being updated. Try again.");
+    }
+    return;
+  }
+  if (buffer.getHistoryGraph().nodes.length > 1 && buffer.clearHistory().kind === "none") {
+    throw new Error("The document is being updated. Try again.");
+  }
+}
+
 function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
   entry.replacingFromDisk = true;
   try {
@@ -823,21 +851,7 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     const text = isMissing ? "" : doc.text;
     const hasTextToReplace = snapshot.length > 0 || text.length > 0;
     const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint();
-    if (hasTextToReplace) {
-      const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
-      const change = entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
-        history: "skip",
-        origin: "external",
-      });
-      if (change.kind === "none") {
-        throw new Error("The document is being updated. Try again.");
-      }
-    } else if (
-      entry.buffer.getHistoryGraph().nodes.length > 1 &&
-      entry.buffer.clearHistory().kind === "none"
-    ) {
-      throw new Error("The document is being updated. Try again.");
-    }
+    applyDiskBufferContent(entry.buffer, snapshot, text, hasTextToReplace);
     entry.revision = isMissing ? undefined : doc.revision;
     entry.diskBaselineText = isMissing ? undefined : doc.text;
     entry.languageId = doc?.languageId;
@@ -963,6 +977,21 @@ function promoteEntryDocumentId(
   adapter.onDocumentPromoted?.(prevId, nextDocumentId);
 }
 
+function applyFailedSaveOutcome(
+  entry: DocumentDraftEntry,
+  outcome: Extract<WriteOutcome, { readonly written: false }>,
+  previousConflict: DocumentConflict | undefined,
+): DraftOperationResult {
+  if (entry.conflict && entry.conflict !== previousConflict) {
+    if (outcome.currentRevision !== undefined) {
+      entry.missing = false;
+      entry.needsReconciliation = false;
+    }
+    return { status: "conflict", outcome };
+  }
+  return recordConflict(entry, outcome);
+}
+
 function applySaveOutcome(
   store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
@@ -975,16 +1004,7 @@ function applySaveOutcome(
   previousConflict: DocumentConflict | undefined,
 ): DraftOperationResult {
   if (entry.discarded) return { status: "skipped" };
-  if (!outcome.written) {
-    if (entry.conflict && entry.conflict !== previousConflict) {
-      if (outcome.currentRevision !== undefined) {
-        entry.missing = false;
-        entry.needsReconciliation = false;
-      }
-      return { status: "conflict", outcome };
-    }
-    return recordConflict(entry, outcome);
-  }
+  if (!outcome.written) return applyFailedSaveOutcome(entry, outcome, previousConflict);
 
   const nextDocumentId =
     outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId
@@ -1276,18 +1296,36 @@ function commitStoreRename(
   return { renamed, displaced };
 }
 
+function collectOverlappingInFlightOps(
+  store: AdapterDraftStore,
+  roots: readonly string[],
+): Promise<void>[] {
+  const inFlight: Promise<void>[] = [];
+  for (const op of store.inFlightOps) {
+    if (anyRootOverlaps(roots, op.getPath())) inFlight.push(op.done);
+  }
+  return inFlight;
+}
+
+function collectBlockingLocksForRoots(
+  store: AdapterDraftStore,
+  roots: readonly string[],
+): Promise<void>[] {
+  const blockingLocks: Promise<void>[] = [];
+  for (const lock of store.activeLocks) {
+    if (lockRootsOverlap(lock.roots, roots)) blockingLocks.push(lock.done);
+  }
+  return blockingLocks;
+}
+
 async function drainOverlappingOps(
   store: AdapterDraftStore,
   roots: readonly string[],
   signal: AbortSignal | undefined,
 ): Promise<void> {
   while (true) {
-    const inFlight: Promise<void>[] = [];
-    for (const op of store.inFlightOps) {
-      if (anyRootOverlaps(roots, op.getPath())) inFlight.push(op.done);
-    }
+    const inFlight = collectOverlappingInFlightOps(store, roots);
     if (inFlight.length === 0) return;
-    // oxlint-disable-next-line no-await-in-loop -- drain all overlapping active saves, Keep Mine, and loads
     await settledOrAborted(inFlight, signal);
   }
 }
@@ -1334,12 +1372,8 @@ export async function lockDocumentPaths(
   const normalized = roots.map(normalizeLockPath);
 
   while (true) {
-    const blockingLocks: Promise<void>[] = [];
-    for (const lock of store.activeLocks) {
-      if (lockRootsOverlap(lock.roots, normalized)) blockingLocks.push(lock.done);
-    }
+    const blockingLocks = collectBlockingLocksForRoots(store, normalized);
     if (blockingLocks.length === 0) break;
-    // oxlint-disable-next-line no-await-in-loop -- serialize overlapping moves strictly
     await settledOrAborted(blockingLocks, signal);
   }
   signal?.throwIfAborted();

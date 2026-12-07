@@ -30,6 +30,7 @@ try {
   const manifestPath = path.join(candidateDir, "candidate-manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { readonly tarballFile: string };
   const tarballPath = path.join(candidateDir, manifest.tarballFile);
+  runQuiet("bun", ["x", "--no-install", "standards", "publint", tarballPath]);
   const fixturesDir = runCapture("bun", [
     "scripts/pack-check.ts",
     "--tarball",

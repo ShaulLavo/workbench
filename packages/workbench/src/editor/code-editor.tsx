@@ -28,6 +28,7 @@ import {
   createEditorViewSession,
   type EditorBufferSession,
   type EditorTextBuffer,
+  type EditorTheme,
 } from "@singapore-editor/core";
 import type {
   Editor,
@@ -36,7 +37,6 @@ import type {
   EditorScrollPosition,
   EditorState,
 } from "@singapore-editor/dom";
-import type { EditorTheme } from "@singapore-editor/core";
 import type { FoldGutterIcon } from "@singapore-editor/gutters";
 import type { HighlightingService, HighlightingThemeSource } from "@singapore-editor/highlighting";
 import { useEditor, useEditorSelector, type ReactEditorStoreSnapshot } from "@singapore-editor/react";
@@ -347,9 +347,6 @@ function CodeEditorSurface({
   const emitEditorReady = useEffectEvent((editor: Editor | null) => {
     onEditorReady?.(editor);
   });
-  const emitChange = useEffectEvent((state: EditorState, editor: Editor) => {
-    onChange?.(state, editor);
-  });
   const emitScroll = useEffectEvent((position: EditorScrollPosition) => {
     onScroll?.(position);
   });
@@ -400,7 +397,7 @@ function CodeEditorSurface({
     storeSync: "none",
     onChange(state) {
       const instance = controller.getEditor();
-      if (instance) emitChange(state, instance);
+      if (instance) onChange?.(state, instance);
     },
   });
   const { ref: editorMountRef } = controller;
@@ -603,12 +600,6 @@ function AdapterCodeEditor({
     if (dirtyByDocRef.current.get(id) === nextDirty) return;
     dirtyByDocRef.current.set(id, nextDirty);
     onDirtyChange?.(id, nextDirty);
-  });
-  const emitScroll = useEffectEvent((id: DocumentId, position: EditorScrollPosition) => {
-    onScrollChange?.(id, position);
-  });
-  const emitCursor = useEffectEvent((cursor: { readonly row: number; readonly column: number }) => {
-    onCursorChange?.(cursor);
   });
 
   // Load from adapter when no shared draft exists yet, cancelling stale loads on document switch.
@@ -813,10 +804,10 @@ function AdapterCodeEditor({
       onAttached={onAttached}
       onDetached={onDetached}
       onChange={(state, editor) => {
-        emitCursor(state.cursor);
+        onCursorChange?.(state.cursor);
         onChange?.(state, editor);
       }}
-      onScroll={(position) => emitScroll(documentId, position)}
+      onScroll={(position) => onScrollChange?.(documentId, position)}
       onContainerKeyDown={handleContainerKeyDown}
       bannerSlot={bannerSlot}
       stateSlot={stateSlot}

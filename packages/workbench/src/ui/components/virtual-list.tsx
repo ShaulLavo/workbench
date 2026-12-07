@@ -144,8 +144,7 @@ export function VirtualList<T>({
   const effectiveDirectDom = layout === "absolute" && (directDomUpdates ?? measureItems);
   const modeKey = `${layout}:${effectiveDirectDom ? "direct" : "react"}:${measureItems ? "measured" : "fixed"}`;
 
-  // Keep key identity bound to items so virtual-core does not discard cached measurements per render.
-  // oxlint-disable-next-line react/exhaustive-deps
+  // oxlint-disable-next-line react/exhaustive-deps -- keep key identity bound to items so virtual-core retains cached measurements
   const getItemKey = useMemo(() => makeKeyReader(items, getKey), [items]);
   const initialCache = useMemo(
     () => toMutableMeasurements(initialMeasurementsCache),

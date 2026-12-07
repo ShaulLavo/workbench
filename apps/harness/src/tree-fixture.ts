@@ -94,12 +94,16 @@ export function createIndexedFixture(
 
   function remove(path: string): OptimisticTreeMutation {
     if (entries.get(path)?.kind === "directory") {
-      for (const existing of entries.keys()) {
-        if (existing.startsWith(`${path}/`)) entries.delete(existing);
-      }
+      removeDescendants(path);
     }
     entries.delete(path);
     return { kind: "delete", path };
+  }
+
+  function removeDescendants(directoryPath: string): void {
+    for (const existing of entries.keys()) {
+      if (existing.startsWith(`${directoryPath}/`)) entries.delete(existing);
+    }
   }
 
   function move(from: string, to: string): OptimisticTreeMutation {

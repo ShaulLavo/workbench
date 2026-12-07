@@ -38,14 +38,18 @@ export function readChunkGraph(dist: string) {
     return result;
   }
 
+  function addLocalImports(file: string, files: Set<string>): void {
+    for (const specifier of chunk(file).specifiers) {
+      if (!specifier.startsWith(".")) continue;
+      const target = packedTarget(dist, file, specifier);
+      if (!target.endsWith(".css")) files.add(target);
+    }
+  }
+
   return (entry: string): readonly Chunk[] => {
     const files = new Set([path.join(dist, entry)]);
     for (const file of files) {
-      for (const specifier of chunk(file).specifiers) {
-        if (!specifier.startsWith(".")) continue;
-        const target = packedTarget(dist, file, specifier);
-        if (!target.endsWith(".css")) files.add(target);
-      }
+      addLocalImports(file, files);
     }
     return Array.from(files, chunk);
   };

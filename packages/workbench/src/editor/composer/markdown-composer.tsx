@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useEffectEvent,
   useId,
   useImperativeHandle,
   useLayoutEffect,
@@ -157,17 +156,21 @@ function normalizeSubmittedPrompt(text: string): string {
   return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
 }
 
+function parseCustomDroppedPaths(custom: string): readonly string[] | undefined {
+  try {
+    const parsed = JSON.parse(custom) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  } catch {
+    return undefined;
+  }
+}
+
 function parseDroppedPaths(dataTransfer: DataTransfer): readonly string[] {
   const custom = dataTransfer.getData("application/x-workbench-paths");
   if (custom) {
-    try {
-      const parsed = JSON.parse(custom) as unknown;
-      if (Array.isArray(parsed)) {
-        return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
-      }
-    } catch {
-      // Fall through to plain text parsing below.
-    }
+    const parsed = parseCustomDroppedPaths(custom);
+    if (parsed) return parsed;
   }
   const plain = dataTransfer.getData("text/plain").trim();
   if (!plain) return [];
@@ -224,7 +227,6 @@ export function MarkdownComposer({
   } | null>(null);
   const historyIndexRef = useRef(-1);
   const draftBeforeHistoryRef = useRef("");
-  const hasOnChangeRef = useRef(onChange !== undefined);
 
   const mentionList = mentionItems ?? EMPTY_MENTION_ITEMS;
   const candidateKnownPaths = useMemo<ReadonlySet<string> | undefined>(
@@ -279,12 +281,10 @@ export function MarkdownComposer({
     mentionRuntime.sync(knownPaths, knownPathsVersion, presentation !== "source");
   }, [knownPaths, knownPathsVersion, mentionRuntime, presentation]);
 
-  const emitChange = useEffectEvent((text: string) => {
-    onChange?.(text);
-  });
+  const onChangeRef = useRef(onChange);
 
   useEffect(() => {
-    hasOnChangeRef.current = onChange !== undefined;
+    onChangeRef.current = onChange;
   }, [onChange]);
 
   useEffect(() => {
@@ -294,7 +294,9 @@ export function MarkdownComposer({
     return observeWorkbenchTheme(hostEl, sync, { themeVersion });
   }, [hostEl, themeVersion]);
 
-  const hasExplicitHighlighting = highlightingService != null || highlightingTheme !== undefined;
+  const hasExplicitHighlighting =
+    (highlightingService !== null && highlightingService !== undefined) ||
+    highlightingTheme !== undefined;
   const syntaxPlugin = useMemo<EditorPlugin | null>(
     () =>
       hasExplicitHighlighting
@@ -349,8 +351,8 @@ export function MarkdownComposer({
       if (snap !== lastObservedSnapshotRef.current) {
         lastObservedSnapshotRef.current = snap;
         setIsEmpty(!snap || snap.length === 0);
-        if (hasOnChangeRef.current) {
-          emitChange(controller.materializeFullText());
+        if (onChangeRef.current) {
+          onChangeRef.current(controller.materializeFullText());
         }
       }
       if (!snap || state.cursor.row < 0 || state.cursor.row >= snap.lineCount) {
@@ -490,8 +492,9 @@ export function MarkdownComposer({
     draftBeforeHistoryRef.current = "";
   }
 
-  const insertMentionAction = useEffectEvent((filePath: string) => {
-    applyMentionInsert(filePath);
+  const insertMentionRef = useRef(applyMentionInsert);
+  useLayoutEffect(() => {
+    insertMentionRef.current = applyMentionInsert;
   });
 
   useImperativeHandle(
@@ -512,7 +515,7 @@ export function MarkdownComposer({
         activeTriggerRef.current = null;
         setIsEmpty(next.length === 0);
       },
-      insertMention: (filePath: string) => insertMentionAction(filePath),
+      insertMention: (filePath: string) => insertMentionRef.current(filePath),
     }),
     [commands, controller],
   );

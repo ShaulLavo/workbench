@@ -1,12 +1,12 @@
-import type {
-  DirectoryLoadState,
-  FileTreeGitState,
-  IndexedTreePatch,
-  IndexedTreeSnapshot,
-  LazyInvalidationEvent,
-  OptimisticTreeMutation,
+import {
+  createIndexedTreeSource,
+  type DirectoryLoadState,
+  type FileTreeGitState,
+  type IndexedTreePatch,
+  type IndexedTreeSnapshot,
+  type LazyInvalidationEvent,
+  type OptimisticTreeMutation,
 } from "../../core/index";
-import { createIndexedTreeSource } from "../../core/index";
 import { describe, expect, it, vi } from "vitest";
 import {
   bindFileSystemAdapter,
