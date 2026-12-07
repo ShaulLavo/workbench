@@ -1,69 +1,69 @@
-import { useEffect, useMemo, useState } from "react";
-import { observeWorkbenchTheme, type ThemeVersionSource } from "../../tokens/index";
-import { cx } from "../../ui/index";
-import type { EditorTheme } from "@singapore-editor/core";
+import { useEffect, useMemo, useState } from 'react'
+import { observeWorkbenchTheme, type ThemeVersionSource } from '../../tokens/index'
+import { cx } from '../../ui/index'
+import type { EditorTheme } from '@singapore-editor/core'
 import {
   createDiffRegionStore,
   createTextDiff,
   type DiffFile,
   type DiffRegionStore,
-} from "@singapore-editor/diff";
+} from '@singapore-editor/diff'
 import {
   createDiffEditorOptions,
   createDiffPlugin,
   type DiffOptions,
   type DiffPaneElements,
-} from "@singapore-editor/diff/editor";
-import { useEditor } from "@singapore-editor/react";
-import { languageIdForPath } from "../utils/language";
-import { buildWorkbenchEditorTheme } from "../utils/theme";
+} from '@singapore-editor/diff/editor'
+import { useEditor } from '@singapore-editor/react'
+import { languageIdForPath } from '../utils/language'
+import { buildWorkbenchEditorTheme } from '../utils/theme'
 
-export type DiffViewMode = "split" | "stacked";
+export type DiffViewMode = 'split' | 'stacked'
 
 export interface DiffEditorViewProps {
   /** Pre-built `DiffFile` (e.g. from `parseGitPatch`), or omit and supply `originalText` + `modifiedText`. */
-  readonly file?: DiffFile | null;
-  readonly path?: string;
-  readonly originalText?: string;
-  readonly modifiedText?: string;
-  readonly mode?: DiffViewMode;
-  readonly regions?: DiffRegionStore;
-  readonly themeVersion?: ThemeVersionSource;
-  readonly fontSize?: number;
-  readonly lineHeight?: number;
-  readonly emptyMessage?: string;
-  readonly className?: string;
+  readonly file?: DiffFile | null
+  readonly path?: string
+  readonly originalText?: string
+  readonly modifiedText?: string
+  readonly mode?: DiffViewMode
+  readonly regions?: DiffRegionStore
+  readonly themeVersion?: ThemeVersionSource
+  readonly fontSize?: number
+  readonly lineHeight?: number
+  readonly emptyMessage?: string
+  readonly className?: string
 }
 
 function renderSplitPanes({ original, modified }: DiffPaneElements): HTMLElement {
-  const wrapper = original.ownerDocument.createElement("div");
-  wrapper.className = "wb-diff-split";
-  original.classList.add("wb-diff-pane");
-  original.dataset.diffSide = "old";
-  original.dataset.testid = "wb-diff-pane-old";
-  modified.classList.add("wb-diff-pane");
-  modified.dataset.diffSide = "new";
-  modified.dataset.testid = "wb-diff-pane-new";
-  wrapper.append(original, modified);
-  return wrapper;
+  const wrapper = original.ownerDocument.createElement('div')
+  wrapper.className = 'wb-diff-split'
+  original.classList.add('wb-diff-pane')
+  original.dataset.diffSide = 'old'
+  original.dataset.testid = 'wb-diff-pane-old'
+  modified.classList.add('wb-diff-pane')
+  modified.dataset.diffSide = 'new'
+  modified.dataset.testid = 'wb-diff-pane-new'
+  wrapper.append(original, modified)
+  return wrapper
 }
 
 interface DiffSurfaceProps {
-  readonly file: DiffFile;
-  readonly mode: DiffViewMode;
-  readonly regions: DiffRegionStore;
-  readonly theme: EditorTheme;
-  readonly fontSize: number;
-  readonly lineHeight: number;
+  readonly file: DiffFile
+  readonly mode: DiffViewMode
+  readonly regions: DiffRegionStore
+  readonly theme: EditorTheme
+  readonly fontSize: number
+  readonly lineHeight: number
 }
 
 function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffSurfaceProps) {
-  const singaporeMode = mode === "split" ? "split" : "unified";
+  const singaporeMode = mode === 'split' ? 'split' : 'unified'
 
   const diffOptions = useMemo<DiffOptions>(
     () => ({
       mode: singaporeMode,
-      source: { kind: "patch", file },
+      source: { kind: 'patch', file },
       regions,
       syntaxHighlight: false,
       splitLayout: {
@@ -84,25 +84,25 @@ function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffS
       },
     }),
     [file, fontSize, lineHeight, regions, singaporeMode, theme],
-  );
+  )
 
-  const [plugin] = useState(() => createDiffPlugin(diffOptions));
+  const [plugin] = useState(() => createDiffPlugin(diffOptions))
 
   useEffect(() => {
-    plugin.configure(diffOptions);
-    plugin.originalEditor?.setTheme(theme);
-  }, [diffOptions, plugin, theme]);
+    plugin.configure(diffOptions)
+    plugin.originalEditor?.setTheme(theme)
+  }, [diffOptions, plugin, theme])
 
-  const editorOptions = useMemo(() => createDiffEditorOptions(), []);
-  const plugins = useMemo(() => [plugin], [plugin]);
+  const editorOptions = useMemo(() => createDiffEditorOptions(), [])
+  const plugins = useMemo(() => [plugin], [plugin])
   const documentSpec = useMemo(
     () => ({
       documentId: `diff:${file.path}`,
-      text: "",
+      text: '',
       languageId: null,
     }),
     [file.path],
-  );
+  )
 
   const { ref: mountRef } = useEditor({
     ...editorOptions,
@@ -112,16 +112,16 @@ function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffS
     fontSize,
     lineHeight,
     inputLabel: `Diff ${mode}: ${file.path}`,
-  });
+  })
 
   return (
     <div
       ref={mountRef}
-      className={mode === "stacked" ? "wb-diff-pane" : "wb-diff-pane-host"}
-      data-diff-side={mode === "stacked" ? "stacked" : undefined}
-      data-testid={mode === "stacked" ? "wb-diff-pane-stacked" : "wb-diff-pane-host"}
+      className={mode === 'stacked' ? 'wb-diff-pane' : 'wb-diff-pane-host'}
+      data-diff-side={mode === 'stacked' ? 'stacked' : undefined}
+      data-testid={mode === 'stacked' ? 'wb-diff-pane-stacked' : 'wb-diff-pane-host'}
     />
-  );
+  )
 }
 
 /**
@@ -130,46 +130,46 @@ function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffS
  */
 export function DiffEditorView({
   file: suppliedFile,
-  path = "diff.txt",
+  path = 'diff.txt',
   originalText,
   modifiedText,
-  mode = "split",
+  mode = 'split',
   regions: suppliedRegions,
   themeVersion,
   fontSize = 13,
   lineHeight = 20,
-  emptyMessage = "No differences to display.",
+  emptyMessage = 'No differences to display.',
   className,
 }: DiffEditorViewProps) {
-  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
-  const [theme, setTheme] = useState<EditorTheme>(() => buildWorkbenchEditorTheme(null));
-  const [localRegions] = useState<DiffRegionStore>(() => createDiffRegionStore());
-  const regions = suppliedRegions ?? localRegions;
+  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null)
+  const [theme, setTheme] = useState<EditorTheme>(() => buildWorkbenchEditorTheme(null))
+  const [localRegions] = useState<DiffRegionStore>(() => createDiffRegionStore())
+  const regions = suppliedRegions ?? localRegions
 
   useEffect(() => {
-    if (!hostEl) return;
-    const sync = (): void => setTheme(buildWorkbenchEditorTheme(hostEl));
-    sync();
-    return observeWorkbenchTheme(hostEl, sync, { themeVersion });
-  }, [hostEl, themeVersion]);
+    if (!hostEl) return
+    const sync = (): void => setTheme(buildWorkbenchEditorTheme(hostEl))
+    sync()
+    return observeWorkbenchTheme(hostEl, sync, { themeVersion })
+  }, [hostEl, themeVersion])
 
   const diffFile = useMemo<DiffFile | null>(() => {
-    if (suppliedFile !== undefined) return suppliedFile;
-    if (originalText === undefined && modifiedText === undefined) return null;
-    const languageId = languageIdForPath(path);
+    if (suppliedFile !== undefined) return suppliedFile
+    if (originalText === undefined && modifiedText === undefined) return null
+    const languageId = languageIdForPath(path)
     return createTextDiff({
       oldFile: originalText !== undefined ? { path, text: originalText, languageId } : null,
       newFile: modifiedText !== undefined ? { path, text: modifiedText, languageId } : null,
-    });
-  }, [modifiedText, originalText, path, suppliedFile]);
+    })
+  }, [modifiedText, originalText, path, suppliedFile])
 
   return (
     <div
       ref={setHostEl}
-      data-wb-diff=""
+      data-wb-diff=''
       data-diff-mode={mode}
-      data-testid="wb-diff-view"
-      className={cx("editor-diff-view wb-diff-view", className)}
+      data-testid='wb-diff-view'
+      className={cx('editor-diff-view wb-diff-view', className)}
     >
       {diffFile ? (
         <DiffSurface
@@ -181,10 +181,10 @@ export function DiffEditorView({
           lineHeight={lineHeight}
         />
       ) : (
-        <div className="wb-editor-state" data-testid="wb-diff-empty">
+        <div className='wb-editor-state' data-testid='wb-diff-empty'>
           <strong>{emptyMessage}</strong>
         </div>
       )}
     </div>
-  );
+  )
 }

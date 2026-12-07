@@ -1,6 +1,6 @@
-import { GhosttyRuntime } from "ghostty-webgpu";
+import { GhosttyRuntime } from 'ghostty-webgpu'
 
-let sharedRuntimePromise: Promise<GhosttyRuntime> | null = null;
+let sharedRuntimePromise: Promise<GhosttyRuntime> | null = null
 
 /**
  * Returns the page-scoped shared `GhosttyRuntime` singleton so every mounted `TerminalView`
@@ -10,14 +10,14 @@ let sharedRuntimePromise: Promise<GhosttyRuntime> | null = null;
 export function getSharedGhosttyRuntime(): Promise<GhosttyRuntime> {
   if (!sharedRuntimePromise) {
     sharedRuntimePromise = GhosttyRuntime.create().catch((error: unknown) => {
-      sharedRuntimePromise = null;
-      throw error;
-    });
+      sharedRuntimePromise = null
+      throw error
+    })
   }
-  return sharedRuntimePromise;
+  return sharedRuntimePromise
 }
 
 /** Clears the cached shared runtime promise for isolated unit tests. */
 export function resetSharedGhosttyRuntimeForTests(): void {
-  sharedRuntimePromise = null;
+  sharedRuntimePromise = null
 }

@@ -4,7 +4,7 @@ import {
   type MouseEventHandler,
   type ReactNode,
   type Ref,
-} from "react";
+} from 'react'
 import type {
   ActivationFocusDecision,
   DocumentId,
@@ -14,77 +14,77 @@ import type {
   EditorGroupTreeNode,
   GroupId,
   TabId,
-} from "../core/index";
-import { useSubscribable, useViewportMode } from "../core/react/index";
-import { cx } from "../ui/index";
-import type { Editor, EditorPlugin, EditorScrollPosition, EditorState } from "@singapore-editor/dom";
+} from '../core/index'
+import { useSubscribable, useViewportMode } from '../core/react/index'
+import { cx } from '../ui/index'
+import type { Editor, EditorPlugin, EditorScrollPosition, EditorState } from '@singapore-editor/dom'
 import {
   CodeEditor,
   type CodeEditorCommonProps,
   type EditorRevealTarget,
   type EditorSessionAttachment,
-} from "./code-editor";
-import { EditorTabBar, type EditorTabBarProps } from "./editor-tab-bar";
-import { useDocumentFocusRequest, useOpenDocumentDrafts } from "./groups/use-open-drafts";
+} from './code-editor'
+import { EditorTabBar, type EditorTabBarProps } from './editor-tab-bar'
+import { useDocumentFocusRequest, useOpenDocumentDrafts } from './groups/use-open-drafts'
 
-export interface EditorWorkbenchProps extends Omit<CodeEditorCommonProps, "themeOverride"> {
-  readonly documents: EditorDocumentAdapter;
-  readonly groups: EditorGroupAdapter;
+export interface EditorWorkbenchProps extends Omit<CodeEditorCommonProps, 'themeOverride'> {
+  readonly documents: EditorDocumentAdapter
+  readonly groups: EditorGroupAdapter
   /** Optional explicit group ID to render; defaults to `groups.activeGroupId`. */
-  readonly groupId?: GroupId;
-  readonly active?: boolean;
-  readonly includeMergeConflict?: boolean;
-  readonly extraPlugins?: readonly EditorPlugin[];
-  readonly reveal?: EditorRevealTarget | null;
-  readonly tabActions?: ReactNode;
-  readonly headerSlot?: ReactNode;
-  readonly overlay?: ReactNode;
-  readonly tabBarLabel?: string;
-  readonly tabBarClassName?: string;
-  readonly tabBarTestId?: string;
-  readonly tabStripRef?: Ref<HTMLDivElement>;
-  readonly renderTabIcon?: EditorTabBarProps["renderIcon"];
-  readonly tabTestId?: EditorTabBarProps["tabTestId"];
-  readonly dirtyTestId?: EditorTabBarProps["dirtyTestId"];
-  readonly onReorderTab?: EditorTabBarProps["onReorderTab"];
-  readonly onTabContextMenu?: EditorTabBarProps["onTabContextMenu"];
-  readonly emptyTitle?: string;
-  readonly emptyDescription?: string;
-  readonly emptyState?: ReactNode;
-  readonly hostClassName?: string;
-  readonly hostTestId?: string;
-  readonly bodyRef?: Ref<HTMLDivElement>;
-  readonly bodyClassName?: string;
-  readonly onDirtyChange?: (documentId: DocumentId, dirty: boolean) => void;
-  readonly onSave?: (documentId: DocumentId) => void;
-  readonly onEditorReady?: (editor: Editor | null) => void;
-  readonly onAttached?: (editor: Editor, attachment: EditorSessionAttachment) => void;
-  readonly onDetached?: (editor: Editor) => void;
+  readonly groupId?: GroupId
+  readonly active?: boolean
+  readonly includeMergeConflict?: boolean
+  readonly extraPlugins?: readonly EditorPlugin[]
+  readonly reveal?: EditorRevealTarget | null
+  readonly tabActions?: ReactNode
+  readonly headerSlot?: ReactNode
+  readonly overlay?: ReactNode
+  readonly tabBarLabel?: string
+  readonly tabBarClassName?: string
+  readonly tabBarTestId?: string
+  readonly tabStripRef?: Ref<HTMLDivElement>
+  readonly renderTabIcon?: EditorTabBarProps['renderIcon']
+  readonly tabTestId?: EditorTabBarProps['tabTestId']
+  readonly dirtyTestId?: EditorTabBarProps['dirtyTestId']
+  readonly onReorderTab?: EditorTabBarProps['onReorderTab']
+  readonly onTabContextMenu?: EditorTabBarProps['onTabContextMenu']
+  readonly emptyTitle?: string
+  readonly emptyDescription?: string
+  readonly emptyState?: ReactNode
+  readonly hostClassName?: string
+  readonly hostTestId?: string
+  readonly bodyRef?: Ref<HTMLDivElement>
+  readonly bodyClassName?: string
+  readonly onDirtyChange?: (documentId: DocumentId, dirty: boolean) => void
+  readonly onSave?: (documentId: DocumentId) => void
+  readonly onEditorReady?: (editor: Editor | null) => void
+  readonly onAttached?: (editor: Editor, attachment: EditorSessionAttachment) => void
+  readonly onDetached?: (editor: Editor) => void
   readonly onBeforeDetach?: (
     attachment: EditorSessionAttachment,
     scrollPosition: EditorScrollPosition,
-  ) => void;
-  readonly onChange?: (state: EditorState, editor: Editor) => void;
-  readonly onCursorChange?: (cursor: { readonly row: number; readonly column: number }) => void;
-  readonly onScrollChange?: (documentId: DocumentId, position: EditorScrollPosition) => void;
-  readonly onBlur?: FocusEventHandler<HTMLDivElement>;
-  readonly onContextMenu?: MouseEventHandler<HTMLDivElement>;
-  readonly onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
-  readonly className?: string;
+  ) => void
+  readonly onChange?: (state: EditorState, editor: Editor) => void
+  readonly onCursorChange?: (cursor: { readonly row: number; readonly column: number }) => void
+  readonly onScrollChange?: (documentId: DocumentId, position: EditorScrollPosition) => void
+  readonly onBlur?: FocusEventHandler<HTMLDivElement>
+  readonly onContextMenu?: MouseEventHandler<HTMLDivElement>
+  readonly onKeyDown?: KeyboardEventHandler<HTMLDivElement>
+  readonly className?: string
 }
 
 function findGroupById(node: EditorGroupTreeNode, id: GroupId): EditorGroupNode | null {
-  if (node.kind === "group") return node.id === id ? node : null;
+  if (node.kind === 'group') return node.id === id ? node : null
   for (const child of node.children) {
-    const found = findGroupById(child.node, id);
-    if (found) return found;
+    const found = findGroupById(child.node, id)
+    if (found) return found
   }
-  return null;
+  return null
 }
 
 function findFirstGroup(node: EditorGroupTreeNode): EditorGroupNode {
-  if (node.kind === "group") return node;
-  return findFirstGroup(node.children[0].node);
+  if (node.kind === 'group') return node
+  return findFirstGroup(node.children[0].node)
 }
 
 /**
@@ -125,8 +125,8 @@ export function EditorWorkbench({
   dirtyTestId,
   onReorderTab,
   onTabContextMenu,
-  emptyTitle = "No file open",
-  emptyDescription = "Select a file from the explorer to start editing.",
+  emptyTitle = 'No file open',
+  emptyDescription = 'Select a file from the explorer to start editing.',
   emptyState,
   hostClassName,
   hostTestId,
@@ -146,31 +146,36 @@ export function EditorWorkbench({
   onKeyDown,
   className,
 }: EditorWorkbenchProps) {
-  const snapshot = useSubscribable(groups.groups);
-  const detectedNarrow = useViewportMode() === "phone";
-  const effectiveNarrow = narrowViewport ?? detectedNarrow;
-  useOpenDocumentDrafts(documents, groups.groups);
-  const targetId = groupId ?? snapshot.activeGroupId;
-  const group = findGroupById(snapshot.root, targetId) ?? findFirstGroup(snapshot.root);
-  const selectedTab = group.tabs.find((tab) => tab.id === group.selectedTabId) ?? group.tabs[0] ?? null;
+  const snapshot = useSubscribable(groups.groups)
+  const detectedNarrow = useViewportMode() === 'phone'
+  const effectiveNarrow = narrowViewport ?? detectedNarrow
+  useOpenDocumentDrafts(documents, groups.groups)
+  const targetId = groupId ?? snapshot.activeGroupId
+  const group = findGroupById(snapshot.root, targetId) ?? findFirstGroup(snapshot.root)
+  const selectedTab =
+    group.tabs.find((tab) => tab.id === group.selectedTabId) ?? group.tabs[0] ?? null
 
-  const [focusRequest, setFocusRequest] = useDocumentFocusRequest(documents);
+  const [focusRequest, setFocusRequest] = useDocumentFocusRequest(documents)
 
-  function handleSelectTab(targetGroupId: GroupId, tabId: TabId, focus: ActivationFocusDecision): void {
+  function handleSelectTab(
+    targetGroupId: GroupId,
+    tabId: TabId,
+    focus: ActivationFocusDecision,
+  ): void {
     const resolvedFocus =
-      effectiveNarrow && focus.origin === "mouse"
+      effectiveNarrow && focus.origin === 'mouse'
         ? { shouldFocusEditor: false, origin: focus.origin }
-        : focus;
-    setFocusRequest((prev) => ({ documents, decision: resolvedFocus, seq: prev.seq + 1 }));
-    groups.selectTab(targetGroupId, tabId, resolvedFocus);
+        : focus
+    setFocusRequest((prev) => ({ documents, decision: resolvedFocus, seq: prev.seq + 1 }))
+    groups.selectTab(targetGroupId, tabId, resolvedFocus)
   }
 
   return (
     <div
-      data-wb-editor-workbench=""
+      data-wb-editor-workbench=''
       data-group-id={group.id}
-      data-active-group={snapshot.activeGroupId === group.id ? "true" : "false"}
-      className={cx("wb-editor-workbench", className)}
+      data-active-group={snapshot.activeGroupId === group.id ? 'true' : 'false'}
+      className={cx('wb-editor-workbench', className)}
       onPointerDown={() => groups.setActiveGroup?.(group.id)}
     >
       <EditorTabBar
@@ -194,7 +199,7 @@ export function EditorWorkbench({
 
       {headerSlot}
 
-      <div ref={bodyRef} className={cx("wb-editor-body", bodyClassName)}>
+      <div ref={bodyRef} className={cx('wb-editor-body', bodyClassName)}>
         {selectedTab ? (
           <CodeEditor
             adapter={documents}
@@ -237,7 +242,7 @@ export function EditorWorkbench({
           />
         ) : (
           (emptyState ?? (
-            <div className="wb-editor-state" data-testid="wb-editor-empty">
+            <div className='wb-editor-state' data-testid='wb-editor-empty'>
               <strong>{emptyTitle}</strong>
               <p>{emptyDescription}</p>
             </div>
@@ -246,5 +251,5 @@ export function EditorWorkbench({
         {overlay}
       </div>
     </div>
-  );
+  )
 }

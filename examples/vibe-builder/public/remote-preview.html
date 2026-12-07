@@ -37,11 +37,11 @@
     <p>Sandbox port: <code id="port-label">3000</code></p>
     <p id="status-note">Served without a postMessage bridge inside an opaque sandboxed iframe.</p>
     <script>
-      const params = new URLSearchParams(window.location.search);
-      const route = params.get("path") || "/";
-      const port = params.get("port") || "3000";
-      document.getElementById("route-heading").textContent = "Route: " + route;
-      document.getElementById("port-label").textContent = port;
+      const params = new URLSearchParams(window.location.search)
+      const route = params.get('path') || '/'
+      const port = params.get('port') || '3000'
+      document.getElementById('route-heading').textContent = 'Route: ' + route
+      document.getElementById('port-label').textContent = port
     </script>
   </body>
 </html>

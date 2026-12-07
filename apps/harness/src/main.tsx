@@ -1,15 +1,15 @@
-import "@shaulavo/workbench/reset.css";
-import "./harness.css";
+import '@shaulavo/workbench/reset.css'
+import './harness.css'
 
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { HarnessApp } from "./HarnessApp";
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { HarnessApp } from './HarnessApp'
 
-const root = document.getElementById("root");
+const root = document.getElementById('root')
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <HarnessApp hostKind="plain" initialMode="light" />
+      <HarnessApp hostKind='plain' initialMode='light' />
     </StrictMode>,
-  );
+  )
 }

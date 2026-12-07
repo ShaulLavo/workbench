@@ -6,23 +6,23 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type SyntheticEvent,
-} from "react";
-import { cx } from "../utils/cx";
+} from 'react'
+import { cx } from '../utils/cx'
 
 export interface InlineRenameInputProps extends Omit<
-  ComponentPropsWithoutRef<"input">,
-  "value" | "defaultValue" | "onBlur" | "onKeyDown" | "onFocus" | "onChange" | "onInput"
+  ComponentPropsWithoutRef<'input'>,
+  'value' | 'defaultValue' | 'onBlur' | 'onKeyDown' | 'onFocus' | 'onChange' | 'onInput'
 > {
-  readonly initialValue: string;
-  readonly initialSelection?: readonly [start: number, end: number];
-  readonly validationMessage?: string;
-  readonly onValueChange?: (value: string) => void;
-  readonly onCommit: (value: string, reason?: "keyboard" | "blur") => void;
-  readonly onCancel: () => void;
+  readonly initialValue: string
+  readonly initialSelection?: readonly [start: number, end: number]
+  readonly validationMessage?: string
+  readonly onValueChange?: (value: string) => void
+  readonly onCommit: (value: string, reason?: 'keyboard' | 'blur') => void
+  readonly onCancel: () => void
 }
 
 function stopEvent(event: SyntheticEvent): void {
-  event.stopPropagation();
+  event.stopPropagation()
 }
 
 /**
@@ -40,59 +40,59 @@ export function InlineRenameInput({
   autoFocus = true,
   ...props
 }: InlineRenameInputProps) {
-  const [value, setValue] = useState(initialValue);
-  const errorId = useId();
-  const settledRef = useRef(false);
-  const selectedRef = useRef(false);
+  const [value, setValue] = useState(initialValue)
+  const errorId = useId()
+  const settledRef = useRef(false)
+  const selectedRef = useRef(false)
 
-  function commit(input: HTMLInputElement, reason: "keyboard" | "blur"): void {
-    if (settledRef.current) return;
+  function commit(input: HTMLInputElement, reason: 'keyboard' | 'blur'): void {
+    if (settledRef.current) return
     if (validationMessage) {
-      input.focus({ preventScroll: true });
-      return;
+      input.focus({ preventScroll: true })
+      return
     }
-    settledRef.current = true;
-    onCommit(input.value, reason);
+    settledRef.current = true
+    onCommit(input.value, reason)
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
-    event.stopPropagation();
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key !== "Enter" && event.key !== "Escape") return;
-    event.preventDefault();
-    if (settledRef.current) return;
-    if (event.key === "Enter") {
-      commit(event.currentTarget, "keyboard");
-      return;
+    event.stopPropagation()
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key !== 'Enter' && event.key !== 'Escape') return
+    event.preventDefault()
+    if (settledRef.current) return
+    if (event.key === 'Enter') {
+      commit(event.currentTarget, 'keyboard')
+      return
     }
-    settledRef.current = true;
-    onCancel();
+    settledRef.current = true
+    onCancel()
   }
 
   function handleFocus(event: FocusEvent<HTMLInputElement>): void {
-    if (selectedRef.current) return;
-    selectedRef.current = true;
-    const [start, end] = initialSelection ?? [0, event.currentTarget.value.length];
-    event.currentTarget.setSelectionRange(start, end);
+    if (selectedRef.current) return
+    selectedRef.current = true
+    const [start, end] = initialSelection ?? [0, event.currentTarget.value.length]
+    event.currentTarget.setSelectionRange(start, end)
   }
 
   return (
-    <span className="wb-inline-rename-wrap" data-wb-inline-rename="">
+    <span className='wb-inline-rename-wrap' data-wb-inline-rename=''>
       <input
-        autoCapitalize="off"
-        autoComplete="off"
-        autoCorrect="off"
+        autoCapitalize='off'
+        autoComplete='off'
+        autoCorrect='off'
         spellCheck={false}
         {...props}
         autoFocus={autoFocus}
         aria-invalid={Boolean(validationMessage)}
-        aria-describedby={validationMessage ? errorId : props["aria-describedby"]}
-        className={cx("wb-inline-rename-input", className)}
+        aria-describedby={validationMessage ? errorId : props['aria-describedby']}
+        className={cx('wb-inline-rename-input', className)}
         value={value}
-        onBlur={(event) => commit(event.currentTarget, "blur")}
+        onBlur={(event) => commit(event.currentTarget, 'blur')}
         onChange={(event) => {
-          setValue(event.currentTarget.value);
-          onValueChange?.(event.currentTarget.value);
+          setValue(event.currentTarget.value)
+          onValueChange?.(event.currentTarget.value)
         }}
         onFocus={handleFocus}
         onKeyDown={handleKeyDown}
@@ -102,10 +102,10 @@ export function InlineRenameInput({
         onPointerDown={stopEvent}
       />
       {validationMessage ? (
-        <span id={errorId} role="alert" className="wb-inline-rename-error">
+        <span id={errorId} role='alert' className='wb-inline-rename-error'>
           {validationMessage}
         </span>
       ) : null}
     </span>
-  );
+  )
 }

@@ -1,21 +1,21 @@
-import { useRef, type ReactNode } from "react";
-import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { cx } from "../utils/cx";
-import { useWorkbenchPortalContainer } from "./portal";
+import { useRef, type ReactNode } from 'react'
+import { AlertDialog } from '@base-ui/react/alert-dialog'
+import { cx } from '../utils/cx'
+import { useWorkbenchPortalContainer } from './portal'
 
 export interface ConfirmDialogProps {
-  readonly open: boolean;
-  readonly title: string;
-  readonly description: string;
-  readonly details?: ReactNode;
-  readonly confirmLabel?: string;
-  readonly cancelLabel?: string;
-  readonly danger?: boolean;
-  readonly busy?: boolean;
-  readonly error?: string;
-  readonly portalContainer?: HTMLElement | null;
-  readonly onConfirm: () => void;
-  readonly onCancel: () => void;
+  readonly open: boolean
+  readonly title: string
+  readonly description: string
+  readonly details?: ReactNode
+  readonly confirmLabel?: string
+  readonly cancelLabel?: string
+  readonly danger?: boolean
+  readonly busy?: boolean
+  readonly error?: string
+  readonly portalContainer?: HTMLElement | null
+  readonly onConfirm: () => void
+  readonly onCancel: () => void
 }
 
 /**
@@ -27,8 +27,8 @@ export function ConfirmDialog({
   title,
   description,
   details,
-  confirmLabel = "Confirm",
-  cancelLabel = "Cancel",
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
   danger = false,
   busy = false,
   error,
@@ -36,45 +36,47 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const container = useWorkbenchPortalContainer(portalContainer);
+  const cancelRef = useRef<HTMLButtonElement | null>(null)
+  const container = useWorkbenchPortalContainer(portalContainer)
 
   function handleOpenChange(nextOpen: boolean): void {
-    if (!nextOpen && !busy) onCancel();
+    if (!nextOpen && !busy) onCancel()
   }
 
   return (
     <AlertDialog.Root open={open} onOpenChange={handleOpenChange}>
       <AlertDialog.Portal container={container}>
-        <AlertDialog.Backdrop className="wb-dialog-backdrop" />
+        <AlertDialog.Backdrop className='wb-dialog-backdrop' />
         <AlertDialog.Popup
-          className="wb-dialog-popup"
+          className='wb-dialog-popup'
           initialFocus={cancelRef}
-          data-testid="wb-confirm-dialog"
+          data-testid='wb-confirm-dialog'
         >
-          <AlertDialog.Title className="wb-dialog-title">{title}</AlertDialog.Title>
-          <AlertDialog.Description className="wb-dialog-description">{description}</AlertDialog.Description>
+          <AlertDialog.Title className='wb-dialog-title'>{title}</AlertDialog.Title>
+          <AlertDialog.Description className='wb-dialog-description'>
+            {description}
+          </AlertDialog.Description>
           {details}
           {error ? (
-            <p className="wb-dialog-error" role="alert" data-testid="wb-confirm-error">
+            <p className='wb-dialog-error' role='alert' data-testid='wb-confirm-error'>
               {error}
             </p>
           ) : null}
-          <div className="wb-dialog-actions">
+          <div className='wb-dialog-actions'>
             <button
               ref={cancelRef}
-              type="button"
-              className="wb-button"
-              data-testid="wb-confirm-cancel"
+              type='button'
+              className='wb-button'
+              data-testid='wb-confirm-cancel'
               disabled={busy}
               onClick={onCancel}
             >
               {cancelLabel}
             </button>
             <button
-              type="button"
-              className={cx("wb-button", danger ? "wb-button-danger" : "wb-button-primary")}
-              data-testid="wb-confirm-accept"
+              type='button'
+              className={cx('wb-button', danger ? 'wb-button-danger' : 'wb-button-primary')}
+              data-testid='wb-confirm-accept'
               disabled={busy}
               onClick={onConfirm}
             >
@@ -84,5 +86,5 @@ export function ConfirmDialog({
         </AlertDialog.Popup>
       </AlertDialog.Portal>
     </AlertDialog.Root>
-  );
+  )
 }

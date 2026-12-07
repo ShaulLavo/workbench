@@ -89,7 +89,7 @@
     color: var(--wb-fg);
   }
 
-  .wb-preview-btn[data-active="true"] {
+  .wb-preview-btn[data-active='true'] {
     background: var(--wb-row-selected);
     border-color: var(--wb-border);
     color: var(--wb-fg);
@@ -157,8 +157,8 @@
     background: var(--wb-bg-panel);
   }
 
-  .wb-preview-stage[data-viewport-preset="mobile"],
-  .wb-preview-stage[data-viewport-preset="tablet"] {
+  .wb-preview-stage[data-viewport-preset='mobile'],
+  .wb-preview-stage[data-viewport-preset='tablet'] {
     justify-content: center;
     padding: 0.75rem;
   }
@@ -172,7 +172,7 @@
     background: #ffffff;
   }
 
-  .wb-preview-frame-wrap[data-viewport-preset="tablet"] {
+  .wb-preview-frame-wrap[data-viewport-preset='tablet'] {
     flex: 0 0 auto;
     width: min(100%, 768px);
     height: 100%;
@@ -181,7 +181,7 @@
     overflow: hidden;
   }
 
-  .wb-preview-frame-wrap[data-viewport-preset="mobile"] {
+  .wb-preview-frame-wrap[data-viewport-preset='mobile'] {
     flex: 0 0 auto;
     width: min(100%, 390px);
     height: 100%;
@@ -205,7 +205,7 @@
   }
 
   /* Also shield automatically whenever a parent DesktopSplitGrid splitter is dragging. */
-  [data-wb-dragging="true"] .wb-preview-iframe {
+  [data-wb-dragging='true'] .wb-preview-iframe {
     pointer-events: none;
   }
 

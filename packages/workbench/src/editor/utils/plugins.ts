@@ -4,56 +4,56 @@ import {
   createMergeConflictPlugin,
   createOccurrenceHighlightPlugin,
   type EditorPlugin,
-} from "@singapore-editor/dom";
-import type { EditorSyntaxLanguageId } from "@singapore-editor/core";
-import { createEditorFindPlugin } from "@singapore-editor/find";
+} from '@singapore-editor/dom'
+import type { EditorSyntaxLanguageId } from '@singapore-editor/core'
+import { createEditorFindPlugin } from '@singapore-editor/find'
 import {
   createFoldGutterPlugin,
   createLineGutterPlugin,
   type FoldGutterIcon,
-} from "@singapore-editor/gutters";
+} from '@singapore-editor/gutters'
 import {
   createHighlightingPlugin,
   type HighlightingService,
   type HighlightingThemeSource,
-} from "@singapore-editor/highlighting";
+} from '@singapore-editor/highlighting'
 
 export interface WorkbenchEditorPluginOptions {
-  readonly languageId?: EditorSyntaxLanguageId | null;
-  readonly analysisAllowed?: boolean;
+  readonly languageId?: EditorSyntaxLanguageId | null
+  readonly analysisAllowed?: boolean
   /** Collapses the fold gutter to 0px on narrow/phone viewports while preserving line numbers. */
-  readonly narrowViewport?: boolean;
+  readonly narrowViewport?: boolean
   /** Uses Singapore's built-in highlighting plugin when no custom `highlightingService` is supplied. */
-  readonly useDefaultHighlighting?: boolean;
-  readonly highlightingService?: HighlightingService | null;
-  readonly highlightingTheme?: HighlightingThemeSource;
+  readonly useDefaultHighlighting?: boolean
+  readonly highlightingService?: HighlightingService | null
+  readonly highlightingTheme?: HighlightingThemeSource
   readonly foldIcons?: {
-    readonly expandedIcon?: FoldGutterIcon;
-    readonly collapsedIcon?: FoldGutterIcon;
-  };
-  readonly includeMergeConflict?: boolean;
-  readonly compareMergeConflict?: () => void;
-  readonly extraPlugins?: readonly EditorPlugin[];
+    readonly expandedIcon?: FoldGutterIcon
+    readonly collapsedIcon?: FoldGutterIcon
+  }
+  readonly includeMergeConflict?: boolean
+  readonly compareMergeConflict?: () => void
+  readonly extraPlugins?: readonly EditorPlugin[]
 }
 
 function buildSyntaxPlugins(
   options: WorkbenchEditorPluginOptions,
   analysisAllowed: boolean,
 ): readonly EditorPlugin[] {
-  if (!analysisAllowed) return [];
+  if (!analysisAllowed) return []
   if (options.highlightingService) {
     return [
       createHighlightingPlugin({
-        name: "workbench.syntax",
+        name: 'workbench.syntax',
         service: options.highlightingService,
         theme: options.highlightingTheme,
       }),
-    ];
+    ]
   }
   if (options.useDefaultHighlighting) {
-    return [createHighlightingPlugin()];
+    return [createHighlightingPlugin()]
   }
-  return [];
+  return []
 }
 
 /**
@@ -64,13 +64,13 @@ function buildSyntaxPlugins(
 export function createWorkbenchEditorPlugins(
   options: WorkbenchEditorPluginOptions = {},
 ): readonly EditorPlugin[] {
-  const analysisAllowed = options.analysisAllowed ?? true;
-  const narrow = options.narrowViewport ?? false;
-  const includeMergeConflict = options.includeMergeConflict ?? true;
+  const analysisAllowed = options.analysisAllowed ?? true
+  const narrow = options.narrowViewport ?? false
+  const includeMergeConflict = options.includeMergeConflict ?? true
 
-  const syntaxPlugins = buildSyntaxPlugins(options, analysisAllowed);
+  const syntaxPlugins = buildSyntaxPlugins(options, analysisAllowed)
 
-  const corePlugins: readonly EditorPlugin[] = [createLineGutterPlugin(), createEditorFindPlugin()];
+  const corePlugins: readonly EditorPlugin[] = [createLineGutterPlugin(), createEditorFindPlugin()]
 
   const analysisPlugins: readonly EditorPlugin[] = analysisAllowed
     ? [
@@ -80,18 +80,20 @@ export function createWorkbenchEditorPlugins(
           collapsedIcon: options.foldIcons?.collapsedIcon,
         }),
       ].concat(
-        includeMergeConflict ? [createMergeConflictPlugin({ compare: options.compareMergeConflict })] : [],
+        includeMergeConflict
+          ? [createMergeConflictPlugin({ compare: options.compareMergeConflict })]
+          : [],
         [
           createBracketMatchPlugin({
-            style: { backgroundColor: "var(--wb-row-selected)" },
+            style: { backgroundColor: 'var(--wb-row-selected)' },
           }),
           createOccurrenceHighlightPlugin({
-            style: { backgroundColor: "var(--wb-row-hover)" },
+            style: { backgroundColor: 'var(--wb-row-hover)' },
           }),
           createDocumentLinkPlugin(),
         ],
       )
-    : [];
+    : []
 
-  return syntaxPlugins.concat(corePlugins, analysisPlugins, options.extraPlugins ?? []);
+  return syntaxPlugins.concat(corePlugins, analysisPlugins, options.extraPlugins ?? [])
 }

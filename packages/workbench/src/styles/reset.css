@@ -34,11 +34,11 @@
     -webkit-touch-callout: none;
   }
 
-  [role="button"],
-  [role="tab"],
-  [role="menuitem"],
-  [role="separator"],
-  [role="toolbar"] {
+  [role='button'],
+  [role='tab'],
+  [role='menuitem'],
+  [role='separator'],
+  [role='toolbar'] {
     touch-action: manipulation;
     -webkit-user-select: none;
     user-select: none;

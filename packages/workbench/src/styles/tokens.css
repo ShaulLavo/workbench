@@ -12,9 +12,10 @@
   /* Each theme scope establishes its own low-specificity defaults. */
   :where(:root, [data-wb-theme-scope]) {
     /* ── Typography ── */
-    --wb-font-ui: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --wb-font-ui: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --wb-font-mono:
-      "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas,
+      monospace;
     --wb-text-2xs: 0.6875rem;
     --wb-text-xs: 0.75rem;
     --wb-text-sm: 0.8125rem;
@@ -121,28 +122,28 @@
     --wb-term-ansi-15: light-dark(#111111, #f8fafc);
   }
 
-  [data-wb-color-scheme="light"] {
+  [data-wb-color-scheme='light'] {
     color-scheme: light;
   }
 
-  [data-wb-color-scheme="dark"] {
+  [data-wb-color-scheme='dark'] {
     color-scheme: dark;
   }
 
-  :root[data-wb-density="compact"],
-  :root[data-density="compact"],
-  [data-wb-theme-scope][data-wb-density="compact"],
-  [data-wb-theme-scope][data-density="compact"] {
+  :root[data-wb-density='compact'],
+  :root[data-density='compact'],
+  [data-wb-theme-scope][data-wb-density='compact'],
+  [data-wb-theme-scope][data-density='compact'] {
     --wb-bar-height: 2.25rem;
     --wb-control-height: 1.75rem;
     --wb-control-height-sm: 1.5rem;
     --wb-tree-row-height: 1.375rem;
   }
 
-  :root[data-wb-shell="phone"],
-  :root[data-shell="phone"],
-  [data-wb-theme-scope][data-wb-shell="phone"],
-  [data-wb-theme-scope][data-shell="phone"] {
+  :root[data-wb-shell='phone'],
+  :root[data-shell='phone'],
+  [data-wb-theme-scope][data-wb-shell='phone'],
+  [data-wb-theme-scope][data-shell='phone'] {
     --wb-bar-height: 2.75rem;
     --wb-control-height: 2.75rem;
     --wb-control-height-sm: 2.5rem;

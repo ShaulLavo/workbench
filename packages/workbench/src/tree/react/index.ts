@@ -3,8 +3,8 @@ export {
   type FileTreeKeyboardCommand,
   type FileTreeViewHandle,
   type FileTreeViewProps,
-} from "./file-tree-view";
-export { StickyAncestorsOverlay, type StickyAncestorsOverlayProps } from "./sticky-ancestors";
+} from './file-tree-view'
+export { StickyAncestorsOverlay, type StickyAncestorsOverlayProps } from './sticky-ancestors'
 export {
   FileTreeDraftRow,
   FileTreeRow,
@@ -12,5 +12,5 @@ export {
   type FileTreeDraftRowProps,
   type FileTreeRowProps,
   type FileTreeStatusRowProps,
-} from "./tree-row";
-export { FileTreeViewport, type FileTreeViewportProps } from "./tree-viewport";
+} from './tree-row'
+export { FileTreeViewport, type FileTreeViewportProps } from './tree-viewport'

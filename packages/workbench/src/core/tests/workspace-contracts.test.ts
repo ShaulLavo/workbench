@@ -1,5 +1,5 @@
-import { describe, expect, test } from "vitest";
-import { bindFileSystemAdapter, FileTreeModel } from "../../tree/model";
+import { describe, expect, test } from 'vitest'
+import { bindFileSystemAdapter, FileTreeModel } from '../../tree/model'
 import {
   createReplayGate,
   createSubscribable,
@@ -15,15 +15,15 @@ import {
   type TabPlacement,
   type TerminalAdapter,
   type TerminalStreamEvent,
-} from "../index";
+} from '../index'
 
 function updateGroup(
   node: EditorGroupTreeNode,
   groupId: string,
   updater: (group: EditorGroupNode) => EditorGroupNode,
 ): EditorGroupTreeNode {
-  if (node.kind === "group") return node.id === groupId ? updater(node) : node;
-  const [first, second, ...rest] = node.children;
+  if (node.kind === 'group') return node.id === groupId ? updater(node) : node
+  const [first, second, ...rest] = node.children
   return {
     ...node,
     children: [
@@ -31,49 +31,49 @@ function updateGroup(
       { ...second, node: updateGroup(second.node, groupId, updater) },
       ...rest.map((child) => ({ ...child, node: updateGroup(child.node, groupId, updater) })),
     ],
-  };
+  }
 }
 
 function findGroup(node: EditorGroupTreeNode, groupId: string): EditorGroupNode | undefined {
-  if (node.kind === "group") return node.id === groupId ? node : undefined;
+  if (node.kind === 'group') return node.id === groupId ? node : undefined
   for (const child of node.children) {
-    const found = findGroup(child.node, groupId);
-    if (found) return found;
+    const found = findGroup(child.node, groupId)
+    if (found) return found
   }
-  return undefined;
+  return undefined
 }
 
-describe("Multi-group editor, indexed tree, and terminal replay contracts", () => {
-  test("multi-group split editor supports file/diff tabs, selectTab by ID, and real cross-group placeTab move/copy", async () => {
+describe('Multi-group editor, indexed tree, and terminal replay contracts', () => {
+  test('multi-group split editor supports file/diff tabs, selectTab by ID, and real cross-group placeTab move/copy', async () => {
     const groupsStore = createSubscribable<EditorGroupsSnapshot>({
-      activeGroupId: "group:left",
+      activeGroupId: 'group:left',
       root: {
-        kind: "split",
-        id: "split:root",
-        axis: "horizontal",
+        kind: 'split',
+        id: 'split:root',
+        axis: 'horizontal',
         children: [
           {
             size: 50,
             node: {
-              kind: "group",
-              id: "group:left",
-              selectedTabId: "tab:diff-1",
+              kind: 'group',
+              id: 'group:left',
+              selectedTabId: 'tab:diff-1',
               tabs: [
                 {
-                  id: "tab:file-1",
-                  documentId: "file:src/app.ts",
-                  kind: "file",
-                  path: "src/app.ts",
-                  label: "app.ts",
-                  title: "src/app.ts",
+                  id: 'tab:file-1',
+                  documentId: 'file:src/app.ts',
+                  kind: 'file',
+                  path: 'src/app.ts',
+                  label: 'app.ts',
+                  title: 'src/app.ts',
                 },
                 {
-                  id: "tab:diff-1",
-                  documentId: "diff:src/app.ts",
-                  kind: "diff",
-                  path: "src/app.ts",
-                  label: "app.ts (Changes)",
-                  title: "src/app.ts (Working Tree)",
+                  id: 'tab:diff-1',
+                  documentId: 'diff:src/app.ts',
+                  kind: 'diff',
+                  path: 'src/app.ts',
+                  label: 'app.ts (Changes)',
+                  title: 'src/app.ts (Working Tree)',
                 },
               ],
             },
@@ -81,198 +81,204 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
           {
             size: 50,
             node: {
-              kind: "group",
-              id: "group:right",
+              kind: 'group',
+              id: 'group:right',
               selectedTabId: null,
               tabs: [],
             },
           },
         ],
       },
-    });
+    })
 
-    const selectedCalls: Array<{ groupId: string; tabId: string; focus: boolean }> = [];
+    const selectedCalls: Array<{ groupId: string; tabId: string; focus: boolean }> = []
     const groupAdapter: EditorGroupAdapter = {
       groups: groupsStore,
       selectTab(groupId, tabId, focus) {
-        selectedCalls.push({ groupId, tabId, focus: focus.shouldFocusEditor });
+        selectedCalls.push({ groupId, tabId, focus: focus.shouldFocusEditor })
         groupsStore.set((prev) => ({
           activeGroupId: groupId,
           root: updateGroup(prev.root, groupId, (g) => ({ ...g, selectedTabId: tabId })),
-        }));
+        }))
       },
       openDocument() {},
       closeTabs() {},
       pinTab() {},
       placeTab(placement: TabPlacement) {
-        if (placement.target.kind !== "group") return;
-        const targetGroupId = placement.target.groupId;
+        if (placement.target.kind !== 'group') return
+        const targetGroupId = placement.target.groupId
         groupsStore.set((prev) => {
-          const sourceGroup = findGroup(prev.root, "group:left");
-          const tab = sourceGroup?.tabs.find((t) => t.id === placement.tabId);
-          if (!tab) return prev;
-          let nextRoot = prev.root;
-          if (placement.mode === "move") {
-            nextRoot = updateGroup(nextRoot, "group:left", (g) => {
-              const remaining = g.tabs.filter((t) => t.id !== tab.id);
-              return { ...g, tabs: remaining, selectedTabId: remaining[0]?.id ?? null };
-            });
+          const sourceGroup = findGroup(prev.root, 'group:left')
+          const tab = sourceGroup?.tabs.find((t) => t.id === placement.tabId)
+          if (!tab) return prev
+          let nextRoot = prev.root
+          if (placement.mode === 'move') {
+            nextRoot = updateGroup(nextRoot, 'group:left', (g) => {
+              const remaining = g.tabs.filter((t) => t.id !== tab.id)
+              return { ...g, tabs: remaining, selectedTabId: remaining[0]?.id ?? null }
+            })
           }
-          const placedTab = placement.mode === "copy" ? { ...tab, id: `${tab.id}:copy` } : tab;
+          const placedTab = placement.mode === 'copy' ? { ...tab, id: `${tab.id}:copy` } : tab
           nextRoot = updateGroup(nextRoot, targetGroupId, (g) => ({
             ...g,
             tabs: g.tabs.concat([placedTab]),
             selectedTabId: placedTab.id,
-          }));
-          return { activeGroupId: targetGroupId, root: nextRoot };
-        });
+          }))
+          return { activeGroupId: targetGroupId, root: nextRoot }
+        })
       },
-    };
+    }
 
     const docAdapter: EditorDocumentAdapter = {
       getConflict: () => createSubscribable(undefined),
       loadDocument: async (id) => ({
         text: `// ${id}\n`,
-        revision: "rev-1",
+        revision: 'rev-1',
         byteLength: 16,
       }),
       saveDocument: async (_id, _text, expected) =>
-        expected === "rev-1"
-          ? { written: true, nextRevision: "rev-2" }
-          : { written: false, currentText: "// newer\n", currentRevision: "rev-2" },
-    };
+        expected === 'rev-1'
+          ? { written: true, nextRevision: 'rev-2' }
+          : { written: false, currentText: '// newer\n', currentRevision: 'rev-2' },
+    }
 
-    const touchTap = resolveActivationFocus(undefined, "auto", { coarseViewport: true });
-    groupAdapter.selectTab("group:left", "tab:diff-1", touchTap);
-    expect(selectedCalls).toEqual([{ groupId: "group:left", tabId: "tab:diff-1", focus: false }]);
+    const touchTap = resolveActivationFocus(undefined, 'auto', { coarseViewport: true })
+    groupAdapter.selectTab('group:left', 'tab:diff-1', touchTap)
+    expect(selectedCalls).toEqual([{ groupId: 'group:left', tabId: 'tab:diff-1', focus: false }])
 
     // Copy diff tab to right group, then move file tab to right group.
     groupAdapter.placeTab({
-      tabId: "tab:diff-1",
-      mode: "copy",
-      target: { kind: "group", groupId: "group:right" },
-    });
+      tabId: 'tab:diff-1',
+      mode: 'copy',
+      target: { kind: 'group', groupId: 'group:right' },
+    })
     groupAdapter.placeTab({
-      tabId: "tab:file-1",
-      mode: "move",
-      target: { kind: "group", groupId: "group:right" },
-    });
+      tabId: 'tab:file-1',
+      mode: 'move',
+      target: { kind: 'group', groupId: 'group:right' },
+    })
 
-    const snap = groupsStore.getSnapshot();
-    expect(findGroup(snap.root, "group:left")?.tabs.map((t) => t.id)).toEqual(["tab:diff-1"]);
-    expect(findGroup(snap.root, "group:right")?.tabs.map((t) => t.id)).toEqual([
-      "tab:diff-1:copy",
-      "tab:file-1",
-    ]);
+    const snap = groupsStore.getSnapshot()
+    expect(findGroup(snap.root, 'group:left')?.tabs.map((t) => t.id)).toEqual(['tab:diff-1'])
+    expect(findGroup(snap.root, 'group:right')?.tabs.map((t) => t.id)).toEqual([
+      'tab:diff-1:copy',
+      'tab:file-1',
+    ])
 
-    await expect(docAdapter.saveDocument("file:src/app.ts", "next", "rev-1")).resolves.toEqual({
+    await expect(docAdapter.saveDocument('file:src/app.ts', 'next', 'rev-1')).resolves.toEqual({
       written: true,
-      nextRevision: "rev-2",
-    });
-    await expect(docAdapter.saveDocument("file:src/app.ts", "stale", "rev-0")).resolves.toEqual({
+      nextRevision: 'rev-2',
+    })
+    await expect(docAdapter.saveDocument('file:src/app.ts', 'stale', 'rev-0')).resolves.toEqual({
       written: false,
-      currentText: "// newer\n",
-      currentRevision: "rev-2",
-    });
-  });
+      currentText: '// newer\n',
+      currentRevision: 'rev-2',
+    })
+  })
 
-  test("indexed tree patch stream preserves empty directories and triggers gap resync", async () => {
+  test('indexed tree patch stream preserves empty directories and triggers gap resync', async () => {
     const initial: IndexedTreeSnapshot = {
       revision: 10,
       entries: [
-        { path: "src", kind: "directory" },
-        { path: "src/empty-dir", kind: "directory" },
-        { path: "src/moved.ts", kind: "file" },
+        { path: 'src', kind: 'directory' },
+        { path: 'src/empty-dir', kind: 'directory' },
+        { path: 'src/moved.ts', kind: 'file' },
       ],
       // Deliberately omit "" to prove root is ALWAYS treated as loaded.
-      loadedDirectoryPaths: new Set(["src"]),
-    };
+      loadedDirectoryPaths: new Set(['src']),
+    }
 
-    const snapshotStore = createSubscribable<IndexedTreeSnapshot | undefined>(initial);
-    const patchListeners = new Set<(patch: IndexedTreePatch) => void>();
-    let resyncCount = 0;
+    const snapshotStore = createSubscribable<IndexedTreeSnapshot | undefined>(initial)
+    const patchListeners = new Set<(patch: IndexedTreePatch) => void>()
+    let resyncCount = 0
 
     const fsAdapter: FileSystemAdapter = {
-      workspaceId: "workspace:main",
+      workspaceId: 'workspace:main',
       writable: createSubscribable(true),
-      listFiles: async () => ["src/moved.ts"],
-      readText: async () => "export {};\n",
+      listFiles: async () => ['src/moved.ts'],
+      readText: async () => 'export {};\n',
       createFile: async () => {},
       createDirectory: async () => {},
-      move: async () => ({ status: "completed" }),
+      move: async () => ({ status: 'completed' }),
       remove: async () => {},
       indexed: {
         snapshot: snapshotStore,
         subscribePatches: (listener) => {
-          patchListeners.add(listener);
-          return () => patchListeners.delete(listener);
+          patchListeners.add(listener)
+          return () => patchListeners.delete(listener)
         },
         requestResync: async () => {
-          resyncCount += 1;
+          resyncCount += 1
         },
       },
       git: createSubscribable({
-        statusByPath: new Map([["src/moved.ts", "modified"]]),
-        directoriesWithChanges: new Set(["src"]),
-        ignoredDirectories: new Set(["dist"]),
+        statusByPath: new Map([['src/moved.ts', 'modified']]),
+        directoriesWithChanges: new Set(['src']),
+        ignoredDirectories: new Set(['dist']),
       }),
-    };
+    }
 
-    const tree = new FileTreeModel();
-    const binding = bindFileSystemAdapter(tree, fsAdapter);
-    expect(tree.index.isDirectoryLoaded("")).toBe(true);
-    expect(tree.index.hasPath("src/empty-dir")).toBe(true);
+    const tree = new FileTreeModel()
+    const binding = bindFileSystemAdapter(tree, fsAdapter)
+    expect(tree.index.isDirectoryLoaded('')).toBe(true)
+    expect(tree.index.hasPath('src/empty-dir')).toBe(true)
 
     for (const listener of patchListeners) {
-      listener({ kind: "create", baseRevision: 10, nextRevision: 11, path: "README.md", entryKind: "file" });
+      listener({
+        kind: 'create',
+        baseRevision: 10,
+        nextRevision: 11,
+        path: 'README.md',
+        entryKind: 'file',
+      })
     }
-    expect(tree.index.hasPath("README.md")).toBe(true);
+    expect(tree.index.hasPath('README.md')).toBe(true)
 
     // Out-of-order revision gap triggers resync.
     for (const listener of patchListeners) {
-      listener({ kind: "delete", baseRevision: 99, nextRevision: 100, path: "README.md" });
+      listener({ kind: 'delete', baseRevision: 99, nextRevision: 100, path: 'README.md' })
     }
-    expect(resyncCount).toBe(1);
+    expect(resyncCount).toBe(1)
     expect(snapshotStore.getSnapshot()?.entries).toContainEqual({
-      path: "src/empty-dir",
-      kind: "directory",
-    });
-    expect(fsAdapter.git?.getSnapshot().directoriesWithChanges.has("src")).toBe(true);
-    binding.dispose();
-  });
+      path: 'src/empty-dir',
+      kind: 'directory',
+    })
+    expect(fsAdapter.git?.getSnapshot().directoriesWithChanges.has('src')).toBe(true)
+    binding.dispose()
+  })
 
-  test("ordered PTY replay stream handles reconnects and distinguishes view detach from session kill", async () => {
-    let detached = 0;
-    let killed = 0;
-    let emitEvent: ((event: TerminalStreamEvent) => void) | undefined;
+  test('ordered PTY replay stream handles reconnects and distinguishes view detach from session kill', async () => {
+    let detached = 0
+    let killed = 0
+    let emitEvent: ((event: TerminalStreamEvent) => void) | undefined
 
     const terminalAdapter: TerminalAdapter = {
-      sessions: createSubscribable([{ id: "term-1", title: "zsh", status: "running" }]),
-      activeId: createSubscribable<string | undefined>("term-1"),
+      sessions: createSubscribable([{ id: 'term-1', title: 'zsh', status: 'running' }]),
+      activeId: createSubscribable<string | undefined>('term-1'),
       splitId: createSubscribable<string | undefined>(undefined),
       splitPair: createSubscribable<readonly [string, string] | undefined>(undefined),
-      createSession: async () => "term-1",
+      createSession: async () => 'term-1',
       closeSession: async () => {
-        killed += 1;
+        killed += 1
       },
       selectSession: () => {},
       renameSession: () => {},
       toggleSplit: () => {},
       attach: async (_id, opts) => {
-        emitEvent = opts.onEvent;
+        emitEvent = opts.onEvent
         return {
           write: () => {},
           resize: () => {},
           detach: () => {
-            detached += 1;
-            emitEvent = undefined;
+            detached += 1
+            emitEvent = undefined
           },
-        };
+        }
       },
-    };
+    }
 
-    const scrolled: number[] = [];
-    let inputEnabled = false;
+    const scrolled: number[] = []
+    let inputEnabled = false
     const gate = createReplayGate({
       terminal: {
         scrollBy: (delta) => scrolled.push(delta),
@@ -281,41 +287,41 @@ describe("Multi-group editor, indexed tree, and terminal replay contracts", () =
       },
       getSavedScroll: () => ({ total: 200, length: 24, offset: 150 }),
       onReadyChange: (ready) => {
-        inputEnabled = ready;
+        inputEnabled = ready
       },
-    });
+    })
 
-    const controller = new AbortController();
-    const attachment = await terminalAdapter.attach("term-1", {
+    const controller = new AbortController()
+    const attachment = await terminalAdapter.attach('term-1', {
       initialSize: { cols: 80, rows: 24 },
       signal: controller.signal,
       onEvent: (event) => {
-        if (event.type === "ready") gate.begin();
-        if (event.type === "replay-complete") gate.complete();
-        if (event.type === "disconnected" && !event.willReconnect) gate.close();
+        if (event.type === 'ready') gate.begin()
+        if (event.type === 'replay-complete') gate.complete()
+        if (event.type === 'disconnected' && !event.willReconnect) gate.close()
       },
-    });
+    })
 
     // Initial replay
-    emitEvent!({ type: "ready", restoredHistory: true });
-    emitEvent!({ type: "output", data: "cached history\r\n" });
-    emitEvent!({ type: "replay-complete" });
-    expect(inputEnabled).toBe(false);
-    expect(scrolled).toEqual([-26]);
-    gate.paint();
-    expect(inputEnabled).toBe(true);
+    emitEvent!({ type: 'ready', restoredHistory: true })
+    emitEvent!({ type: 'output', data: 'cached history\r\n' })
+    emitEvent!({ type: 'replay-complete' })
+    expect(inputEnabled).toBe(false)
+    expect(scrolled).toEqual([-26])
+    gate.paint()
+    expect(inputEnabled).toBe(true)
 
     // Reconnect re-arms replay gate without double-restoring saved scroll
-    emitEvent!({ type: "disconnected", willReconnect: true });
-    emitEvent!({ type: "ready" });
-    expect(inputEnabled).toBe(false);
-    emitEvent!({ type: "replay-complete" });
-    gate.paint();
-    expect(inputEnabled).toBe(true);
-    expect(scrolled).toEqual([-26]);
+    emitEvent!({ type: 'disconnected', willReconnect: true })
+    emitEvent!({ type: 'ready' })
+    expect(inputEnabled).toBe(false)
+    emitEvent!({ type: 'replay-complete' })
+    gate.paint()
+    expect(inputEnabled).toBe(true)
+    expect(scrolled).toEqual([-26])
 
-    attachment.detach();
-    expect(detached).toBe(1);
-    expect(killed).toBe(0);
-  });
-});
+    attachment.detach()
+    expect(detached).toBe(1)
+    expect(killed).toBe(0)
+  })
+})

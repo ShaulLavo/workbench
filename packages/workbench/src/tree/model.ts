@@ -12,8 +12,8 @@ export {
   type LazyInvalidationOperation,
   type OptimisticTreeMutation,
   type TreeOperationId,
-} from "../core/portable-fs.js";
-export { bindFileSystemAdapter, type BoundFileTreeAdapter } from "./adapter-bridge.js";
+} from '../core/portable-fs.js'
+export { bindFileSystemAdapter, type BoundFileTreeAdapter } from './adapter-bridge.js'
 export {
   FileTreeIndex,
   prepareFileTreeInput,
@@ -22,7 +22,7 @@ export {
   type PreparedFileTreeInput,
   type PrepareFileTreeOptions,
   type RawTreeEntry,
-} from "./index-store.js";
+} from './index-store.js'
 export {
   canMoveInto,
   computeRowSelectionEdge,
@@ -50,7 +50,7 @@ export {
   type TreeRow,
   type TreeStatusRow,
   type VisibleTreeOptions,
-} from "./tree-model.js";
+} from './tree-model.js'
 export {
   ancestorsOf,
   baseName,
@@ -65,4 +65,4 @@ export {
   splitFilename,
   validateEntryName,
   type EntryNameProblem,
-} from "./paths.js";
+} from './paths.js'
