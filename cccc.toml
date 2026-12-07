@@ -1,0 +1,28 @@
+# Shared source scorecard. Complexity is reported, not a pass/fail threshold.
+# Exclude build/release outputs, vendored/generated assets, minified bundles, and benchmarks.
+languages = ["es", "rust", "go"]
+exclude = [
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/target/**",
+  "**/.build/**",
+  "**/.turbo/**",
+  "**/.next/**",
+  "**/.astro/**",
+  "**/.wrangler/**",
+  "**/.git/**",
+  "**/coverage/**",
+  "**/vendor/**",
+  "**/third-party/**",
+  "**/generated/**",
+  "**/*.generated.ts",
+  "**/*.min.js",
+  "**/*.min.mjs",
+  "**/*.bundle.*",
+  "playwright-report/**",
+  "test-results/**",
+  "release-candidate/**",
+  "benchmarks/**",
+  "scripts/bench-tree.ts",
+]

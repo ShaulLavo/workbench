@@ -12,6 +12,14 @@
     "**/.turbo/**",
     "**/coverage/**",
     "**/generated/**",
-    "**/*.generated.ts"
+    "**/*.generated.ts",
+    "**/*.min.js",
+    "**/*.min.mjs",
+    "**/*.bundle.*",
+    "playwright-report/**",
+    "test-results/**",
+    "release-candidate/**",
+    "benchmarks/**",
+    "scripts/bench-tree.ts"
   ]
 }

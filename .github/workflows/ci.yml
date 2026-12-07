@@ -31,18 +31,26 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ShaulLavo/standards/actions/setup@6a7b6b745a44274450d9dc16f2833bbd07f42d19 # v0.2.1
+      - uses: ShaulLavo/standards/actions/setup@7752111b979ce5785080a06bc7bf59464476cdee # v0.2.4
         with:
           toolchains: bun,node
-      - run: bun install --frozen-lockfile
-      - name: Build and pack single release candidate
-        run: bun run pack:candidate -- --out-dir release-candidate
-      - name: Static gates and unit tests
-        env:
-          STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+      - name: Install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          echo "STANDARDS_REPORT_DIR=$RUNNER_TEMP/standards-report" >> "$GITHUB_ENV"
+      - name: Build and pack single release candidate
+        shell: bash
+        run: .github/scripts/record-gate.sh build "package built and release candidate packed" -- bun run pack:candidate -- --out-dir release-candidate
+      - name: Static gates and unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
           VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
-          bun run gates:no-build && bun x --no-install standards publint "release-candidate/shaulavo-workbench-${VERSION}.tgz" && bun run test:unit:no-build
+          bun run gates:no-build
+          node_modules/.bin/standards publint "release-candidate/shaulavo-workbench-${VERSION}.tgz"
+          .github/scripts/record-gate.sh test:unit "unit tests passed" -- bun run test:unit:no-build
       - name: Tree benchmark gate
         if: github.event_name != 'workflow_dispatch'
         env:
@@ -65,19 +73,26 @@ jobs:
       - name: Install Playwright browsers (Chromium & WebKit)
         run: bun x --no-install playwright install --with-deps chromium webkit
       - name: Verify packed release candidate
+        shell: bash
         run: |
-          VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
-          FIXTURES=$(bun run --silent pack:check -- \
-            --tarball "release-candidate/shaulavo-workbench-${VERSION}.tgz" \
-            --manifest release-candidate/candidate-manifest.json)
-          bun run pack:check:browser -- \
-            --fixtures "$FIXTURES" \
-            --record release-candidate/pack-check-record.json
+          set -euo pipefail
+          .github/scripts/record-gate.sh pack:check "packed release candidate verified" -- bash -euo pipefail -c '
+            VERSION=$(bun -p '\''JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version'\'')
+            FIXTURES=$(bun run --silent pack:check -- \
+              --tarball "release-candidate/shaulavo-workbench-${VERSION}.tgz" \
+              --manifest release-candidate/candidate-manifest.json)
+            bun run pack:check:browser -- \
+              --fixtures "$FIXTURES" \
+              --record release-candidate/pack-check-record.json
+          '
       - name: Browser E2E tests
-        run: bun run test:browser:run
+        shell: bash
+        run: .github/scripts/record-gate.sh test:browser "browser E2E tests passed" -- bun run test:browser:run
       - name: Pre-upload release candidate integrity check
+        shell: bash
         run: |
-          bun -e '
+          set -euo pipefail
+          .github/scripts/record-gate.sh release-integrity "release candidate integrity verified" -- bun -e '
           import { createHash } from "node:crypto";
           import { existsSync, readFileSync } from "node:fs";
           const pkg = JSON.parse(readFileSync("packages/workbench/package.json", "utf8"));
@@ -115,14 +130,31 @@ jobs:
             release-candidate/candidate-manifest.json
             release-candidate/pack-check-record.json
       - name: Code quality report
-        if: always()
+        id: codequality
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
         env:
-          STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BASE_SHA: ${{ github.event.before }}
         run: |
+          set -euo pipefail
+          if [ ! -x node_modules/.bin/standards ]; then
+            exit 0
+          fi
           mkdir -p "$RUNNER_TEMP/code-quality"
-          bun x --no-install standards codequality --report-dir "$RUNNER_TEMP/code-quality" || true
+          args=(codequality --report-dir "$RUNNER_TEMP/code-quality")
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_REF" ]; then
+            args+=(--base "refs/remotes/origin/$PR_BASE_REF")
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$PUSH_BASE_SHA" ] && [[ ! "$PUSH_BASE_SHA" =~ ^0+$ ]]; then
+            args+=(--base "$PUSH_BASE_SHA")
+          fi
+          node_modules/.bin/standards "${args[@]}" > /dev/null
       - name: Upload code quality report
-        if: always()
+        if: always() && steps.codequality.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: code-quality
@@ -130,13 +162,24 @@ jobs:
           if-no-files-found: ignore
       - name: Report CI summary
         if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
         env:
           STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
           JOB_STATUS: ${{ job.status }}
           GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
-            bun x --no-install standards report --status "$JOB_STATUS" --comment
-          else
-            bun x --no-install standards report --status "$JOB_STATUS"
+          set -euo pipefail
+          args=(report --status "$JOB_STATUS")
+          if [ "$JOB_STATUS" != "cancelled" ] && [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            args+=(--comment)
+          fi
+          if [ -x node_modules/.bin/standards ]; then
+            if ! timeout 240 node_modules/.bin/standards "${args[@]}"; then
+              echo "::warning::standards report failed or timed out; skipping CI summary report."
+            fi
           fi
