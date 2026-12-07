@@ -48,17 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
-          .github/scripts/record-gate.sh typecheck "typecheck clean" -- bun run typecheck:no-build
-          bun run lint
-          bun run unused:check
-          bun run dupes
-          bun run format:check
-          node_modules/.bin/standards actionlint
-          node_modules/.bin/standards doctor
-          .github/scripts/record-gate.sh license:check "dependency licenses and notices verified" -- bun run license:check
-          .github/scripts/record-gate.sh compiler:census "React compiler census clean" -- bun run compiler:census
-          .github/scripts/record-gate.sh test:inventory "test inventory verified" -- bun run test:inventory
-          .github/scripts/record-gate.sh test:scripts "script gate tests passed" -- bun test scripts/audit-gates.test.ts scripts/require-loopback.test.ts scripts/pack-fixtures.test.ts scripts/verify.test.ts
+          bun run gates:no-build
           node_modules/.bin/standards publint "release-candidate/shaulavo-workbench-${VERSION}.tgz"
           .github/scripts/record-gate.sh test:unit "unit tests passed" -- bun run test:unit:no-build
       - name: Tree benchmark gate
@@ -102,9 +92,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          start_ms=$(date +%s%3N)
-          set +e
-          bun -e '
+          .github/scripts/record-gate.sh release-integrity "release candidate integrity verified" -- bun -e '
           import { createHash } from "node:crypto";
           import { existsSync, readFileSync } from "node:fs";
           const pkg = JSON.parse(readFileSync("packages/workbench/package.json", "utf8"));
@@ -133,9 +121,6 @@ jobs:
           }
           console.log(`integrity-check: ok (${tgz}, sha256=${actual.slice(0, 12)})`);
           '
-          status=$?
-          set -e
-          .github/scripts/record-gate.sh --record release-integrity "$status" "$start_ms" "release candidate integrity verified"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: workbench-release-candidate
@@ -147,6 +132,8 @@ jobs:
       - name: Code quality report
         id: codequality
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         env:
           PR_BASE_REF: ${{ github.base_ref }}
@@ -166,6 +153,8 @@ jobs:
           node_modules/.bin/standards "${args[@]}" > /dev/null
       - name: Upload code quality report
         if: always() && steps.codequality.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: code-quality
@@ -173,6 +162,7 @@ jobs:
           if-no-files-found: ignore
       - name: Report CI summary
         if: always()
+        continue-on-error: true
         timeout-minutes: 5
         shell: bash
         env:
@@ -189,7 +179,7 @@ jobs:
             args+=(--comment)
           fi
           if [ -x node_modules/.bin/standards ]; then
-            if ! node_modules/.bin/standards "${args[@]}"; then
-              echo "::warning::standards report exited non-zero; skipping CI summary report."
+            if ! timeout 240 node_modules/.bin/standards "${args[@]}"; then
+              echo "::warning::standards report failed or timed out; skipping CI summary report."
             fi
           fi
