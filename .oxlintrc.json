@@ -1,13 +1,12 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "react", "import"],
-  "ignorePatterns": ["**/dist/**", "**/node_modules/**", "playwright-report/**", "test-results/**"],
-  "rules": {
-    "no-unused-vars": "error",
-    "no-debugger": "error",
-    "eqeqeq": ["error", "always", { "null": "ignore" }],
-    "no-nested-ternary": "error",
-    "max-depth": ["error", 3],
-    "no-else-return": "error"
-  }
+  "$schema": "./node_modules/@shaulavo/standards/node_modules/oxlint/configuration_schema.json",
+  "extends": ["./node_modules/@shaulavo/standards/config/oxlint/react.json"],
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/src/generated/**",
+    "playwright-report/**",
+    "test-results/**",
+    "release-candidate/**"
+  ]
 }

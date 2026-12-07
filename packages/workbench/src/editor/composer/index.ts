@@ -1,6 +1,6 @@
-import "../../styles/tokens.css";
-import "../../styles/ui.css";
-import "../../styles/editor.css";
+import '../../styles/tokens.css'
+import '../../styles/ui.css'
+import '../../styles/editor.css'
 
 export {
   MarkdownComposer,
@@ -8,7 +8,7 @@ export {
   type MarkdownComposerHandle,
   type MarkdownComposerProps,
   type MarkdownComposerSubmitPayload,
-} from "./markdown-composer";
+} from './markdown-composer'
 export {
   buildMentionReplacementSpecs,
   computeMarkdownCodeIntervals,
@@ -24,4 +24,4 @@ export {
   type MarkdownCodeInterval,
   type MentionInlineReplacementPlugin,
   type MentionInlineReplacementPluginOptions,
-} from "./mentions";
+} from './mentions'

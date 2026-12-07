@@ -1,19 +1,19 @@
-import type { EditorPlugin } from "@singapore-editor/dom";
+import type { EditorPlugin } from '@singapore-editor/dom'
 
-type ResolveDocumentPath = (documentId: string) => string | undefined;
-type PathAwarePluginFactory = (resolvePath?: ResolveDocumentPath) => EditorPlugin;
+type ResolveDocumentPath = (documentId: string) => string | undefined
+type PathAwarePluginFactory = (resolvePath?: ResolveDocumentPath) => EditorPlugin
 
-const factories = new WeakMap<EditorPlugin, PathAwarePluginFactory>();
+const factories = new WeakMap<EditorPlugin, PathAwarePluginFactory>()
 
 export function createPathAwareLspPlugin(factory: PathAwarePluginFactory): EditorPlugin {
-  const plugin = factory();
-  factories.set(plugin, factory);
-  return plugin;
+  const plugin = factory()
+  factories.set(plugin, factory)
+  return plugin
 }
 
 export function bindLspDocumentPaths(
   plugins: readonly EditorPlugin[] | undefined,
   resolvePath: ResolveDocumentPath,
 ): readonly EditorPlugin[] | undefined {
-  return plugins?.map((plugin) => factories.get(plugin)?.(resolvePath) ?? plugin);
+  return plugins?.map((plugin) => factories.get(plugin)?.(resolvePath) ?? plugin)
 }

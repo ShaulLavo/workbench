@@ -30,7 +30,7 @@
     white-space: nowrap;
   }
 
-  .harness-btn[data-active="true"] {
+  .harness-btn[data-active='true'] {
     background: var(--wb-accent);
     color: var(--wb-accent-fg);
     border-color: var(--wb-accent);
@@ -113,7 +113,7 @@
     cursor: pointer;
   }
 
-  .harness-file-row[data-active="true"] {
+  .harness-file-row[data-active='true'] {
     background: var(--wb-row-selected);
   }
 

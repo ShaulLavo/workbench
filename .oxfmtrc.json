@@ -1,7 +1,0 @@
-{
-  "semi": true,
-  "singleQuote": false,
-  "trailingComma": "all",
-  "printWidth": 110,
-  "ignorePatterns": ["**/dist/**", "**/node_modules/**", "**/src/generated/**", "bun.lock"]
-}

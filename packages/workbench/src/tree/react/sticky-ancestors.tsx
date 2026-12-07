@@ -1,12 +1,12 @@
-import type { Ref } from "react";
-import { FileTypeIcon, StrokeIcon } from "../../icons/react";
-import type { StickyAncestorsState } from "../tree-model";
+import type { Ref } from 'react'
+import { FileTypeIcon, StrokeIcon } from '../../icons/react'
+import type { StickyAncestorsState } from '../tree-model'
 
 export interface StickyAncestorsOverlayProps {
-  readonly rows: StickyAncestorsState["rows"];
-  readonly initialPushUpPx?: number;
-  readonly overlayRef?: Ref<HTMLDivElement>;
-  readonly onSelectAncestor: (dirPath: string) => void;
+  readonly rows: StickyAncestorsState['rows']
+  readonly initialPushUpPx?: number
+  readonly overlayRef?: Ref<HTMLDivElement>
+  readonly onSelectAncestor: (dirPath: string) => void
 }
 
 /**
@@ -20,13 +20,13 @@ export function StickyAncestorsOverlay({
   overlayRef,
   onSelectAncestor,
 }: StickyAncestorsOverlayProps) {
-  if (rows.length === 0) return null;
+  if (rows.length === 0) return null
 
   return (
     <div
       ref={overlayRef}
-      className="wb-tree-sticky"
-      data-wb-tree-sticky=""
+      className='wb-tree-sticky'
+      data-wb-tree-sticky=''
       style={
         initialPushUpPx > 0
           ? {
@@ -38,22 +38,22 @@ export function StickyAncestorsOverlay({
       {rows.map((row) => (
         <button
           key={row.path}
-          type="button"
-          className="wb-tree-row wb-tree-sticky-row"
+          type='button'
+          className='wb-tree-row wb-tree-sticky-row'
           data-wb-sticky-path={row.path}
           data-testid={`wb-tree-sticky-${row.path}`}
           style={{ paddingLeft: `calc(${row.depth} * var(--wb-tree-indent) + 0.375rem)` }}
           onClick={() => onSelectAncestor(row.path)}
         >
-          <span className="wb-tree-chevron" data-expanded="true" aria-hidden="true">
-            <StrokeIcon name="chevron" />
+          <span className='wb-tree-chevron' data-expanded='true' aria-hidden='true'>
+            <StrokeIcon name='chevron' />
           </span>
-          <FileTypeIcon entry={{ name: row.name, type: "directory" }} open sprite />
-          <span className="wb-tree-name">
-            <span className="wb-tree-stem">{row.name}</span>
+          <FileTypeIcon entry={{ name: row.name, type: 'directory' }} open sprite />
+          <span className='wb-tree-name'>
+            <span className='wb-tree-stem'>{row.name}</span>
           </span>
         </button>
       ))}
     </div>
-  );
+  )
 }

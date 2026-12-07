@@ -7,7 +7,7 @@ import {
   type EditorTextBuffer,
   type EditorTextBufferChange,
   type TextEdit,
-} from "@singapore-editor/core";
+} from '@singapore-editor/core'
 import {
   displacedDocumentId,
   isDetachedDocumentId,
@@ -17,123 +17,129 @@ import {
   type LoadedDocument,
   type RecoveredDocumentDraft,
   type WriteOutcome,
-} from "../../core/index";
+} from '../../core/index'
 
-type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>;
-type ConflictChoice = "keep-mine" | "take-theirs";
-type DraftOperation = "save" | ConflictChoice;
+type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>
+type ConflictChoice = 'keep-mine' | 'take-theirs'
+type DraftOperation = 'save' | ConflictChoice
 
 export type DraftOperationResult =
-  | { readonly status: "saved"; readonly durable?: false; readonly documentId?: DocumentId }
-  | { readonly status: "reloaded" | "skipped" | "failed" }
-  | { readonly status: "conflict"; readonly outcome: RefusedWrite };
+  | { readonly status: 'saved'; readonly durable?: false; readonly documentId?: DocumentId }
+  | { readonly status: 'reloaded' | 'skipped' | 'failed' }
+  | { readonly status: 'conflict'; readonly outcome: RefusedWrite }
 
 export interface DraftOperationError {
-  readonly operation: DraftOperation;
-  readonly message: string;
+  readonly operation: DraftOperation
+  readonly message: string
 }
 
 export interface DirtyDocumentSnapshot {
-  readonly documentId: DocumentId;
-  readonly text: string;
-  readonly baseRevision: string | undefined;
-  readonly baseText: string | undefined;
-  readonly bufferRevision: number;
-  readonly missing: boolean;
-  readonly unconfirmed: boolean;
-  readonly conflictWithDisk: boolean;
+  readonly documentId: DocumentId
+  readonly text: string
+  readonly baseRevision: string | undefined
+  readonly baseText: string | undefined
+  readonly bufferRevision: number
+  readonly missing: boolean
+  readonly unconfirmed: boolean
+  readonly conflictWithDisk: boolean
 }
 
 export type ReconciledMoveState =
-  | { readonly kind: "unchanged"; readonly revision: string }
-  | { readonly kind: "conflict"; readonly diskText: string; readonly diskRevision: string }
-  | { readonly kind: "missing" }
-  | { readonly kind: "error"; readonly message: string };
+  | { readonly kind: 'unchanged'; readonly revision: string }
+  | { readonly kind: 'conflict'; readonly diskText: string; readonly diskRevision: string }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'error'; readonly message: string }
 
 export interface CommitRenameResult {
-  readonly renamed: readonly { readonly from: DocumentId; readonly to: DocumentId }[];
-  readonly displaced: readonly { readonly from: DocumentId; readonly to: DocumentId }[];
+  readonly renamed: readonly { readonly from: DocumentId; readonly to: DocumentId }[]
+  readonly displaced: readonly { readonly from: DocumentId; readonly to: DocumentId }[]
 }
 
 export type DraftStoreChangeEvent = {
-  readonly kind: "edit" | "state";
-  readonly documentId: DocumentId;
-};
+  readonly kind: 'edit' | 'state'
+  readonly documentId: DocumentId
+}
 
-export type SyncDiskResult = "unchanged" | "reloaded" | "marked-clean" | "missing" | "conflict" | "skipped";
+export type SyncDiskResult =
+  | 'unchanged'
+  | 'reloaded'
+  | 'marked-clean'
+  | 'missing'
+  | 'conflict'
+  | 'skipped'
 
 export interface DocumentMoveLockHandle {
   commitRename(
     from: string,
     to: string,
     reconciledStates?: ReadonlyMap<DocumentId, ReconciledMoveState>,
-  ): CommitRenameResult;
-  release(): void;
+  ): CommitRenameResult
+  release(): void
 }
 
 export interface DocumentDraftEntry {
-  documentId: DocumentId;
-  readonly buffer: EditorTextBuffer;
-  revision: string | undefined;
-  diskBaselineText: string | undefined;
-  languageId?: string;
-  byteLength: number;
-  readOnly?: boolean;
-  hasBuffer: boolean;
-  missing: boolean;
-  needsReconciliation: boolean;
-  unconfirmed: boolean;
-  conflict: DocumentConflict | undefined;
-  error: DraftOperationError | undefined;
-  resolvingConflict: boolean;
-  replacingFromDisk: boolean;
-  discarded: boolean;
-  inFlightSaveRevision: number | undefined;
-  pendingOperations: number;
-  queue: Promise<void>;
-  stopWatching?: () => void;
-  dispose: () => void;
+  documentId: DocumentId
+  readonly buffer: EditorTextBuffer
+  revision: string | undefined
+  diskBaselineText: string | undefined
+  languageId?: string
+  byteLength: number
+  readOnly?: boolean
+  hasBuffer: boolean
+  missing: boolean
+  needsReconciliation: boolean
+  unconfirmed: boolean
+  conflict: DocumentConflict | undefined
+  error: DraftOperationError | undefined
+  resolvingConflict: boolean
+  replacingFromDisk: boolean
+  discarded: boolean
+  inFlightSaveRevision: number | undefined
+  pendingOperations: number
+  queue: Promise<void>
+  stopWatching?: () => void
+  dispose: () => void
 }
 
 interface PendingDraftLoad {
-  readonly promise: Promise<DocumentDraftEntry | undefined>;
-  stopWatching?: () => void;
+  readonly promise: Promise<DocumentDraftEntry | undefined>
+  stopWatching?: () => void
 }
 
 interface ActivePathLock {
-  readonly roots: readonly string[];
-  readonly done: Promise<void>;
-  readonly resolve: () => void;
+  readonly roots: readonly string[]
+  readonly done: Promise<void>
+  readonly resolve: () => void
 }
 
 interface InFlightPathOp {
-  readonly getPath: () => string;
-  readonly done: Promise<void>;
+  readonly getPath: () => string
+  readonly done: Promise<void>
 }
 
 interface AdapterDraftStore {
-  readonly entries: Map<DocumentId, DocumentDraftEntry>;
-  readonly detached: Map<DocumentId, DocumentDraftEntry>;
-  readonly openTabs: Map<DocumentId, number>;
-  readonly listenersByDoc: Map<DocumentId, Set<() => void>>;
-  readonly storeListeners: Set<(event: DraftStoreChangeEvent) => void>;
-  readonly loads: Map<DocumentId, PendingDraftLoad>;
-  readonly activeLocks: Set<ActivePathLock>;
-  readonly inFlightOps: Set<InFlightPathOp>;
-  displacedSeq: number;
+  readonly entries: Map<DocumentId, DocumentDraftEntry>
+  readonly detached: Map<DocumentId, DocumentDraftEntry>
+  readonly openTabs: Map<DocumentId, number>
+  readonly listenersByDoc: Map<DocumentId, Set<() => void>>
+  readonly storeListeners: Set<(event: DraftStoreChangeEvent) => void>
+  readonly loads: Map<DocumentId, PendingDraftLoad>
+  readonly activeLocks: Set<ActivePathLock>
+  readonly inFlightOps: Set<InFlightPathOp>
+  displacedSeq: number
 }
 
 interface ExpandedEditWindow {
-  bStart: number;
-  bEnd: number;
-  aStart: number;
-  aEnd: number;
+  bStart: number
+  bEnd: number
+  aStart: number
+  aEnd: number
 }
 
-const adapterDraftStores = new WeakMap<EditorDocumentAdapter, AdapterDraftStore>();
+const adapterDraftStores = new WeakMap<EditorDocumentAdapter, AdapterDraftStore>()
 
 function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
-  let store = adapterDraftStores.get(adapter);
+  let store = adapterDraftStores.get(adapter)
   if (!store) {
     store = {
       entries: new Map<DocumentId, DocumentDraftEntry>(),
@@ -145,62 +151,72 @@ function getAdapterStore(adapter: EditorDocumentAdapter): AdapterDraftStore {
       activeLocks: new Set(),
       inFlightOps: new Set(),
       displacedSeq: 0,
-    };
-    adapterDraftStores.set(adapter, store);
+    }
+    adapterDraftStores.set(adapter, store)
   }
-  return store;
+  return store
 }
 
 function emitStoreEvent(store: AdapterDraftStore, event: DraftStoreChangeEvent): void {
   for (const listener of Array.from(store.storeListeners)) {
-    if (store.storeListeners.has(listener)) listener(event);
+    if (store.storeListeners.has(listener)) listener(event)
+  }
+}
+
+function notifyListenerSet(listeners: ReadonlySet<() => void>): void {
+  for (const listener of Array.from(listeners)) {
+    if (listeners.has(listener)) listener()
   }
 }
 
 function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
-  const listeners = store.listenersByDoc.get(documentId);
-  if (listeners) {
-    for (const listener of Array.from(listeners)) {
-      if (listeners.has(listener)) listener();
-    }
-  }
-  emitStoreEvent(store, { kind: "state", documentId });
+  const listeners = store.listenersByDoc.get(documentId)
+  if (listeners) notifyListenerSet(listeners)
+  emitStoreEvent(store, { kind: 'state', documentId })
 }
 
 function normalizeLockPath(path: string): string {
-  return path.replace(/^\/+|\/+$/g, "");
+  return path.replace(/^\/+|\/+$/g, '')
 }
 
 function pathsOverlap(a: string, b: string): boolean {
-  const left = normalizeLockPath(a);
-  const right = normalizeLockPath(b);
-  if (left === right || left === "" || right === "") return true;
-  return left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+  const left = normalizeLockPath(a)
+  const right = normalizeLockPath(b)
+  if (left === right || left === '' || right === '') return true
+  return left.startsWith(`${right}/`) || right.startsWith(`${left}/`)
 }
 
 function anyRootOverlaps(roots: readonly string[], target: string): boolean {
   for (const root of roots) {
-    if (pathsOverlap(root, target)) return true;
+    if (pathsOverlap(root, target)) return true
   }
-  return false;
+  return false
 }
 
 function lockRootsOverlap(left: readonly string[], right: readonly string[]): boolean {
   for (const root of left) {
-    if (anyRootOverlaps(right, root)) return true;
+    if (anyRootOverlaps(right, root)) return true
   }
-  return false;
+  return false
 }
 
 function isSameOrInsidePath(path: string, root: string): boolean {
-  if (path === root) return true;
-  if (root === "") return !isDetachedDocumentId(path);
-  return path.startsWith(`${root}/`);
+  if (path === root) return true
+  if (root === '') return !isDetachedDocumentId(path)
+  return path.startsWith(`${root}/`)
 }
 
 function remapMovedPath(path: string, from: string, to: string): string {
-  if (path === from) return to;
-  return `${to}${path.slice(from.length)}`;
+  if (path === from) return to
+  return `${to}${path.slice(from.length)}`
+}
+
+function collectBlockingLocksForTarget(store: AdapterDraftStore, target: string): Promise<void>[] {
+  const blocking: Promise<void>[] = []
+  for (const lock of store.activeLocks) {
+    if (anyRootOverlaps(lock.roots, target)) blocking.push(lock.done)
+  }
+  return blocking
 }
 
 async function runTrackedOp<T>(
@@ -209,98 +225,94 @@ async function runTrackedOp<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   while (true) {
-    const target = getPath();
-    const blocking: Promise<void>[] = [];
-    for (const lock of store.activeLocks) {
-      if (anyRootOverlaps(lock.roots, target)) blocking.push(lock.done);
-    }
-    if (blocking.length === 0) break;
-    // oxlint-disable-next-line no-await-in-loop -- re-evaluate locks dynamically after each release
-    await Promise.all(blocking);
+    const blocking = collectBlockingLocksForTarget(store, getPath())
+    if (blocking.length === 0) break
+    await Promise.all(blocking)
   }
   // Register in the exact same turn as the clear overlap check so no queued rename lock can slip in.
-  const { promise: done, resolve } = Promise.withResolvers<void>();
-  const op: InFlightPathOp = { getPath, done };
-  store.inFlightOps.add(op);
+  const { promise: done, resolve } = Promise.withResolvers<void>()
+  const op: InFlightPathOp = { getPath, done }
+  store.inFlightOps.add(op)
   try {
-    return await run();
+    return await run()
   } finally {
-    store.inFlightOps.delete(op);
-    resolve();
+    store.inFlightOps.delete(op)
+    resolve()
   }
 }
 
 export function isDraftEntryDirty(entry: DocumentDraftEntry): boolean {
-  if (entry.buffer.isDirty() || entry.unconfirmed) return true;
+  if (entry.buffer.isDirty() || entry.unconfirmed) return true
   return (
-    entry.inFlightSaveRevision !== undefined && entry.inFlightSaveRevision !== entry.buffer.getRevision()
-  );
+    entry.inFlightSaveRevision !== undefined &&
+    entry.inFlightSaveRevision !== entry.buffer.getRevision()
+  )
 }
 
 function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
+  return code >= 0xd800 && code <= 0xdbff
 }
 
 function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
+  return code >= 0xdc00 && code <= 0xdfff
 }
 
 /** Computes exact UTF-8 byte length matching TextEncoder (including 3-byte U+FFFD for unpaired surrogates). */
 export function utf8ByteLength(text: string): number {
-  let bytes = 0;
+  let bytes = 0
   for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
+    const code = text.charCodeAt(i)
     if (code <= 0x7f) {
-      bytes += 1;
-      continue;
+      bytes += 1
+      continue
     }
     if (code <= 0x7ff) {
-      bytes += 2;
-      continue;
+      bytes += 2
+      continue
     }
     if (isHighSurrogate(code) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1))) {
-      bytes += 4;
-      i += 1;
-      continue;
+      bytes += 4
+      i += 1
+      continue
     }
-    bytes += 3;
+    bytes += 3
   }
-  return bytes;
+  return bytes
 }
 
 /** Computes exact UTF-8 byte length of a normalized Singapore `DocumentTextSnapshot` without materializing. */
 function utf8ByteLengthOfSnapshot(snapshot: DocumentTextSnapshot): number {
-  let bytes = 0;
-  let pendingHigh = false;
+  let bytes = 0
+  let pendingHigh = false
   snapshot.forEachTextChunk((chunk) => {
     for (let i = 0; i < chunk.length; i += 1) {
-      const code = chunk.charCodeAt(i);
+      const code = chunk.charCodeAt(i)
       if (pendingHigh && isLowSurrogate(code)) {
-        pendingHigh = false;
-        bytes += 4;
-        continue;
+        pendingHigh = false
+        bytes += 4
+        continue
       }
       if (pendingHigh) {
-        pendingHigh = false;
-        bytes += 3;
+        pendingHigh = false
+        bytes += 3
       }
       if (code <= 0x7f) {
-        bytes += 1;
-        continue;
+        bytes += 1
+        continue
       }
       if (code <= 0x7ff) {
-        bytes += 2;
-        continue;
+        bytes += 2
+        continue
       }
       if (isHighSurrogate(code)) {
-        pendingHigh = true;
-        continue;
+        pendingHigh = true
+        continue
       }
-      bytes += 3;
+      bytes += 3
     }
-  });
-  if (pendingHigh) bytes += 3;
-  return bytes;
+  })
+  if (pendingHigh) bytes += 3
+  return bytes
 }
 
 /**
@@ -312,66 +324,66 @@ export function computeIncrementalUtf8Delta(
   after: DocumentTextSnapshot,
   edits: readonly TextEdit[],
 ): number {
-  if (edits.length === 0) return 0;
-  const sorted = edits.toSorted((a, b) => a.from - b.from || a.to - b.to);
-  const windows: ExpandedEditWindow[] = [];
-  let cumDelta = 0;
+  if (edits.length === 0) return 0
+  const sorted = edits.toSorted((a, b) => a.from - b.from || a.to - b.to)
+  const windows: ExpandedEditWindow[] = []
+  let cumDelta = 0
 
   for (const edit of sorted) {
-    const bStart = edit.from;
-    const bEnd = edit.to;
-    const aStart = edit.from + cumDelta;
-    const aEnd = aStart + edit.text.length;
-    cumDelta += edit.text.length - (edit.to - edit.from);
+    const bStart = edit.from
+    const bEnd = edit.to
+    const aStart = edit.from + cumDelta
+    const aEnd = aStart + edit.text.length
+    cumDelta += edit.text.length - (edit.to - edit.from)
 
-    const prev = windows.at(-1);
+    const prev = windows.at(-1)
     if (prev && bStart <= prev.bEnd) {
-      prev.bEnd = Math.max(prev.bEnd, bEnd);
-      prev.aEnd = Math.max(prev.aEnd, aEnd);
+      prev.bEnd = Math.max(prev.bEnd, bEnd)
+      prev.aEnd = Math.max(prev.aEnd, aEnd)
     } else {
-      windows.push({ bStart, bEnd, aStart, aEnd });
+      windows.push({ bStart, bEnd, aStart, aEnd })
     }
   }
 
-  let byteDelta = 0;
+  let byteDelta = 0
   for (const window of windows) {
     if (
       window.bStart > 0 &&
       window.aStart > 0 &&
       isHighSurrogate(before.readRange(window.bStart - 1, window.bStart).charCodeAt(0))
     ) {
-      window.bStart -= 1;
-      window.aStart -= 1;
+      window.bStart -= 1
+      window.aStart -= 1
     }
     if (
       window.bEnd < before.length &&
       window.aEnd < after.length &&
       isLowSurrogate(before.readRange(window.bEnd, window.bEnd + 1).charCodeAt(0))
     ) {
-      window.bEnd += 1;
-      window.aEnd += 1;
+      window.bEnd += 1
+      window.aEnd += 1
     }
-    const beforeSlice = before.readRange(window.bStart, window.bEnd);
-    const afterSlice = after.readRange(window.aStart, window.aEnd);
-    byteDelta += utf8ByteLength(afterSlice) - utf8ByteLength(beforeSlice);
+    const beforeSlice = before.readRange(window.bStart, window.bEnd)
+    const afterSlice = after.readRange(window.aStart, window.aEnd)
+    byteDelta += utf8ByteLength(afterSlice) - utf8ByteLength(beforeSlice)
   }
-  return byteDelta;
+  return byteDelta
 }
 
 export function getDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
 ): DocumentDraftEntry | undefined {
-  return adapterDraftStores.get(adapter)?.entries.get(documentId);
+  return adapterDraftStores.get(adapter)?.entries.get(documentId)
 }
 
 /** Lists every currently loaded or detached open document draft ID for `adapter`. */
 export function getOpenDocumentDraftIds(adapter: EditorDocumentAdapter): readonly DocumentId[] {
-  const store = adapterDraftStores.get(adapter);
-  if (!store) return [];
-  const ids = new Set<DocumentId>(store.entries.keys());
-  for (const id of store.detached.keys()) ids.add(id);
-  return Array.from(ids);
+  const store = adapterDraftStores.get(adapter)
+  if (!store) return []
+  const ids = new Set<DocumentId>(store.entries.keys())
+  for (const id of store.detached.keys()) ids.add(id)
+  return Array.from(ids)
 }
 
 /** Subscribes to store-wide draft edits and state transitions for an adapter. */
@@ -379,11 +391,11 @@ export function subscribeDraftStore(
   adapter: EditorDocumentAdapter,
   listener: (event: DraftStoreChangeEvent) => void,
 ): () => void {
-  const store = getAdapterStore(adapter);
-  store.storeListeners.add(listener);
+  const store = getAdapterStore(adapter)
+  store.storeListeners.add(listener)
   return () => {
-    store.storeListeners.delete(listener);
-  };
+    store.storeListeners.delete(listener)
+  }
 }
 
 /**
@@ -391,28 +403,28 @@ export function subscribeDraftStore(
  * after the user confirms "Don't save" when closing a tab.
  */
 export function discardDocumentDraft(adapter: EditorDocumentAdapter, documentId: DocumentId): void {
-  const store = adapterDraftStores.get(adapter);
-  if (!store) return;
-  const pending = store.loads.get(documentId);
+  const store = adapterDraftStores.get(adapter)
+  if (!store) return
+  const pending = store.loads.get(documentId)
   if (pending) {
-    store.loads.delete(documentId);
-    pending.stopWatching?.();
+    store.loads.delete(documentId)
+    pending.stopWatching?.()
   }
-  const entry = store.entries.get(documentId);
+  const entry = store.entries.get(documentId)
   if (entry) {
-    entry.discarded = true;
-    store.entries.delete(documentId);
-    entry.stopWatching?.();
-    entry.stopWatching = undefined;
-    entry.dispose();
+    entry.discarded = true
+    store.entries.delete(documentId)
+    entry.stopWatching?.()
+    entry.stopWatching = undefined
+    entry.dispose()
   }
-  const detached = store.detached.get(documentId);
+  const detached = store.detached.get(documentId)
   if (detached) {
-    detached.discarded = true;
-    store.detached.delete(documentId);
-    detached.dispose();
+    detached.discarded = true
+    store.detached.delete(documentId)
+    detached.dispose()
   }
-  notifyDoc(store, documentId);
+  notifyDoc(store, documentId)
 }
 
 function promoteDetachedMissingDraft(
@@ -421,16 +433,16 @@ function promoteDetachedMissingDraft(
   documentId: DocumentId,
   detached: DocumentDraftEntry,
 ): SyncDiskResult {
-  store.detached.delete(documentId);
-  detached.documentId = documentId;
-  detached.missing = true;
-  detached.revision = undefined;
-  detached.diskBaselineText = undefined;
-  detached.conflict = undefined;
-  store.entries.set(documentId, detached);
-  bindEntryConflictWatcher(store, adapter, detached);
-  notifyDoc(store, documentId);
-  return "missing";
+  store.detached.delete(documentId)
+  detached.documentId = documentId
+  detached.missing = true
+  detached.revision = undefined
+  detached.diskBaselineText = undefined
+  detached.conflict = undefined
+  store.entries.set(documentId, detached)
+  bindEntryConflictWatcher(store, adapter, detached)
+  notifyDoc(store, documentId)
+  return 'missing'
 }
 
 /**
@@ -444,81 +456,83 @@ export function syncDocumentDraftFromDisk(
   documentId: DocumentId,
   disk: LoadedDocument | undefined,
 ): SyncDiskResult {
-  const store = adapterDraftStores.get(adapter);
-  if (!store) return "skipped";
-  const isMissing = !disk || Boolean(disk.missing) || disk.revision === undefined;
-  const entry = store.entries.get(documentId);
+  const store = adapterDraftStores.get(adapter)
+  if (!store) return 'skipped'
+  const isMissing = !disk || Boolean(disk.missing) || disk.revision === undefined
+  const entry = store.entries.get(documentId)
   if (!entry) {
-    const detached = store.detached.get(documentId);
-    if (!detached || !isMissing) return "skipped";
-    return promoteDetachedMissingDraft(store, adapter, documentId, detached);
+    const detached = store.detached.get(documentId)
+    if (!detached || !isMissing) return 'skipped'
+    return promoteDetachedMissingDraft(store, adapter, documentId, detached)
   }
-  if (entry.pendingOperations > 0 || entry.resolvingConflict) return "skipped";
+  if (entry.pendingOperations > 0 || entry.resolvingConflict) return 'skipped'
 
   if (isMissing) {
     if (entry.missing && entry.conflict === undefined && entry.revision === undefined) {
-      return "unchanged";
+      return 'unchanged'
     }
-    entry.missing = true;
-    entry.revision = undefined;
-    entry.diskBaselineText = undefined;
-    entry.conflict = undefined;
-    notifyDoc(store, entry.documentId);
-    return "missing";
+    entry.missing = true
+    entry.revision = undefined
+    entry.diskBaselineText = undefined
+    entry.conflict = undefined
+    notifyDoc(store, entry.documentId)
+    return 'missing'
   }
 
   if (disk.revision === entry.revision) {
-    const metadataChanged = entry.languageId !== disk.languageId || entry.readOnly !== disk.readOnly;
-    if (!entry.missing && entry.conflict === undefined && !metadataChanged) return "unchanged";
-    entry.languageId = disk.languageId;
-    entry.readOnly = disk.readOnly;
-    entry.missing = false;
-    entry.conflict = undefined;
-    notifyDoc(store, entry.documentId);
-    return "unchanged";
+    const metadataChanged = entry.languageId !== disk.languageId || entry.readOnly !== disk.readOnly
+    if (!entry.missing && entry.conflict === undefined && !metadataChanged) return 'unchanged'
+    entry.languageId = disk.languageId
+    entry.readOnly = disk.readOnly
+    entry.missing = false
+    entry.conflict = undefined
+    notifyDoc(store, entry.documentId)
+    return 'unchanged'
   }
 
   if (!isDraftEntryDirty(entry)) {
-    replaceBufferFromDisk(entry, disk);
-    entry.conflict = undefined;
-    notifyDoc(store, entry.documentId);
-    return "reloaded";
+    replaceBufferFromDisk(entry, disk)
+    entry.conflict = undefined
+    notifyDoc(store, entry.documentId)
+    return 'reloaded'
   }
 
   if (entry.hasBuffer && entry.buffer.materializeFullText() === normalizeLineEndings(disk.text)) {
-    entry.revision = disk.revision;
-    entry.diskBaselineText = disk.text;
-    entry.languageId = disk.languageId;
-    entry.readOnly = disk.readOnly;
-    entry.missing = false;
-    entry.needsReconciliation = false;
-    entry.conflict = undefined;
-    entry.unconfirmed = false;
-    entry.error = undefined;
-    entry.buffer.markClean();
-    notifyDoc(store, entry.documentId);
-    return "marked-clean";
+    entry.revision = disk.revision
+    entry.diskBaselineText = disk.text
+    entry.languageId = disk.languageId
+    entry.readOnly = disk.readOnly
+    entry.missing = false
+    entry.needsReconciliation = false
+    entry.conflict = undefined
+    entry.unconfirmed = false
+    entry.error = undefined
+    entry.buffer.markClean()
+    notifyDoc(store, entry.documentId)
+    return 'marked-clean'
   }
 
-  entry.languageId = disk.languageId;
-  entry.readOnly = disk.readOnly;
-  entry.missing = false;
+  entry.languageId = disk.languageId
+  entry.readOnly = disk.readOnly
+  entry.missing = false
   entry.conflict = {
     documentId: entry.documentId,
     diskText: disk.text,
     diskRevision: disk.revision,
-  };
-  notifyDoc(store, entry.documentId);
-  return "conflict";
+  }
+  notifyDoc(store, entry.documentId)
+  return 'conflict'
 }
 
 /** Snapshots every dirty or unconfirmed draft for recovery persistence (pagehide, beforeunload, takeover). */
-export function getDirtyDocumentSnapshots(adapter: EditorDocumentAdapter): readonly DirtyDocumentSnapshot[] {
-  const store = adapterDraftStores.get(adapter);
-  if (!store) return [];
-  const snapshots: DirtyDocumentSnapshot[] = [];
+export function getDirtyDocumentSnapshots(
+  adapter: EditorDocumentAdapter,
+): readonly DirtyDocumentSnapshot[] {
+  const store = adapterDraftStores.get(adapter)
+  if (!store) return []
+  const snapshots: DirtyDocumentSnapshot[] = []
   for (const entry of store.entries.values()) {
-    if (!entry.hasBuffer || !isDraftEntryDirty(entry)) continue;
+    if (!entry.hasBuffer || !isDraftEntryDirty(entry)) continue
     snapshots.push({
       documentId: entry.documentId,
       text: entry.buffer.materializeFullText(),
@@ -528,54 +542,54 @@ export function getDirtyDocumentSnapshots(adapter: EditorDocumentAdapter): reado
       missing: entry.missing,
       unconfirmed: entry.unconfirmed,
       conflictWithDisk: entry.conflict !== undefined,
-    });
+    })
   }
-  return snapshots;
+  return snapshots
 }
 
 function pruneClosedDraft(store: AdapterDraftStore, documentId: DocumentId): void {
-  if (store.listenersByDoc.has(documentId)) return;
-  const pending = store.loads.get(documentId);
-  store.loads.delete(documentId);
-  pending?.stopWatching?.();
+  if (store.listenersByDoc.has(documentId)) return
+  const pending = store.loads.get(documentId)
+  store.loads.delete(documentId)
+  pending?.stopWatching?.()
 
-  const entry = store.entries.get(documentId);
-  const isOpen = store.openTabs.has(documentId);
+  const entry = store.entries.get(documentId)
+  const isOpen = store.openTabs.has(documentId)
   const keepLive =
     entry !== undefined &&
-    (entry.pendingOperations > 0 || isDraftEntryDirty(entry) || (isOpen && entry.missing));
+    (entry.pendingOperations > 0 || isDraftEntryDirty(entry) || (isOpen && entry.missing))
   if (entry && !keepLive) {
-    store.entries.delete(documentId);
-    entry.stopWatching?.();
-    entry.stopWatching = undefined;
-    if (isOpen) store.detached.set(documentId, entry);
-    else entry.dispose();
+    store.entries.delete(documentId)
+    entry.stopWatching?.()
+    entry.stopWatching = undefined
+    if (isOpen) store.detached.set(documentId, entry)
+    else entry.dispose()
   }
-  if (isOpen) return;
-  store.detached.get(documentId)?.dispose();
-  store.detached.delete(documentId);
+  if (isOpen) return
+  store.detached.get(documentId)?.dispose()
+  store.detached.delete(documentId)
 }
 
 export function trackOpenDocumentDrafts(adapter: EditorDocumentAdapter) {
-  const store = getAdapterStore(adapter);
-  let openIds: ReadonlySet<DocumentId> = new Set();
+  const store = getAdapterStore(adapter)
+  let openIds: ReadonlySet<DocumentId> = new Set()
   return (nextIds: ReadonlySet<DocumentId>) => {
     for (const id of nextIds) {
-      if (openIds.has(id)) continue;
-      store.openTabs.set(id, (store.openTabs.get(id) ?? 0) + 1);
+      if (openIds.has(id)) continue
+      store.openTabs.set(id, (store.openTabs.get(id) ?? 0) + 1)
     }
     for (const id of openIds) {
-      if (nextIds.has(id)) continue;
-      const remaining = (store.openTabs.get(id) ?? 1) - 1;
+      if (nextIds.has(id)) continue
+      const remaining = (store.openTabs.get(id) ?? 1) - 1
       if (remaining > 0) {
-        store.openTabs.set(id, remaining);
-        continue;
+        store.openTabs.set(id, remaining)
+        continue
       }
-      store.openTabs.delete(id);
-      queueMicrotask(() => pruneClosedDraft(store, id));
+      store.openTabs.delete(id)
+      queueMicrotask(() => pruneClosedDraft(store, id))
     }
-    openIds = nextIds;
-  };
+    openIds = nextIds
+  }
 }
 
 export function subscribeDocumentDraft(
@@ -583,37 +597,37 @@ export function subscribeDocumentDraft(
   documentId: DocumentId,
   listener: () => void,
 ): () => void {
-  const store = getAdapterStore(adapter);
-  let listeners = store.listenersByDoc.get(documentId);
+  const store = getAdapterStore(adapter)
+  let listeners = store.listenersByDoc.get(documentId)
   if (!listeners) {
-    listeners = new Set();
-    store.listenersByDoc.set(documentId, listeners);
+    listeners = new Set()
+    store.listenersByDoc.set(documentId, listeners)
   }
-  listeners.add(listener);
+  listeners.add(listener)
   return () => {
-    if (!listeners.delete(listener) || listeners.size > 0) return;
-    store.listenersByDoc.delete(documentId);
+    if (!listeners.delete(listener) || listeners.size > 0) return
+    store.listenersByDoc.delete(documentId)
     // A pane remount in the same commit keeps its live buffer, including in StrictMode.
-    queueMicrotask(() => pruneClosedDraft(store, documentId));
-  };
+    queueMicrotask(() => pruneClosedDraft(store, documentId))
+  }
 }
 
 function subscribeBuffer(store: AdapterDraftStore, entry: DocumentDraftEntry): () => void {
   return entry.buffer.subscribe((event: EditorTextBufferChange) => {
-    if (entry.replacingFromDisk || entry.discarded) return;
-    if (event.change.kind === "save-checkpoint") {
-      notifyDoc(store, entry.documentId);
-      return;
+    if (entry.replacingFromDisk || entry.discarded) return
+    if (event.change.kind === 'save-checkpoint') {
+      notifyDoc(store, entry.documentId)
+      return
     }
-    if (event.change.edits.length === 0) return;
+    if (event.change.edits.length === 0) return
     entry.byteLength += computeIncrementalUtf8Delta(
       event.textSnapshotBefore,
       event.change.textSnapshot,
       event.change.edits,
-    );
-    emitStoreEvent(store, { kind: "edit", documentId: entry.documentId });
-    notifyDoc(store, entry.documentId);
-  });
+    )
+    emitStoreEvent(store, { kind: 'edit', documentId: entry.documentId })
+    notifyDoc(store, entry.documentId)
+  })
 }
 
 function watchDocumentConflicts(
@@ -621,24 +635,24 @@ function watchDocumentConflicts(
   documentId: DocumentId,
   onConflict: (conflict: DocumentConflict) => void,
 ): () => void {
-  const source = adapter.getConflict(documentId);
-  let observed = source.getSnapshot();
+  const source = adapter.getConflict(documentId)
+  let observed = source.getSnapshot()
   const sync = () => {
-    const next = source.getSnapshot();
-    if (next === observed) return;
-    observed = next;
-    if (next) onConflict(next);
-  };
-  const stop = source.subscribe(sync);
-  sync();
-  return stop;
+    const next = source.getSnapshot()
+    if (next === observed) return
+    observed = next
+    if (next) onConflict(next)
+  }
+  const stop = source.subscribe(sync)
+  sync()
+  return stop
 }
 
 function updateDraftConflict(entry: DocumentDraftEntry, conflict: DocumentConflict): boolean {
-  if (conflict.diskRevision === entry.revision) return false;
-  if (entry.conflict && entry.conflict.diskRevision === conflict.diskRevision) return false;
-  entry.conflict = { ...conflict, documentId: entry.documentId };
-  return true;
+  if (conflict.diskRevision === entry.revision) return false
+  if (entry.conflict && entry.conflict.diskRevision === conflict.diskRevision) return false
+  entry.conflict = { ...conflict, documentId: entry.documentId }
+  return true
 }
 
 function bindEntryConflictWatcher(
@@ -646,12 +660,12 @@ function bindEntryConflictWatcher(
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
 ): void {
-  entry.stopWatching?.();
-  if (entry.discarded) return;
+  entry.stopWatching?.()
+  if (entry.discarded) return
   entry.stopWatching = watchDocumentConflicts(adapter, entry.documentId, (conflict) => {
-    if (entry.discarded) return;
-    if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId);
-  });
+    if (entry.discarded) return
+    if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId)
+  })
 }
 
 function resolveInitialDraftBase(
@@ -660,9 +674,9 @@ function resolveInitialDraftBase(
   isMissingOnDisk: boolean,
   hasConflict: boolean,
 ): { readonly revision: string | undefined; readonly baseText: string | undefined } {
-  if (isMissingOnDisk) return { revision: undefined, baseText: undefined };
-  if (hasConflict) return { revision: recovered?.baseRevision, baseText: recovered?.baseText };
-  return { revision: doc?.revision, baseText: doc?.text };
+  if (isMissingOnDisk) return { revision: undefined, baseText: undefined }
+  if (hasConflict) return { revision: recovered?.baseRevision, baseText: recovered?.baseText }
+  return { revision: doc?.revision, baseText: doc?.text }
 }
 
 function createDocumentDraft(
@@ -670,22 +684,22 @@ function createDocumentDraft(
   documentId: DocumentId,
   doc: LoadedDocument | undefined,
 ): DocumentDraftEntry {
-  const recovered = doc?.recoveredDraft;
-  const isMissingOnDisk = !doc || Boolean(doc.missing) || doc.revision === undefined;
-  const hasBuffer = Boolean(recovered) || !isMissingOnDisk;
-  const initialText = recovered ? recovered.text : (doc?.text ?? "");
-  const buffer = createEditorTextBuffer(initialText);
-  const hasConflict = !isMissingOnDisk && Boolean(recovered?.conflictWithDisk) && Boolean(doc);
+  const recovered = doc?.recoveredDraft
+  const isMissingOnDisk = !doc || Boolean(doc.missing) || doc.revision === undefined
+  const hasBuffer = Boolean(recovered) || !isMissingOnDisk
+  const initialText = recovered ? recovered.text : (doc?.text ?? '')
+  const buffer = createEditorTextBuffer(initialText)
+  const hasConflict = !isMissingOnDisk && Boolean(recovered?.conflictWithDisk) && Boolean(doc)
 
-  let initialConflict: DocumentConflict | undefined;
+  let initialConflict: DocumentConflict | undefined
   if (hasConflict && doc) {
     initialConflict = {
       documentId,
       diskText: doc.text,
       diskRevision: doc.revision,
-    };
+    }
   }
-  const initialBase = resolveInitialDraftBase(doc, recovered, isMissingOnDisk, hasConflict);
+  const initialBase = resolveInitialDraftBase(doc, recovered, isMissingOnDisk, hasConflict)
 
   const entry: DocumentDraftEntry = {
     documentId,
@@ -708,9 +722,9 @@ function createDocumentDraft(
     pendingOperations: 0,
     queue: Promise.resolve(),
     dispose: () => unsubscribeBuffer(),
-  };
-  const unsubscribeBuffer = subscribeBuffer(store, entry);
-  return entry;
+  }
+  const unsubscribeBuffer = subscribeBuffer(store, entry)
+  return entry
 }
 
 export function seedDocumentDraft(
@@ -718,14 +732,14 @@ export function seedDocumentDraft(
   documentId: DocumentId,
   doc: LoadedDocument,
 ): DocumentDraftEntry {
-  const store = getAdapterStore(adapter);
-  const existing = store.entries.get(documentId);
-  if (existing) return existing;
-  const entry = createDocumentDraft(store, documentId, doc);
-  bindEntryConflictWatcher(store, adapter, entry);
-  store.entries.set(documentId, entry);
-  notifyDoc(store, documentId);
-  return entry;
+  const store = getAdapterStore(adapter)
+  const existing = store.entries.get(documentId)
+  if (existing) return existing
+  const entry = createDocumentDraft(store, documentId, doc)
+  bindEntryConflictWatcher(store, adapter, entry)
+  store.entries.set(documentId, entry)
+  notifyDoc(store, documentId)
+  return entry
 }
 
 function reuseDetachedDraft(
@@ -733,29 +747,29 @@ function reuseDetachedDraft(
   documentId: DocumentId,
   doc: LoadedDocument | undefined,
 ): DocumentDraftEntry {
-  const detached = store.detached.get(documentId);
-  store.detached.delete(documentId);
-  const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined;
+  const detached = store.detached.get(documentId)
+  store.detached.delete(documentId)
+  const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined
   if (detached && !doc?.recoveredDraft && isMissing && detached.hasBuffer) {
-    detached.documentId = documentId;
-    detached.conflict = undefined;
-    detached.revision = undefined;
-    detached.diskBaselineText = undefined;
-    detached.missing = true;
-    return detached;
+    detached.documentId = documentId
+    detached.conflict = undefined
+    detached.revision = undefined
+    detached.diskBaselineText = undefined
+    detached.missing = true
+    return detached
   }
   if (detached && !doc?.recoveredDraft && !isMissing && detached.revision === doc.revision) {
-    detached.documentId = documentId;
-    detached.conflict = undefined;
-    detached.languageId = doc.languageId;
-    detached.readOnly = doc.readOnly;
-    detached.missing = false;
-    detached.hasBuffer = true;
-    detached.diskBaselineText = doc.text;
-    return detached;
+    detached.documentId = documentId
+    detached.conflict = undefined
+    detached.languageId = doc.languageId
+    detached.readOnly = doc.readOnly
+    detached.missing = false
+    detached.hasBuffer = true
+    detached.diskBaselineText = doc.text
+    return detached
   }
-  detached?.dispose();
-  return createDocumentDraft(store, documentId, doc);
+  detached?.dispose()
+  return createDocumentDraft(store, documentId, doc)
 }
 
 async function readDocumentDraft(
@@ -764,95 +778,105 @@ async function readDocumentDraft(
   documentId: DocumentId,
   loading: PendingDraftLoad,
 ): Promise<DocumentDraftEntry | undefined> {
-  if (store.loads.get(documentId) !== loading) return undefined;
-  let entry: DocumentDraftEntry | undefined;
-  let pendingConflict: DocumentConflict | undefined;
+  if (store.loads.get(documentId) !== loading) return undefined
+  const entryRef: { current?: DocumentDraftEntry } = {}
+  let pendingConflict: DocumentConflict | undefined
   const stopWatching = watchDocumentConflicts(adapter, documentId, (conflict) => {
-    if (!entry) {
-      pendingConflict = conflict;
-      return;
+    if (!entryRef.current) {
+      pendingConflict = conflict
+      return
     }
-    if (updateDraftConflict(entry, conflict)) notifyDoc(store, entry.documentId);
-  });
-  loading.stopWatching = stopWatching;
+    if (updateDraftConflict(entryRef.current, conflict))
+      notifyDoc(store, entryRef.current.documentId)
+  })
+  loading.stopWatching = stopWatching
   const doc = await runTrackedOp(
     store,
     () => documentId,
     () => adapter.loadDocument(documentId),
-  );
-  if (store.loads.get(documentId) !== loading) return undefined;
-  const existing = store.entries.get(documentId);
-  if (existing) return existing;
-  entry = reuseDetachedDraft(store, documentId, doc);
-  entry.stopWatching = stopWatching;
-  loading.stopWatching = undefined;
-  if (pendingConflict) updateDraftConflict(entry, pendingConflict);
-  store.entries.set(documentId, entry);
-  notifyDoc(store, documentId);
-  return entry;
+  )
+  if (store.loads.get(documentId) !== loading) return undefined
+  const existing = store.entries.get(documentId)
+  if (existing) return existing
+  const entry = reuseDetachedDraft(store, documentId, doc)
+  entryRef.current = entry
+  entry.stopWatching = stopWatching
+  loading.stopWatching = undefined
+  if (pendingConflict) updateDraftConflict(entry, pendingConflict)
+  store.entries.set(documentId, entry)
+  notifyDoc(store, documentId)
+  return entry
 }
 
 export function loadDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
 ): Promise<DocumentDraftEntry | undefined> {
-  const store = getAdapterStore(adapter);
-  const entry = store.entries.get(documentId);
-  if (entry) return Promise.resolve(entry);
-  const pending = store.loads.get(documentId);
-  if (pending) return pending.promise;
+  const store = getAdapterStore(adapter)
+  const entry = store.entries.get(documentId)
+  if (entry) return Promise.resolve(entry)
+  const pending = store.loads.get(documentId)
+  if (pending) return pending.promise
 
   const loading: PendingDraftLoad = {
     promise: Promise.resolve()
       .then(() => readDocumentDraft(store, adapter, documentId, loading))
       .finally(() => {
-        if (store.loads.get(documentId) !== loading) return;
-        store.loads.delete(documentId);
-        loading.stopWatching?.();
+        if (store.loads.get(documentId) !== loading) return
+        store.loads.delete(documentId)
+        loading.stopWatching?.()
       }),
-  };
-  store.loads.set(documentId, loading);
-  return loading.promise;
+  }
+  store.loads.set(documentId, loading)
+  return loading.promise
+}
+
+function applyDiskBufferContent(
+  buffer: EditorTextBuffer,
+  snapshot: ReturnType<EditorTextBuffer['getSnapshot']>,
+  text: string,
+  hasTextToReplace: boolean,
+): void {
+  if (hasTextToReplace) {
+    const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)])
+    const change = buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
+      history: 'skip',
+      origin: 'external',
+    })
+    if (change.kind === 'none') {
+      throw new Error('The document is being updated. Try again.')
+    }
+    return
+  }
+  if (buffer.getHistoryGraph().nodes.length > 1 && buffer.clearHistory().kind === 'none') {
+    throw new Error('The document is being updated. Try again.')
+  }
 }
 
 function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
-  entry.replacingFromDisk = true;
+  entry.replacingFromDisk = true
   try {
-    const snapshot = entry.buffer.getSnapshot();
-    const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined;
-    const text = isMissing ? "" : doc.text;
-    const hasTextToReplace = snapshot.length > 0 || text.length > 0;
-    const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint();
+    const snapshot = entry.buffer.getSnapshot()
+    const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined
+    const text = isMissing ? '' : doc.text
+    const hasTextToReplace = snapshot.length > 0 || text.length > 0
+    const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint()
+    applyDiskBufferContent(entry.buffer, snapshot, text, hasTextToReplace)
+    entry.revision = isMissing ? undefined : doc.revision
+    entry.diskBaselineText = isMissing ? undefined : doc.text
+    entry.languageId = doc?.languageId
+    entry.byteLength = utf8ByteLengthOfSnapshot(entry.buffer.getTextSnapshot())
+    entry.readOnly = doc?.readOnly
+    entry.missing = isMissing
+    entry.needsReconciliation = false
+    entry.hasBuffer = !isMissing
+    entry.unconfirmed = false
+    entry.buffer.markClean(emptyDiskCheckpoint)
     if (hasTextToReplace) {
-      const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)]);
-      const change = entry.buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
-        history: "skip",
-        origin: "external",
-      });
-      if (change.kind === "none") {
-        throw new Error("The document is being updated. Try again.");
-      }
-    } else if (
-      entry.buffer.getHistoryGraph().nodes.length > 1 &&
-      entry.buffer.clearHistory().kind === "none"
-    ) {
-      throw new Error("The document is being updated. Try again.");
-    }
-    entry.revision = isMissing ? undefined : doc.revision;
-    entry.diskBaselineText = isMissing ? undefined : doc.text;
-    entry.languageId = doc?.languageId;
-    entry.byteLength = utf8ByteLengthOfSnapshot(entry.buffer.getTextSnapshot());
-    entry.readOnly = doc?.readOnly;
-    entry.missing = isMissing;
-    entry.needsReconciliation = false;
-    entry.hasBuffer = !isMissing;
-    entry.unconfirmed = false;
-    entry.buffer.markClean(emptyDiskCheckpoint);
-    if (hasTextToReplace) {
-      entry.buffer.clearHistory();
+      entry.buffer.clearHistory()
     }
   } finally {
-    entry.replacingFromDisk = false;
+    entry.replacingFromDisk = false
   }
 }
 
@@ -862,54 +886,58 @@ function enqueueOperation(
   operation: DraftOperation,
   run: () => Promise<DraftOperationResult>,
 ): Promise<DraftOperationResult> {
-  entry.pendingOperations += 1;
+  entry.pendingOperations += 1
   const result = entry.queue.then(async (): Promise<DraftOperationResult> => {
-    if (entry.discarded) return { status: "skipped" };
-    const previousError = entry.error;
-    if (!entry.needsReconciliation) entry.error = undefined;
+    if (entry.discarded) return { status: 'skipped' }
+    const previousError = entry.error
+    if (!entry.needsReconciliation) entry.error = undefined
     try {
-      const outcome = await run();
-      if (entry.discarded) return { status: "skipped" };
-      if (outcome.status === "skipped" && entry.error === undefined && previousError !== undefined) {
-        entry.error = previousError;
+      const outcome = await run()
+      if (entry.discarded) return { status: 'skipped' }
+      if (
+        outcome.status === 'skipped' &&
+        entry.error === undefined &&
+        previousError !== undefined
+      ) {
+        entry.error = previousError
       }
-      return outcome;
+      return outcome
     } catch (cause) {
-      if (entry.discarded) return { status: "skipped" };
+      if (entry.discarded) return { status: 'skipped' }
       entry.error = {
         operation,
-        message: cause instanceof Error ? cause.message : "Unexpected document adapter error",
-      };
-      return { status: "failed" };
+        message: cause instanceof Error ? cause.message : 'Unexpected document adapter error',
+      }
+      return { status: 'failed' }
     } finally {
-      entry.pendingOperations -= 1;
-      if (operation !== "save") entry.resolvingConflict = false;
+      entry.pendingOperations -= 1
+      if (operation !== 'save') entry.resolvingConflict = false
       if (!entry.discarded) {
-        notifyDoc(store, entry.documentId);
-        pruneClosedDraft(store, entry.documentId);
+        notifyDoc(store, entry.documentId)
+        pruneClosedDraft(store, entry.documentId)
       }
     }
-  });
+  })
   entry.queue = result.then(
     () => undefined,
     () => undefined,
-  );
-  return result;
+  )
+  return result
 }
 
 function recordConflict(entry: DocumentDraftEntry, outcome: RefusedWrite): DraftOperationResult {
   if (outcome.currentRevision !== undefined) {
-    entry.missing = false;
-    entry.needsReconciliation = false;
+    entry.missing = false
+    entry.needsReconciliation = false
   }
   if (!entry.conflict || entry.conflict.diskRevision !== outcome.currentRevision) {
     entry.conflict = {
       documentId: entry.documentId,
       diskText: outcome.currentText,
       diskRevision: outcome.currentRevision,
-    };
+    }
   }
-  return { status: "conflict", outcome };
+  return { status: 'conflict', outcome }
 }
 
 function evictOrDisplaceOccupant(
@@ -918,23 +946,23 @@ function evictOrDisplaceOccupant(
   occupant: DocumentDraftEntry,
   targetId: DocumentId,
 ): DocumentId | undefined {
-  store.entries.delete(targetId);
+  store.entries.delete(targetId)
   if (isDraftEntryDirty(occupant) && occupant.hasBuffer) {
-    store.displacedSeq += 1;
-    const detachedId = displacedDocumentId(store.displacedSeq, targetId);
-    occupant.documentId = detachedId;
-    occupant.missing = true;
-    occupant.needsReconciliation = false;
-    occupant.revision = undefined;
-    occupant.conflict = undefined;
-    occupant.unconfirmed = true;
-    store.entries.set(detachedId, occupant);
-    bindEntryConflictWatcher(store, adapter, occupant);
-    return detachedId;
+    store.displacedSeq += 1
+    const detachedId = displacedDocumentId(store.displacedSeq, targetId)
+    occupant.documentId = detachedId
+    occupant.missing = true
+    occupant.needsReconciliation = false
+    occupant.revision = undefined
+    occupant.conflict = undefined
+    occupant.unconfirmed = true
+    store.entries.set(detachedId, occupant)
+    bindEntryConflictWatcher(store, adapter, occupant)
+    return detachedId
   }
-  occupant.stopWatching?.();
-  occupant.dispose();
-  return undefined;
+  occupant.stopWatching?.()
+  occupant.dispose()
+  return undefined
 }
 
 function promoteEntryDocumentId(
@@ -943,24 +971,39 @@ function promoteEntryDocumentId(
   entry: DocumentDraftEntry,
   nextDocumentId: DocumentId,
 ): void {
-  const prevId = entry.documentId;
-  if (prevId === nextDocumentId) return;
+  const prevId = entry.documentId
+  if (prevId === nextDocumentId) return
   if (store.entries.get(prevId) === entry) {
-    store.entries.delete(prevId);
+    store.entries.delete(prevId)
   }
-  const occupant = store.entries.get(nextDocumentId);
+  const occupant = store.entries.get(nextDocumentId)
   const displacedId =
     occupant && occupant !== entry
       ? evictOrDisplaceOccupant(store, adapter, occupant, nextDocumentId)
-      : undefined;
-  entry.documentId = nextDocumentId;
-  store.entries.set(nextDocumentId, entry);
-  bindEntryConflictWatcher(store, adapter, entry);
-  notifyDoc(store, prevId);
-  if (displacedId) notifyDoc(store, displacedId);
-  notifyDoc(store, nextDocumentId);
-  if (displacedId) adapter.onDocumentPromoted?.(nextDocumentId, displacedId);
-  adapter.onDocumentPromoted?.(prevId, nextDocumentId);
+      : undefined
+  entry.documentId = nextDocumentId
+  store.entries.set(nextDocumentId, entry)
+  bindEntryConflictWatcher(store, adapter, entry)
+  notifyDoc(store, prevId)
+  if (displacedId) notifyDoc(store, displacedId)
+  notifyDoc(store, nextDocumentId)
+  if (displacedId) adapter.onDocumentPromoted?.(nextDocumentId, displacedId)
+  adapter.onDocumentPromoted?.(prevId, nextDocumentId)
+}
+
+function applyFailedSaveOutcome(
+  entry: DocumentDraftEntry,
+  outcome: Extract<WriteOutcome, { readonly written: false }>,
+  previousConflict: DocumentConflict | undefined,
+): DraftOperationResult {
+  if (entry.conflict && entry.conflict !== previousConflict) {
+    if (outcome.currentRevision !== undefined) {
+      entry.missing = false
+      entry.needsReconciliation = false
+    }
+    return { status: 'conflict', outcome }
+  }
+  return recordConflict(entry, outcome)
 }
 
 function applySaveOutcome(
@@ -969,61 +1012,52 @@ function applySaveOutcome(
   entry: DocumentDraftEntry,
   outcome: WriteOutcome,
   savedBufferRevision: number,
-  checkpoint: ReturnType<EditorTextBuffer["captureSaveCheckpoint"]>,
+  checkpoint: ReturnType<EditorTextBuffer['captureSaveCheckpoint']>,
   text: string,
   expectedRevision: string | undefined,
   previousConflict: DocumentConflict | undefined,
 ): DraftOperationResult {
-  if (entry.discarded) return { status: "skipped" };
-  if (!outcome.written) {
-    if (entry.conflict && entry.conflict !== previousConflict) {
-      if (outcome.currentRevision !== undefined) {
-        entry.missing = false;
-        entry.needsReconciliation = false;
-      }
-      return { status: "conflict", outcome };
-    }
-    return recordConflict(entry, outcome);
-  }
+  if (entry.discarded) return { status: 'skipped' }
+  if (!outcome.written) return applyFailedSaveOutcome(entry, outcome, previousConflict)
 
   const nextDocumentId =
     outcome.savedDocumentId && outcome.savedDocumentId !== entry.documentId
       ? outcome.savedDocumentId
-      : undefined;
-  entry.revision = outcome.nextRevision;
-  entry.missing = false;
-  entry.needsReconciliation = false;
-  entry.diskBaselineText = text;
+      : undefined
+  entry.revision = outcome.nextRevision
+  entry.missing = false
+  entry.needsReconciliation = false
+  entry.diskBaselineText = text
   const shouldClearConflict =
     entry.conflict === previousConflict ||
     entry.conflict?.diskRevision === expectedRevision ||
-    entry.conflict?.diskRevision === outcome.nextRevision;
+    entry.conflict?.diskRevision === outcome.nextRevision
   if (shouldClearConflict) {
-    entry.conflict = undefined;
+    entry.conflict = undefined
   }
 
   if (outcome.durable === false) {
-    entry.unconfirmed = true;
-    entry.inFlightSaveRevision = undefined;
+    entry.unconfirmed = true
+    entry.inFlightSaveRevision = undefined
     entry.error = {
-      operation: "save",
-      message: outcome.durabilityError ?? "Save could not be persisted durably",
-    };
-    if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
+      operation: 'save',
+      message: outcome.durabilityError ?? 'Save could not be persisted durably',
+    }
+    if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId)
     return nextDocumentId
-      ? { status: "saved", durable: false, documentId: entry.documentId }
-      : { status: "saved", durable: false };
+      ? { status: 'saved', durable: false, documentId: entry.documentId }
+      : { status: 'saved', durable: false }
   }
 
-  entry.unconfirmed = false;
-  entry.error = undefined;
-  entry.inFlightSaveRevision = undefined;
-  entry.buffer.markClean(checkpoint);
-  if (entry.discarded) return { status: "skipped" };
-  if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId);
-  if (entry.discarded) return { status: "skipped" };
-  adapter.onDurableSave?.(entry.documentId, savedBufferRevision);
-  return nextDocumentId ? { status: "saved", documentId: entry.documentId } : { status: "saved" };
+  entry.unconfirmed = false
+  entry.error = undefined
+  entry.inFlightSaveRevision = undefined
+  entry.buffer.markClean(checkpoint)
+  if (entry.discarded) return { status: 'skipped' }
+  if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId)
+  if (entry.discarded) return { status: 'skipped' }
+  adapter.onDurableSave?.(entry.documentId, savedBufferRevision)
+  return nextDocumentId ? { status: 'saved', documentId: entry.documentId } : { status: 'saved' }
 }
 
 async function persistSnapshot(
@@ -1037,17 +1071,17 @@ async function persistSnapshot(
     store,
     () => entry.documentId,
     async () => {
-      if (entry.discarded || (canExecute && !canExecute())) return { status: "skipped" };
-      const targetId = entry.documentId;
-      const expectedRevision = getExpectedRevision();
-      const previousConflict = entry.conflict;
-      entry.buffer.breakTypingRun();
-      const savedBufferRevision = entry.buffer.getRevision();
-      const checkpoint = entry.buffer.captureSaveCheckpoint();
-      const text = entry.buffer.materializeFullText();
-      entry.inFlightSaveRevision = savedBufferRevision;
+      if (entry.discarded || (canExecute && !canExecute())) return { status: 'skipped' }
+      const targetId = entry.documentId
+      const expectedRevision = getExpectedRevision()
+      const previousConflict = entry.conflict
+      entry.buffer.breakTypingRun()
+      const savedBufferRevision = entry.buffer.getRevision()
+      const checkpoint = entry.buffer.captureSaveCheckpoint()
+      const text = entry.buffer.materializeFullText()
+      entry.inFlightSaveRevision = savedBufferRevision
       try {
-        const outcome = await adapter.saveDocument(targetId, text, expectedRevision);
+        const outcome = await adapter.saveDocument(targetId, text, expectedRevision)
         return applySaveOutcome(
           store,
           adapter,
@@ -1058,28 +1092,34 @@ async function persistSnapshot(
           text,
           expectedRevision,
           previousConflict,
-        );
+        )
       } finally {
-        entry.inFlightSaveRevision = undefined;
+        entry.inFlightSaveRevision = undefined
       }
     },
-  );
+  )
 }
 
 export interface PersistDraftOptions {
   /** Autosave skips missing, conflicted, and read-only drafts; explicit save allows recreating missing drafts. */
-  readonly autosave?: boolean;
+  readonly autosave?: boolean
   /** Live write guard evaluated after queuing and acquiring path locks, immediately before capturing and writing. */
-  readonly canWrite?: () => boolean;
+  readonly canWrite?: () => boolean
 }
 
 function canPersistEntry(entry: DocumentDraftEntry, autosave: boolean): boolean {
-  if (entry.discarded || entry.readOnly || !entry.hasBuffer || entry.conflict || entry.resolvingConflict) {
-    return false;
+  if (
+    entry.discarded ||
+    entry.readOnly ||
+    !entry.hasBuffer ||
+    entry.conflict ||
+    entry.resolvingConflict
+  ) {
+    return false
   }
-  if (entry.needsReconciliation) return false;
-  if (autosave && entry.missing) return false;
-  return true;
+  if (entry.needsReconciliation) return false
+  if (autosave && entry.missing) return false
+  return true
 }
 
 export function persistDocumentDraft(
@@ -1087,25 +1127,25 @@ export function persistDocumentDraft(
   documentId: DocumentId,
   options?: PersistDraftOptions,
 ): Promise<DraftOperationResult> {
-  const store = getAdapterStore(adapter);
-  const entry = store.entries.get(documentId);
-  const autosave = Boolean(options?.autosave);
-  const canWrite = options?.canWrite;
-  if (!entry) return Promise.resolve({ status: "skipped" });
-  const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite());
+  const store = getAdapterStore(adapter)
+  const entry = store.entries.get(documentId)
+  const autosave = Boolean(options?.autosave)
+  const canWrite = options?.canWrite
+  if (!entry) return Promise.resolve({ status: 'skipped' })
+  const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite())
   if (!isAllowed()) {
-    return Promise.resolve({ status: "skipped" });
+    return Promise.resolve({ status: 'skipped' })
   }
-  return enqueueOperation(store, entry, "save", async () => {
-    if (!isAllowed()) return { status: "skipped" };
+  return enqueueOperation(store, entry, 'save', async () => {
+    if (!isAllowed()) return { status: 'skipped' }
     return persistSnapshot(
       store,
       adapter,
       entry,
       () => (entry.missing ? undefined : entry.revision),
       isAllowed,
-    );
-  });
+    )
+  })
 }
 
 async function takeDiskVersion(
@@ -1114,22 +1154,22 @@ async function takeDiskVersion(
   conflict: DocumentConflict,
   bufferRevision: number,
 ): Promise<DraftOperationResult> {
-  const disk = await adapter.loadDocument(entry.documentId);
-  if (entry.discarded || entry.conflict !== conflict) return { status: "skipped" };
+  const disk = await adapter.loadDocument(entry.documentId)
+  if (entry.discarded || entry.conflict !== conflict) return { status: 'skipped' }
   if (disk?.revision !== conflict.diskRevision) {
     return recordConflict(entry, {
       written: false,
       currentText: disk?.text,
       currentRevision: disk?.revision,
-    });
+    })
   }
   if (entry.buffer.getRevision() !== bufferRevision) {
-    throw new Error("The draft changed while the disk version was loading. Try again.");
+    throw new Error('The draft changed while the disk version was loading. Try again.')
   }
-  replaceBufferFromDisk(entry, disk);
-  entry.conflict = undefined;
-  adapter.onDocumentReloaded?.(entry.documentId);
-  return { status: "reloaded" };
+  replaceBufferFromDisk(entry, disk)
+  entry.conflict = undefined
+  adapter.onDocumentReloaded?.(entry.documentId)
+  return { status: 'reloaded' }
 }
 
 export function resolveDocumentConflict(
@@ -1138,64 +1178,71 @@ export function resolveDocumentConflict(
   conflict: DocumentConflict,
   choice: ConflictChoice,
 ): Promise<DraftOperationResult> {
-  const store = getAdapterStore(adapter);
-  const entry = store.entries.get(documentId);
+  const store = getAdapterStore(adapter)
+  const entry = store.entries.get(documentId)
   if (!entry || entry.conflict !== conflict || entry.resolvingConflict) {
-    return Promise.resolve({ status: "skipped" });
+    return Promise.resolve({ status: 'skipped' })
   }
-  if (choice === "keep-mine" && (entry.needsReconciliation || entry.readOnly || !entry.hasBuffer)) {
-    return Promise.resolve({ status: "skipped" });
+  if (choice === 'keep-mine' && (entry.needsReconciliation || entry.readOnly || !entry.hasBuffer)) {
+    return Promise.resolve({ status: 'skipped' })
   }
 
-  const bufferRevision = entry.buffer.getRevision();
-  entry.resolvingConflict = true;
-  notifyDoc(store, entry.documentId);
+  const bufferRevision = entry.buffer.getRevision()
+  entry.resolvingConflict = true
+  notifyDoc(store, entry.documentId)
   return enqueueOperation(store, entry, choice, async () => {
-    if (entry.conflict !== conflict) return { status: "skipped" };
-    if (choice === "keep-mine") {
+    if (entry.conflict !== conflict) return { status: 'skipped' }
+    if (choice === 'keep-mine') {
       return persistSnapshot(
         store,
         adapter,
         entry,
         () => conflict.diskRevision,
-        () => entry.conflict === conflict && !entry.needsReconciliation && !entry.readOnly && entry.hasBuffer,
-      );
+        () =>
+          entry.conflict === conflict &&
+          !entry.needsReconciliation &&
+          !entry.readOnly &&
+          entry.hasBuffer,
+      )
     }
-    return takeDiskVersion(adapter, entry, conflict, bufferRevision);
-  });
+    return takeDiskVersion(adapter, entry, conflict, bufferRevision)
+  })
 }
 
-function applyReconciledMoveState(entry: DocumentDraftEntry, state: ReconciledMoveState | undefined): void {
-  if (!state) return;
-  if (state.kind === "unchanged") {
-    entry.revision = state.revision;
-    entry.missing = false;
-    entry.needsReconciliation = false;
-    entry.error = undefined;
-    if (entry.conflict?.diskRevision === state.revision) entry.conflict = undefined;
-    return;
+function applyReconciledMoveState(
+  entry: DocumentDraftEntry,
+  state: ReconciledMoveState | undefined,
+): void {
+  if (!state) return
+  if (state.kind === 'unchanged') {
+    entry.revision = state.revision
+    entry.missing = false
+    entry.needsReconciliation = false
+    entry.error = undefined
+    if (entry.conflict?.diskRevision === state.revision) entry.conflict = undefined
+    return
   }
-  if (state.kind === "conflict") {
-    entry.missing = false;
-    entry.needsReconciliation = false;
+  if (state.kind === 'conflict') {
+    entry.missing = false
+    entry.needsReconciliation = false
     entry.conflict = {
       documentId: entry.documentId,
       diskText: state.diskText,
       diskRevision: state.diskRevision,
-    };
-    return;
+    }
+    return
   }
-  if (state.kind === "missing") {
-    entry.missing = true;
-    entry.needsReconciliation = false;
-    entry.revision = undefined;
-    entry.conflict = undefined;
-    entry.unconfirmed = true;
-    return;
+  if (state.kind === 'missing') {
+    entry.missing = true
+    entry.needsReconciliation = false
+    entry.revision = undefined
+    entry.conflict = undefined
+    entry.unconfirmed = true
+    return
   }
-  entry.revision = undefined;
-  entry.needsReconciliation = true;
-  entry.error = { operation: "save", message: state.message };
+  entry.revision = undefined
+  entry.needsReconciliation = true
+  entry.error = { operation: 'save', message: state.message }
 }
 
 function displaceRenameOccupant(
@@ -1206,12 +1253,12 @@ function displaceRenameOccupant(
   displaced: { readonly from: DocumentId; readonly to: DocumentId }[],
   touched: Set<DocumentId>,
 ): void {
-  const occupant = store.entries.get(newId);
-  if (!occupant || movingSourceIds.has(newId)) return;
-  const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, newId);
-  if (!displacedId) return;
-  displaced.push({ from: newId, to: displacedId });
-  touched.add(displacedId);
+  const occupant = store.entries.get(newId)
+  if (!occupant || movingSourceIds.has(newId)) return
+  const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, newId)
+  if (!displacedId) return
+  displaced.push({ from: newId, to: displacedId })
+  touched.add(displacedId)
 }
 
 function commitStoreRename(
@@ -1222,58 +1269,80 @@ function commitStoreRename(
   reconciledStates?: ReadonlyMap<DocumentId, ReconciledMoveState>,
 ): CommitRenameResult {
   const movedEntries: {
-    readonly oldId: DocumentId;
-    readonly newId: DocumentId;
-    readonly entry: DocumentDraftEntry;
-  }[] = [];
-  const movingSourceIds = new Set<DocumentId>();
+    readonly oldId: DocumentId
+    readonly newId: DocumentId
+    readonly entry: DocumentDraftEntry
+  }[] = []
+  const movingSourceIds = new Set<DocumentId>()
   for (const [id, entry] of store.entries) {
-    if (!isSameOrInsidePath(id, from)) continue;
-    movingSourceIds.add(id);
-    movedEntries.push({ oldId: id, newId: remapMovedPath(id, from, to), entry });
+    if (!isSameOrInsidePath(id, from)) continue
+    movingSourceIds.add(id)
+    movedEntries.push({ oldId: id, newId: remapMovedPath(id, from, to), entry })
   }
 
   const movedDetached: {
-    readonly oldId: DocumentId;
-    readonly newId: DocumentId;
-    readonly entry: DocumentDraftEntry;
-  }[] = [];
+    readonly oldId: DocumentId
+    readonly newId: DocumentId
+    readonly entry: DocumentDraftEntry
+  }[] = []
   for (const [id, entry] of store.detached) {
-    if (!isSameOrInsidePath(id, from)) continue;
-    movedDetached.push({ oldId: id, newId: remapMovedPath(id, from, to), entry });
+    if (!isSameOrInsidePath(id, from)) continue
+    movedDetached.push({ oldId: id, newId: remapMovedPath(id, from, to), entry })
   }
 
-  const touched = new Set<DocumentId>();
-  const displaced: { readonly from: DocumentId; readonly to: DocumentId }[] = [];
-  const renamed: { readonly from: DocumentId; readonly to: DocumentId }[] = [];
-
-  for (const item of movedEntries) {
-    store.entries.delete(item.oldId);
-    touched.add(item.oldId);
-  }
-  for (const item of movedDetached) {
-    store.detached.delete(item.oldId);
-  }
+  const touched = new Set<DocumentId>()
+  const displaced: { readonly from: DocumentId; readonly to: DocumentId }[] = []
+  const renamed: { readonly from: DocumentId; readonly to: DocumentId }[] = []
 
   for (const item of movedEntries) {
-    displaceRenameOccupant(store, adapter, item.newId, movingSourceIds, displaced, touched);
-    item.entry.documentId = item.newId;
-    store.entries.set(item.newId, item.entry);
-    bindEntryConflictWatcher(store, adapter, item.entry);
-    applyReconciledMoveState(item.entry, reconciledStates?.get(item.newId));
-    renamed.push({ from: item.oldId, to: item.newId });
-    touched.add(item.newId);
+    store.entries.delete(item.oldId)
+    touched.add(item.oldId)
+  }
+  for (const item of movedDetached) {
+    store.detached.delete(item.oldId)
+  }
+
+  for (const item of movedEntries) {
+    displaceRenameOccupant(store, adapter, item.newId, movingSourceIds, displaced, touched)
+    item.entry.documentId = item.newId
+    store.entries.set(item.newId, item.entry)
+    bindEntryConflictWatcher(store, adapter, item.entry)
+    applyReconciledMoveState(item.entry, reconciledStates?.get(item.newId))
+    renamed.push({ from: item.oldId, to: item.newId })
+    touched.add(item.newId)
   }
 
   for (const item of movedDetached) {
-    const existing = store.detached.get(item.newId);
-    if (existing) existing.dispose();
-    item.entry.documentId = item.newId;
-    store.detached.set(item.newId, item.entry);
+    const existing = store.detached.get(item.newId)
+    if (existing) existing.dispose()
+    item.entry.documentId = item.newId
+    store.detached.set(item.newId, item.entry)
   }
 
-  for (const id of touched) notifyDoc(store, id);
-  return { renamed, displaced };
+  for (const id of touched) notifyDoc(store, id)
+  return { renamed, displaced }
+}
+
+function collectOverlappingInFlightOps(
+  store: AdapterDraftStore,
+  roots: readonly string[],
+): Promise<void>[] {
+  const inFlight: Promise<void>[] = []
+  for (const op of store.inFlightOps) {
+    if (anyRootOverlaps(roots, op.getPath())) inFlight.push(op.done)
+  }
+  return inFlight
+}
+
+function collectBlockingLocksForRoots(
+  store: AdapterDraftStore,
+  roots: readonly string[],
+): Promise<void>[] {
+  const blockingLocks: Promise<void>[] = []
+  for (const lock of store.activeLocks) {
+    if (lockRootsOverlap(lock.roots, roots)) blockingLocks.push(lock.done)
+  }
+  return blockingLocks
 }
 
 async function drainOverlappingOps(
@@ -1282,32 +1351,31 @@ async function drainOverlappingOps(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   while (true) {
-    const inFlight: Promise<void>[] = [];
-    for (const op of store.inFlightOps) {
-      if (anyRootOverlaps(roots, op.getPath())) inFlight.push(op.done);
-    }
-    if (inFlight.length === 0) return;
-    // oxlint-disable-next-line no-await-in-loop -- drain all overlapping active saves, Keep Mine, and loads
-    await settledOrAborted(inFlight, signal);
+    const inFlight = collectOverlappingInFlightOps(store, roots)
+    if (inFlight.length === 0) return
+    await settledOrAborted(inFlight, signal)
   }
 }
 
 /** Settles when every `waits` entry settles, or rejects as soon as `signal` aborts; leaves no listener. */
-function settledOrAborted(waits: readonly Promise<void>[], signal: AbortSignal | undefined): Promise<void> {
-  const settled = Promise.allSettled(waits).then(() => undefined);
-  if (!signal) return settled;
+function settledOrAborted(
+  waits: readonly Promise<void>[],
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const settled = Promise.allSettled(waits).then(() => undefined)
+  if (!signal) return settled
   return new Promise<void>((resolve, reject) => {
     if (signal.aborted) {
-      reject(signal.reason);
-      return;
+      reject(signal.reason)
+      return
     }
-    const onAbort = (): void => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
+    const onAbort = (): void => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
     void settled.then(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    });
-  });
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    })
+  })
 }
 
 export interface LockDocumentPathsOptions {
@@ -1316,7 +1384,7 @@ export interface LockDocumentPathsOptions {
    * anything; aborting while overlapping operations drain removes the reservation and wakes its
    * waiters. Once the handle is returned, the caller owns it and must `release()` it.
    */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal
 }
 
 /**
@@ -1328,46 +1396,42 @@ export async function lockDocumentPaths(
   roots: readonly string[],
   options: LockDocumentPathsOptions = {},
 ): Promise<DocumentMoveLockHandle> {
-  const { signal } = options;
-  signal?.throwIfAborted();
-  const store = getAdapterStore(adapter);
-  const normalized = roots.map(normalizeLockPath);
+  const { signal } = options
+  signal?.throwIfAborted()
+  const store = getAdapterStore(adapter)
+  const normalized = roots.map(normalizeLockPath)
 
   while (true) {
-    const blockingLocks: Promise<void>[] = [];
-    for (const lock of store.activeLocks) {
-      if (lockRootsOverlap(lock.roots, normalized)) blockingLocks.push(lock.done);
-    }
-    if (blockingLocks.length === 0) break;
-    // oxlint-disable-next-line no-await-in-loop -- serialize overlapping moves strictly
-    await settledOrAborted(blockingLocks, signal);
+    const blockingLocks = collectBlockingLocksForRoots(store, normalized)
+    if (blockingLocks.length === 0) break
+    await settledOrAborted(blockingLocks, signal)
   }
-  signal?.throwIfAborted();
+  signal?.throwIfAborted()
 
-  const { promise: done, resolve } = Promise.withResolvers<void>();
-  const myLock: ActivePathLock = { roots: normalized, done, resolve };
-  store.activeLocks.add(myLock);
+  const { promise: done, resolve } = Promise.withResolvers<void>()
+  const myLock: ActivePathLock = { roots: normalized, done, resolve }
+  store.activeLocks.add(myLock)
 
   try {
-    await drainOverlappingOps(store, normalized, signal);
-    signal?.throwIfAborted();
+    await drainOverlappingOps(store, normalized, signal)
+    signal?.throwIfAborted()
   } catch (error) {
-    store.activeLocks.delete(myLock);
-    resolve();
-    throw error;
+    store.activeLocks.delete(myLock)
+    resolve()
+    throw error
   }
 
-  let released = false;
+  let released = false
   return {
     commitRename(from, to, reconciledStates) {
-      if (released) throw new Error("Cannot commit rename after lock release");
-      return commitStoreRename(store, adapter, from, to, reconciledStates);
+      if (released) throw new Error('Cannot commit rename after lock release')
+      return commitStoreRename(store, adapter, from, to, reconciledStates)
     },
     release() {
-      if (released) return;
-      released = true;
-      store.activeLocks.delete(myLock);
-      resolve();
+      if (released) return
+      released = true
+      store.activeLocks.delete(myLock)
+      resolve()
     },
-  };
+  }
 }

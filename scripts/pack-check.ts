@@ -1,267 +1,344 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { argValue, run } from "./pack-utils";
-import type { CandidateManifest } from "./pack-release";
-import { PACKED_FIXTURES_FILE, type PackedFixtures } from "./pack-check-browser";
-import { createPackFixturesDir, removePackFixturesDir } from "./pack-fixtures";
-import { readPackage, verifyDependencyLicenses, verifyPackedNotices } from "./package-licenses";
-import { readChunkGraph } from "./packed-chunks";
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
+import path from 'node:path'
+import { argValue, run } from './pack-utils'
+import type { CandidateManifest } from './pack-release'
+import { PACKED_FIXTURES_FILE, type PackedFixtures } from './pack-check-browser'
+import { createPackFixturesDir, removePackFixturesDir } from './pack-fixtures'
+import { readPackage, verifyDependencyLicenses, verifyPackedNotices } from './package-licenses'
+import { readChunkGraph } from './packed-chunks'
 
-const ROOT = process.cwd();
+const ROOT = process.cwd()
 const ALL_JS_SUBPATHS = [
-  "@shaulavo/workbench",
-  "@shaulavo/workbench/core",
-  "@shaulavo/workbench/tokens",
-  "@shaulavo/workbench/icons/core",
-  "@shaulavo/workbench/icons",
-  "@shaulavo/workbench/tree/model",
-  "@shaulavo/workbench/tree",
-  "@shaulavo/workbench/terminal",
-  "@shaulavo/workbench/preview",
-  "@shaulavo/workbench/editor",
-  "@shaulavo/workbench/editor/groups",
-  "@shaulavo/workbench/editor/lsp",
-  "@shaulavo/workbench/editor/composer",
-  "@shaulavo/workbench/editor/diff",
-] as const;
+  '@shaulavo/workbench',
+  '@shaulavo/workbench/core',
+  '@shaulavo/workbench/tokens',
+  '@shaulavo/workbench/icons/core',
+  '@shaulavo/workbench/icons',
+  '@shaulavo/workbench/tree/model',
+  '@shaulavo/workbench/tree',
+  '@shaulavo/workbench/terminal',
+  '@shaulavo/workbench/preview',
+  '@shaulavo/workbench/editor',
+  '@shaulavo/workbench/editor/groups',
+  '@shaulavo/workbench/editor/lsp',
+  '@shaulavo/workbench/editor/composer',
+  '@shaulavo/workbench/editor/diff',
+] as const
 
 const REQUIRED_CSS_EXPORTS = [
-  "@shaulavo/workbench/layers.css",
-  "@shaulavo/workbench/reset.css",
-  "@shaulavo/workbench/tailwind.css",
-] as const;
+  '@shaulavo/workbench/layers.css',
+  '@shaulavo/workbench/reset.css',
+  '@shaulavo/workbench/tailwind.css',
+] as const
+
+function collectBunStorePackages(bunStore: string, pkgName: string, found: Set<string>): void {
+  for (const entry of readdirSync(bunStore)) {
+    const candidate = path.join(bunStore, entry, 'node_modules', pkgName, 'package.json')
+    if (existsSync(candidate)) found.add(realpathSync(path.dirname(candidate)))
+  }
+}
 
 function findPhysicalPackageDirs(nodeModulesDir: string, pkgName: string): Set<string> {
-  const found = new Set<string>();
-  const bunStore = path.join(nodeModulesDir, ".bun");
-  if (existsSync(bunStore)) {
-    for (const entry of readdirSync(bunStore)) {
-      const candidate = path.join(bunStore, entry, "node_modules", pkgName, "package.json");
-      if (existsSync(candidate)) found.add(realpathSync(path.dirname(candidate)));
+  const found = new Set<string>()
+  const bunStore = path.join(nodeModulesDir, '.bun')
+  if (existsSync(bunStore)) collectBunStorePackages(bunStore, pkgName, found)
+  const top = path.join(nodeModulesDir, pkgName, 'package.json')
+  if (existsSync(top)) found.add(realpathSync(path.dirname(top)))
+  return found
+}
+
+function assertAbsentPackages(
+  nodeModulesDir: string,
+  label: string,
+  packages: readonly string[],
+): void {
+  for (const pkg of packages) {
+    if (findPhysicalPackageDirs(nodeModulesDir, pkg).size !== 0) {
+      throw new Error(`${label} unexpectedly installed ${pkg}`)
     }
   }
-  const top = path.join(nodeModulesDir, pkgName, "package.json");
-  if (existsSync(top)) found.add(realpathSync(path.dirname(top)));
-  return found;
+}
+
+function assertInstalledVersions(
+  nodeModulesDir: string,
+  label: string,
+  expected: Readonly<Record<string, string | undefined>>,
+): void {
+  for (const [name, version] of Object.entries(expected)) {
+    const installed = readPackage(path.join(nodeModulesDir, name))
+    if (installed.manifest.version !== version) {
+      throw new Error(`${label} expected ${name}@${version}, got ${installed.manifest.version}`)
+    }
+  }
+}
+
+function assertSingletons(nodeModulesDir: string, packages: readonly string[]): void {
+  for (const singleton of packages) {
+    const copies = findPhysicalPackageDirs(nodeModulesDir, singleton).size
+    if (copies !== 1) throw new Error(`Expected 1 deduplicated ${singleton}, got ${copies}`)
+  }
 }
 
 function validateArgsAndManifest(): {
-  readonly tarballPath: string;
-  readonly manifest: CandidateManifest;
-  readonly verifiedSha256: string;
+  readonly tarballPath: string
+  readonly manifest: CandidateManifest
+  readonly verifiedSha256: string
 } {
-  const tarballArg = argValue("--tarball");
-  const manifestArg = argValue("--manifest");
+  const tarballArg = argValue('--tarball')
+  const manifestArg = argValue('--manifest')
   if (!tarballArg || !manifestArg) {
-    throw new Error("Usage: bun scripts/pack-check.ts --tarball <path> --manifest <path>");
+    throw new Error('Usage: bun scripts/pack-check.ts --tarball <path> --manifest <path>')
   }
-  const tarballPath = path.resolve(ROOT, tarballArg);
-  const manifestPath = path.resolve(ROOT, manifestArg);
-  if (!existsSync(tarballPath)) throw new Error(`Tarball not found: ${tarballPath}`);
-  if (!existsSync(manifestPath)) throw new Error(`Manifest not found: ${manifestPath}`);
+  const tarballPath = path.resolve(ROOT, tarballArg)
+  const manifestPath = path.resolve(ROOT, manifestArg)
+  if (!existsSync(tarballPath)) throw new Error(`Tarball not found: ${tarballPath}`)
+  if (!existsSync(manifestPath)) throw new Error(`Manifest not found: ${manifestPath}`)
 
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as CandidateManifest;
-  const verifiedSha256 = createHash("sha256").update(readFileSync(tarballPath)).digest("hex");
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as CandidateManifest
+  const verifiedSha256 = createHash('sha256').update(readFileSync(tarballPath)).digest('hex')
   if (verifiedSha256 !== manifest.sha256) {
-    throw new Error(`Tarball SHA-256 mismatch: expected ${manifest.sha256}, computed ${verifiedSha256}`);
+    throw new Error(
+      `Tarball SHA-256 mismatch: expected ${manifest.sha256}, computed ${verifiedSha256}`,
+    )
   }
   if (path.basename(tarballPath) !== manifest.tarballFile) {
     throw new Error(
       `Tarball filename mismatch: manifest expects ${manifest.tarballFile}, got ${path.basename(tarballPath)}`,
-    );
+    )
   }
 
   const pkgManifest = JSON.parse(
-    readFileSync(path.join(ROOT, "packages/workbench/package.json"), "utf8"),
-  ) as { readonly name: string; readonly version: string };
-  if (manifest.packageName !== pkgManifest.name || manifest.packageVersion !== pkgManifest.version) {
+    readFileSync(path.join(ROOT, 'packages/workbench/package.json'), 'utf8'),
+  ) as { readonly name: string; readonly version: string }
+  if (
+    manifest.packageName !== pkgManifest.name ||
+    manifest.packageVersion !== pkgManifest.version
+  ) {
     throw new Error(
       `Manifest package ${manifest.packageName}@${manifest.packageVersion} mismatches packages/workbench/package.json (${pkgManifest.name}@${pkgManifest.version})`,
-    );
+    )
   }
 
   if (!manifest.dirty) {
-    const headCommit = run("git", ["rev-parse", "HEAD"], ROOT);
-    const headTree = run("git", ["rev-parse", "HEAD^{tree}"], ROOT);
+    const headCommit = run('git', ['rev-parse', 'HEAD'], ROOT)
+    const headTree = run('git', ['rev-parse', 'HEAD^{tree}'], ROOT)
     if (manifest.gitCommit !== headCommit || manifest.gitTree !== headTree) {
       throw new Error(
         `Clean manifest git metadata (${manifest.gitCommit}/${manifest.gitTree}) mismatches HEAD (${headCommit}/${headTree})`,
-      );
+      )
     }
   }
 
-  const listing = run("tar", ["-tzf", tarballPath], path.dirname(tarballPath)).split("\n");
+  const listing = run('tar', ['-tzf', tarballPath], path.dirname(tarballPath)).split('\n')
   for (const required of [
-    "package/LICENSE",
-    "package/NOTICE",
-    "package/THIRD_PARTY_NOTICES.txt",
-    "package/package.json",
+    'package/LICENSE',
+    'package/NOTICE',
+    'package/THIRD_PARTY_NOTICES.txt',
+    'package/package.json',
   ]) {
     if (!listing.includes(required)) {
-      throw new Error(`Tarball missing required file ${required}`);
+      throw new Error(`Tarball missing required file ${required}`)
     }
   }
-  if (listing.some((file) => /node_modules\/(?:react|@base-ui\/react|@singapore-editor)\b/.test(file))) {
-    throw new Error("Tarball unexpectedly bundled react, @base-ui/react, or @singapore-editor");
+  if (
+    listing.some((file) => /node_modules\/(?:react|@base-ui\/react|@singapore-editor)\b/.test(file))
+  ) {
+    throw new Error('Tarball unexpectedly bundled react, @base-ui/react, or @singapore-editor')
   }
 
   return {
     tarballPath,
     manifest,
     verifiedSha256,
-  };
+  }
 }
 
 function scanRelativeSpecifiers(filePath: string): readonly string[] {
-  const source = readFileSync(filePath, "utf8");
-  const matches: string[] = [];
-  const re = /(?:from|import)\s*(?:\(\s*)?["'](\.[^"']+)["']/g;
-  let match = re.exec(source);
+  const source = readFileSync(filePath, 'utf8')
+  const matches: string[] = []
+  const re = /(?:from|import)\s*(?:\(\s*)?["'](\.[^"']+)["']/g
+  let match = re.exec(source)
   while (match) {
-    if (match[1]) matches.push(match[1]);
-    match = re.exec(source);
+    if (match[1]) matches.push(match[1])
+    match = re.exec(source)
   }
-  return matches;
+  return matches
 }
 
 function resolveRelativeTarget(current: string, spec: string, isDts: boolean): string {
-  const resolvedBase = path.resolve(path.dirname(current), spec);
-  if (isDts) return resolvedBase.replace(/\.js$/, ".d.ts");
-  return existsSync(resolvedBase) ? resolvedBase : `${resolvedBase}.js`;
+  const resolvedBase = path.resolve(path.dirname(current), spec)
+  if (isDts) return resolvedBase.replace(/\.js$/, '.d.ts')
+  return existsSync(resolvedBase) ? resolvedBase : `${resolvedBase}.js`
+}
+
+function enqueuePortableSpecifiers(
+  distDir: string,
+  current: string,
+  isDts: boolean,
+  queue: string[],
+): void {
+  for (const spec of scanRelativeSpecifiers(current)) {
+    if (spec.endsWith('.css')) {
+      throw new Error(
+        `Portable tree/model graph unexpectedly imported CSS: ${spec} from ${current}`,
+      )
+    }
+    const target = resolveRelativeTarget(current, spec, isDts)
+    const relFromDist = path.relative(distDir, target).replaceAll(path.sep, '/')
+    if (relFromDist === 'core/index.js' || relFromDist === 'core/index.d.ts') {
+      throw new Error(`Portable tree/model graph must not reach ${relFromDist} (from ${current})`)
+    }
+    if (existsSync(target)) queue.push(target)
+  }
 }
 
 function verifyTransitiveTreeModelPortability(pkgRoot: string): void {
-  const distDir = path.join(pkgRoot, "dist");
+  const distDir = path.join(pkgRoot, 'dist')
   const checkGraph = (entryRel: string, isDts: boolean): void => {
-    const visited = new Set<string>();
-    const queue = [path.join(distDir, entryRel)];
+    const visited = new Set<string>()
+    const queue = [path.join(distDir, entryRel)]
     while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (visited.has(current)) continue;
-      visited.add(current);
-      const specs = scanRelativeSpecifiers(current);
-      for (const spec of specs) {
-        if (spec.endsWith(".css")) {
-          throw new Error(`Portable tree/model graph unexpectedly imported CSS: ${spec} from ${current}`);
-        }
-        const target = resolveRelativeTarget(current, spec, isDts);
-        const relFromDist = path.relative(distDir, target).replaceAll(path.sep, "/");
-        if (relFromDist === "core/index.js" || relFromDist === "core/index.d.ts") {
-          throw new Error(`Portable tree/model graph must not reach ${relFromDist} (from ${current})`);
-        }
-        if (existsSync(target)) queue.push(target);
-      }
-      const source = readFileSync(current, "utf8");
+      const current = queue.shift()!
+      if (visited.has(current)) continue
+      visited.add(current)
+      enqueuePortableSpecifiers(distDir, current, isDts, queue)
+      const source = readFileSync(current, 'utf8')
       if (/\bfrom\s+["']react(?:\/[^"']*)?["']/.test(source)) {
-        throw new Error(`Portable tree/model graph must not reference react: ${current}`);
+        throw new Error(`Portable tree/model graph must not reference react: ${current}`)
       }
     }
-  };
-  checkGraph("tree/model.js", false);
-  checkGraph("tree/model.d.ts", true);
+  }
+  checkGraph('tree/model.js', false)
+  checkGraph('tree/model.d.ts', true)
+}
+
+function assertNoHeadlessRuntimeSpecs(entry: string, specs: ReadonlySet<string>): void {
+  for (const spec of specs) {
+    if (
+      spec === 'react' ||
+      spec.startsWith('react/') ||
+      spec.endsWith('.css') ||
+      spec.startsWith('@tanstack/')
+    ) {
+      throw new Error(`Headless entry ${entry} must not import ${spec}`)
+    }
+  }
+}
+
+function assertExternalizedSpecs(
+  entry: string,
+  specs: ReadonlySet<string>,
+  mustContain: readonly string[],
+): void {
+  const specList = Array.from(specs)
+  for (const expected of mustContain) {
+    const ok = specList.some((s) => s === expected || s.startsWith(`${expected}/`))
+    if (!ok) {
+      throw new Error(
+        `Entry ${entry} must keep ${expected} externalized (got: ${specList.join(', ')})`,
+      )
+    }
+  }
+}
+
+function assertNoOptionalSurfaceSpecs(entry: string, specs: ReadonlySet<string>): void {
+  for (const spec of specs) {
+    if (
+      spec === 'ghostty-webgpu' ||
+      spec.startsWith('ghostty-webgpu/') ||
+      spec.startsWith('@singapore-editor/') ||
+      spec.startsWith('@dnd-kit/')
+    ) {
+      throw new Error(`${entry} must not import ${spec}`)
+    }
+  }
 }
 
 function verifyDistExternalImports(pkgRoot: string): void {
-  const { dependencies, peerDependencies } = readPackage(pkgRoot).manifest;
-  const declared = Object.assign({}, dependencies, peerDependencies);
-  const graph = readChunkGraph(path.join(pkgRoot, "dist"));
+  const { dependencies, peerDependencies } = readPackage(pkgRoot).manifest
+  const declared = Object.assign({}, dependencies, peerDependencies)
+  const graph = readChunkGraph(path.join(pkgRoot, 'dist'))
 
   const collectTransitiveSpecs = (entry: string): Set<string> => {
-    const specs = new Set(graph(entry).flatMap((chunk) => Array.from(chunk.specifiers)));
+    const specs = new Set(graph(entry).flatMap((chunk) => Array.from(chunk.specifiers)))
     for (const spec of specs) {
-      if (spec.startsWith(".")) continue;
-      const [scope, name] = spec.split("/");
-      const pkg = spec.startsWith("@") ? `${scope}/${name}` : scope;
+      if (spec.startsWith('.')) continue
+      const [scope, name] = spec.split('/')
+      const pkg = spec.startsWith('@') ? `${scope}/${name}` : scope
       if (!pkg || !Object.hasOwn(declared, pkg)) {
-        throw new Error(`${entry} imports undeclared dependency ${spec}`);
+        throw new Error(`${entry} imports undeclared dependency ${spec}`)
       }
     }
-    return specs;
-  };
+    return specs
+  }
 
-  for (const headless of ["core/index.js", "tokens/index.js", "icons/core.js", "tree/model.js"]) {
-    const specs = collectTransitiveSpecs(headless);
-    for (const spec of specs) {
-      if (
-        spec === "react" ||
-        spec.startsWith("react/") ||
-        spec.endsWith(".css") ||
-        spec.startsWith("@tanstack/")
-      ) {
-        throw new Error(`Headless entry ${headless} must not import ${spec}`);
-      }
-    }
+  for (const headless of ['core/index.js', 'tokens/index.js', 'icons/core.js', 'tree/model.js']) {
+    assertNoHeadlessRuntimeSpecs(headless, collectTransitiveSpecs(headless))
   }
 
   for (const [entry, mustContain] of [
-    ["index.js", ["react", "@base-ui/react"]],
-    ["icons/index.js", ["react"]],
-    ["tree/index.js", ["react"]],
-    ["preview/index.js", ["react"]],
-    ["terminal/index.js", ["react", "ghostty-webgpu", "ghostty-webgpu/hotkeys"]],
-    ["editor/index.js", ["react", "@singapore-editor/core", "@singapore-editor/dom"]],
-    ["editor/groups/index.js", ["react", "@dnd-kit/core", "@dnd-kit/sortable"]],
-    ["editor/lsp/index.js", ["react"]],
-    ["editor/composer/index.js", ["react", "@singapore-editor/highlighting", "@singapore-editor/markdown"]],
-    ["editor/diff/index.js", ["react", "@singapore-editor/diff"]],
+    ['index.js', ['react', '@base-ui/react']],
+    ['icons/index.js', ['react']],
+    ['tree/index.js', ['react']],
+    ['preview/index.js', ['react']],
+    ['terminal/index.js', ['react', 'ghostty-webgpu', 'ghostty-webgpu/hotkeys']],
+    ['editor/index.js', ['react', '@singapore-editor/core', '@singapore-editor/dom']],
+    ['editor/groups/index.js', ['react', '@dnd-kit/core', '@dnd-kit/sortable']],
+    ['editor/lsp/index.js', ['react']],
+    [
+      'editor/composer/index.js',
+      ['react', '@singapore-editor/highlighting', '@singapore-editor/markdown'],
+    ],
+    ['editor/diff/index.js', ['react', '@singapore-editor/diff']],
   ] as const) {
-    const specs = collectTransitiveSpecs(entry);
-    for (const expected of mustContain) {
-      const ok = Array.from(specs).some((s) => s === expected || s.startsWith(`${expected}/`));
-      if (!ok) {
-        throw new Error(
-          `Entry ${entry} must keep ${expected} externalized (got: ${Array.from(specs).join(", ")})`,
-        );
-      }
-    }
+    assertExternalizedSpecs(entry, collectTransitiveSpecs(entry), mustContain)
   }
 
-  for (const nonTermEntry of ["index.js", "tree/index.js", "preview/index.js"]) {
-    const specs = collectTransitiveSpecs(nonTermEntry);
-    for (const spec of specs) {
-      if (
-        spec === "ghostty-webgpu" ||
-        spec.startsWith("ghostty-webgpu/") ||
-        spec.startsWith("@singapore-editor/") ||
-        spec.startsWith("@dnd-kit/")
-      ) {
-        throw new Error(`${nonTermEntry} must not import ${spec}`);
-      }
-    }
+  for (const nonTermEntry of ['index.js', 'tree/index.js', 'preview/index.js']) {
+    assertNoOptionalSurfaceSpecs(nonTermEntry, collectTransitiveSpecs(nonTermEntry))
   }
 
-  const editor = graph("editor/index.js");
+  const editor = graph('editor/index.js')
   if (
     !editor.some(
       ({ sources, specifiers }) =>
-        sources.some((source) => source.endsWith("/editor/code-editor.tsx")) &&
-        specifiers.has("react/compiler-runtime"),
+        sources.some((source) => source.endsWith('/editor/code-editor.tsx')) &&
+        specifiers.has('react/compiler-runtime'),
     )
   ) {
-    throw new Error("Packed CodeEditor chunk is missing React Compiler output");
+    throw new Error('Packed CodeEditor chunk is missing React Compiler output')
   }
-  const editorSpecs = collectTransitiveSpecs("editor/index.js");
+  const editorSpecs = collectTransitiveSpecs('editor/index.js')
   for (const forbidden of [
-    "@dnd-kit/core",
-    "@singapore-editor/diff",
-    "@singapore-editor/markdown",
-    "@singapore-editor/lsp",
+    '@dnd-kit/core',
+    '@singapore-editor/diff',
+    '@singapore-editor/markdown',
+    '@singapore-editor/lsp',
   ]) {
-    if (Array.from(editorSpecs).some((spec) => spec === forbidden || spec.startsWith(`${forbidden}/`))) {
-      throw new Error(`editor/index.js must not reach optional subpath dependency ${forbidden}`);
+    if (
+      Array.from(editorSpecs).some((spec) => spec === forbidden || spec.startsWith(`${forbidden}/`))
+    ) {
+      throw new Error(`editor/index.js must not reach optional subpath dependency ${forbidden}`)
     }
   }
 }
 
 function packageFloor(name: string, range: string): string {
-  const match = range.match(/^\^?(\d+\.\d+\.\d+)$/);
-  if (!match?.[1]) throw new Error(`Expected an exact version or caret floor for ${name}: ${range}`);
-  return match[1];
+  const match = range.match(/^\^?(\d+\.\d+\.\d+)$/)
+  if (!match?.[1]) throw new Error(`Expected an exact version or caret floor for ${name}: ${range}`)
+  return match[1]
 }
 
 function verifyDomFreeImports(cwd: string, entries: readonly string[]): void {
-  const script = path.join(cwd, "import-without-dom.ts");
+  const script = path.join(cwd, 'import-without-dom.ts')
   writeFileSync(
     script,
     `
@@ -275,8 +352,8 @@ for (const entry of ${JSON.stringify(entries)}) {
   assertNoDom();
 }
 `,
-  );
-  run("bun", [script], cwd);
+  )
+  run('bun', [script], cwd)
 }
 
 function runTsc(
@@ -286,37 +363,37 @@ function runTsc(
   entryFiles: Readonly<Record<string, string>>,
 ): void {
   for (const [name, content] of Object.entries(entryFiles)) {
-    writeFileSync(path.join(cwd, name), content);
+    writeFileSync(path.join(cwd, name), content)
   }
-  const tsconfigPath = path.join(cwd, tsconfigName);
-  writeFileSync(tsconfigPath, JSON.stringify(config, null, 2));
-  const tscBin = path.join(ROOT, "node_modules/.bin/tsc");
-  run(tscBin, ["-p", tsconfigPath, "--noEmit"], cwd);
+  const tsconfigPath = path.join(cwd, tsconfigName)
+  writeFileSync(tsconfigPath, JSON.stringify(config, null, 2))
+  const tscBin = path.join(ROOT, 'node_modules/.bin/tsc')
+  run(tscBin, ['-p', tsconfigPath, '--noEmit'], cwd)
 }
 
-const { tarballPath, manifest, verifiedSha256 } = validateArgsAndManifest();
+const { tarballPath, manifest, verifiedSha256 } = validateArgsAndManifest()
 
-const rootManifest = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
-  readonly workspaces: { readonly catalog: Readonly<Record<string, string>> };
-  readonly devDependencies: Readonly<Record<string, string>>;
-};
-const catalog = rootManifest.workspaces.catalog;
+const rootManifest = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+  readonly workspaces: { readonly catalog: Readonly<Record<string, string>> }
+  readonly devDependencies: Readonly<Record<string, string>>
+}
+const catalog = rootManifest.workspaces.catalog
 const catalogPin = (name: string): string => {
-  const version = catalog[name] ?? rootManifest.devDependencies[name];
-  if (!version) throw new Error(`Missing root catalog pin for ${name}`);
-  return version;
-};
+  const version = catalog[name] ?? rootManifest.devDependencies[name]
+  if (!version) throw new Error(`Missing root catalog pin for ${name}`)
+  return version
+}
 
 // Installed here on the real network; `pack-check-browser.ts` mounts them later under loopback.
-const fixturesDir = createPackFixturesDir();
-const tempRoot = fixturesDir;
-const standaloneDir = path.join(tempRoot, "fixture-standalone");
-const minReactDir = path.join(tempRoot, "fixture-min-react");
-const iconsOnlyDir = path.join(tempRoot, "fixture-icons-only");
-const bareEditorDir = path.join(tempRoot, "fixture-bare-editor");
-const composerOnlyDir = path.join(tempRoot, "fixture-composer-only");
-const fullPeerDir = path.join(tempRoot, "fixture-full-peers");
-const fullRuntimeDir = path.join(tempRoot, "fixture-full-runtime");
+const fixturesDir = createPackFixturesDir()
+const tempRoot = fixturesDir
+const standaloneDir = path.join(tempRoot, 'fixture-standalone')
+const minReactDir = path.join(tempRoot, 'fixture-min-react')
+const iconsOnlyDir = path.join(tempRoot, 'fixture-icons-only')
+const bareEditorDir = path.join(tempRoot, 'fixture-bare-editor')
+const composerOnlyDir = path.join(tempRoot, 'fixture-composer-only')
+const fullPeerDir = path.join(tempRoot, 'fixture-full-peers')
+const fullRuntimeDir = path.join(tempRoot, 'fixture-full-runtime')
 for (const dir of [
   standaloneDir,
   minReactDir,
@@ -326,54 +403,50 @@ for (const dir of [
   fullPeerDir,
   fullRuntimeDir,
 ]) {
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true })
 }
 
 try {
   // Fixture A: Standalone React-free, DOM-free, notice-file, createRequire().resolve(), Node + Bun import
   writeFileSync(
-    path.join(standaloneDir, "package.json"),
+    path.join(standaloneDir, 'package.json'),
     JSON.stringify(
       {
-        name: "pack-consumer-standalone",
+        name: 'pack-consumer-standalone',
         private: true,
-        type: "module",
-        dependencies: { "@shaulavo/workbench": `file:${tarballPath}` },
+        type: 'module',
+        dependencies: { '@shaulavo/workbench': `file:${tarballPath}` },
       },
       null,
       2,
     ),
-  );
-  run("bun", ["install", "--linker=isolated"], standaloneDir);
+  )
+  run('bun', ['install', '--linker=isolated'], standaloneDir)
 
-  const standaloneNm = path.join(standaloneDir, "node_modules");
-  for (const forbidden of [
-    "react",
-    "react-dom",
-    "@base-ui/react",
-    "ghostty-webgpu",
-    "@singapore-editor/core",
-    "@dnd-kit/core",
-    "@tanstack/react-virtual",
-  ]) {
-    if (findPhysicalPackageDirs(standaloneNm, forbidden).size !== 0) {
-      throw new Error(`Standalone fixture unexpectedly installed ${forbidden}`);
-    }
-  }
-  if (findPhysicalPackageDirs(standaloneNm, "@shaulavo/hotkeys").size !== 1) {
-    throw new Error("Expected 1 deduplicated @shaulavo/hotkeys in standalone fixture");
+  const standaloneNm = path.join(standaloneDir, 'node_modules')
+  assertAbsentPackages(standaloneNm, 'Standalone fixture', [
+    'react',
+    'react-dom',
+    '@base-ui/react',
+    'ghostty-webgpu',
+    '@singapore-editor/core',
+    '@dnd-kit/core',
+    '@tanstack/react-virtual',
+  ])
+  if (findPhysicalPackageDirs(standaloneNm, '@shaulavo/hotkeys').size !== 1) {
+    throw new Error('Expected 1 deduplicated @shaulavo/hotkeys in standalone fixture')
   }
 
-  const installedPkgRoot = realpathSync(path.join(standaloneNm, "@shaulavo/workbench"));
-  verifyPackedNotices(installedPkgRoot);
-  verifyDependencyLicenses(installedPkgRoot);
-  const declaredPeers = readPackage(installedPkgRoot).manifest.peerDependencies ?? {};
+  const installedPkgRoot = realpathSync(path.join(standaloneNm, '@shaulavo/workbench'))
+  verifyPackedNotices(installedPkgRoot)
+  verifyDependencyLicenses(installedPkgRoot)
+  const declaredPeers = readPackage(installedPkgRoot).manifest.peerDependencies ?? {}
   const peerFloor = Object.fromEntries(
     Object.entries(declaredPeers).map(([name, range]) => [name, packageFloor(name, range)]),
-  );
+  )
 
-  verifyTransitiveTreeModelPortability(installedPkgRoot);
-  verifyDistExternalImports(installedPkgRoot);
+  verifyTransitiveTreeModelPortability(installedPkgRoot)
+  verifyDistExternalImports(installedPkgRoot)
 
   // Resolver-only createRequire().resolve() + CSS exports + Node & Bun ESM imports
   const headlessRuntimeCheck = `
@@ -398,9 +471,9 @@ for (const css of ${JSON.stringify(REQUIRED_CSS_EXPORTS)}) {
 if (!existsSync(req.resolve("@shaulavo/workbench/THIRD_PARTY_NOTICES.txt"))) {
   throw new Error("Missing THIRD_PARTY_NOTICES.txt export");
 }
-`;
-  run("node", ["--input-type=module", "-e", headlessRuntimeCheck], standaloneDir);
-  run("bun", ["-e", headlessRuntimeCheck], standaloneDir);
+`
+  run('node', ['--input-type=module', '-e', headlessRuntimeCheck], standaloneDir)
+  run('bun', ['-e', headlessRuntimeCheck], standaloneDir)
 
   // Gate 2a: DOM-free portable .d.ts (Bundler AND strict NodeNext, lib: ["ES2024"], types: [])
   const domFreeCheckCode = `
@@ -444,10 +517,10 @@ export const portableValues = [
   FILE_ICON_RULES,
   resolveFileIconName,
 ];
-`;
+`
   for (const [name, mod, res] of [
-    ["tsconfig.domfree.bundler.json", "ESNext", "bundler"],
-    ["tsconfig.domfree.nodenext.json", "NodeNext", "NodeNext"],
+    ['tsconfig.domfree.bundler.json', 'ESNext', 'bundler'],
+    ['tsconfig.domfree.nodenext.json', 'NodeNext', 'NodeNext'],
   ] as const) {
     runTsc(
       standaloneDir,
@@ -457,15 +530,15 @@ export const portableValues = [
           strict: true,
           skipLibCheck: false,
           noEmit: true,
-          lib: ["ES2024"],
+          lib: ['ES2024'],
           types: [],
           module: mod,
           moduleResolution: res,
         },
-        include: ["check-domfree.ts"],
+        include: ['check-domfree.ts'],
       },
-      { "check-domfree.ts": domFreeCheckCode },
-    );
+      { 'check-domfree.ts': domFreeCheckCode },
+    )
   }
 
   // Gate 2b: React-free DOM-typed check (Bundler AND strict NodeNext, zero React installed)
@@ -498,10 +571,10 @@ export const coreDomValues = [
   observeWorkbenchTheme,
   resolveColorScheme,
 ];
-`;
+`
   for (const [name, mod, res] of [
-    ["tsconfig.core.bundler.json", "ESNext", "bundler"],
-    ["tsconfig.core.nodenext.json", "NodeNext", "NodeNext"],
+    ['tsconfig.core.bundler.json', 'ESNext', 'bundler'],
+    ['tsconfig.core.nodenext.json', 'NodeNext', 'NodeNext'],
   ] as const) {
     runTsc(
       standaloneDir,
@@ -511,65 +584,68 @@ export const coreDomValues = [
           strict: true,
           skipLibCheck: false,
           noEmit: true,
-          lib: ["ESNext", "DOM", "DOM.Iterable"],
+          lib: ['ESNext', 'DOM', 'DOM.Iterable'],
           types: [],
           module: mod,
           moduleResolution: res,
         },
-        include: ["check-core-dom.ts"],
+        include: ['check-core-dom.ts'],
       },
-      { "check-core-dom.ts": reactFreeDomCode },
-    );
+      { 'check-core-dom.ts': reactFreeDomCode },
+    )
   }
 
   // Fixture B: Minimum-peer React root check (zero @tanstack/react-virtual, zero ghostty/singapore/dnd-kit)
   writeFileSync(
-    path.join(minReactDir, "package.json"),
+    path.join(minReactDir, 'package.json'),
     JSON.stringify(
       {
-        name: "pack-consumer-min-react",
+        name: 'pack-consumer-min-react',
         private: true,
-        type: "module",
+        type: 'module',
         dependencies: {
-          "@shaulavo/workbench": `file:${tarballPath}`,
-          "@base-ui/react": catalogPin("@base-ui/react"),
-          react: catalogPin("react"),
-          "react-dom": catalogPin("react-dom"),
+          '@shaulavo/workbench': `file:${tarballPath}`,
+          '@base-ui/react': catalogPin('@base-ui/react'),
+          react: catalogPin('react'),
+          'react-dom': catalogPin('react-dom'),
         },
         devDependencies: {
-          "@types/react": catalogPin("@types/react"),
-          "@types/react-dom": catalogPin("@types/react-dom"),
-          "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
-          typescript: catalogPin("typescript"),
-          vite: catalogPin("vite"),
+          '@types/react': catalogPin('@types/react'),
+          '@types/react-dom': catalogPin('@types/react-dom'),
+          '@vitejs/plugin-react': catalogPin('@vitejs/plugin-react'),
+          typescript: catalogPin('typescript'),
+          vite: catalogPin('vite'),
         },
       },
       null,
       2,
     ),
-  );
-  run("bun", ["install", "--linker=isolated"], minReactDir);
-  if (findPhysicalPackageDirs(path.join(minReactDir, "node_modules"), "@tanstack/react-virtual").size !== 0) {
-    throw new Error("Minimum-peer React fixture unexpectedly installed @tanstack/react-virtual");
+  )
+  run('bun', ['install', '--linker=isolated'], minReactDir)
+  if (
+    findPhysicalPackageDirs(path.join(minReactDir, 'node_modules'), '@tanstack/react-virtual')
+      .size !== 0
+  ) {
+    throw new Error('Minimum-peer React fixture unexpectedly installed @tanstack/react-virtual')
   }
   runTsc(
     minReactDir,
-    "tsconfig.min-react.json",
+    'tsconfig.min-react.json',
     {
       compilerOptions: {
         strict: true,
         skipLibCheck: false,
         noEmit: true,
-        jsx: "react-jsx",
-        lib: ["ESNext", "DOM", "DOM.Iterable"],
-        types: ["vite/client"],
-        module: "ESNext",
-        moduleResolution: "bundler",
+        jsx: 'react-jsx',
+        lib: ['ESNext', 'DOM', 'DOM.Iterable'],
+        types: ['vite/client'],
+        module: 'ESNext',
+        moduleResolution: 'bundler',
       },
-      include: ["check-min-react.tsx"],
+      include: ['check-min-react.tsx'],
     },
     {
-      "check-min-react.tsx": `
+      'check-min-react.tsx': `
 import { useRef } from "react";
 import {
   VirtualList,
@@ -607,217 +683,201 @@ export function MinReactCheck(props: {
 }
 `,
     },
-  );
+  )
 
   // Fixture B2: Icons-only zero-@base-ui/react fixture
   writeFileSync(
-    path.join(iconsOnlyDir, "package.json"),
+    path.join(iconsOnlyDir, 'package.json'),
     JSON.stringify(
       {
-        name: "pack-consumer-icons-only",
+        name: 'pack-consumer-icons-only',
         private: true,
-        type: "module",
+        type: 'module',
         dependencies: {
-          "@shaulavo/workbench": `file:${tarballPath}`,
-          react: catalogPin("react"),
-          "react-dom": catalogPin("react-dom"),
+          '@shaulavo/workbench': `file:${tarballPath}`,
+          react: catalogPin('react'),
+          'react-dom': catalogPin('react-dom'),
         },
         devDependencies: {
-          "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
-          vite: catalogPin("vite"),
+          '@vitejs/plugin-react': catalogPin('@vitejs/plugin-react'),
+          vite: catalogPin('vite'),
         },
       },
       null,
       2,
     ),
-  );
-  run("bun", ["install", "--linker=isolated"], iconsOnlyDir);
-  if (findPhysicalPackageDirs(path.join(iconsOnlyDir, "node_modules"), "@base-ui/react").size !== 0) {
-    throw new Error("Icons-only fixture unexpectedly installed @base-ui/react");
+  )
+  run('bun', ['install', '--linker=isolated'], iconsOnlyDir)
+  if (
+    findPhysicalPackageDirs(path.join(iconsOnlyDir, 'node_modules'), '@base-ui/react').size !== 0
+  ) {
+    throw new Error('Icons-only fixture unexpectedly installed @base-ui/react')
   }
 
   // Fixture C: Bare editor without optional groups, diff, markdown, or LSP peers
   writeFileSync(
-    path.join(bareEditorDir, "package.json"),
+    path.join(bareEditorDir, 'package.json'),
     JSON.stringify(
       {
-        name: "pack-consumer-bare-editor",
+        name: 'pack-consumer-bare-editor',
         private: true,
-        type: "module",
+        type: 'module',
         dependencies: {
-          "@shaulavo/workbench": `file:${tarballPath}`,
-          "@base-ui/react": catalogPin("@base-ui/react"),
-          "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
-          "@singapore-editor/core": catalogPin("@singapore-editor/core"),
-          "@singapore-editor/dom": catalogPin("@singapore-editor/dom"),
-          "@singapore-editor/find": catalogPin("@singapore-editor/find"),
-          "@singapore-editor/gutters": catalogPin("@singapore-editor/gutters"),
-          "@singapore-editor/highlighting": catalogPin("@singapore-editor/highlighting"),
-          "@singapore-editor/react": catalogPin("@singapore-editor/react"),
-          react: catalogPin("react"),
-          "react-dom": catalogPin("react-dom"),
+          '@shaulavo/workbench': `file:${tarballPath}`,
+          '@base-ui/react': catalogPin('@base-ui/react'),
+          '@shaulavo/hotkeys': catalogPin('@shaulavo/hotkeys'),
+          '@singapore-editor/core': catalogPin('@singapore-editor/core'),
+          '@singapore-editor/dom': catalogPin('@singapore-editor/dom'),
+          '@singapore-editor/find': catalogPin('@singapore-editor/find'),
+          '@singapore-editor/gutters': catalogPin('@singapore-editor/gutters'),
+          '@singapore-editor/highlighting': catalogPin('@singapore-editor/highlighting'),
+          '@singapore-editor/react': catalogPin('@singapore-editor/react'),
+          react: catalogPin('react'),
+          'react-dom': catalogPin('react-dom'),
         },
         devDependencies: {
-          "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
-          vite: catalogPin("vite"),
+          '@vitejs/plugin-react': catalogPin('@vitejs/plugin-react'),
+          vite: catalogPin('vite'),
         },
       },
       null,
       2,
     ),
-  );
-  run("bun", ["install", "--linker=isolated"], bareEditorDir);
-  for (const absent of [
-    "@dnd-kit/core",
-    "@dnd-kit/sortable",
-    "@dnd-kit/utilities",
-    "@singapore-editor/lsp",
-    "@singapore-editor/markdown",
-    "ghostty-webgpu",
-  ]) {
-    if (findPhysicalPackageDirs(path.join(bareEditorDir, "node_modules"), absent).size !== 0) {
-      throw new Error(`Bare editor fixture unexpectedly installed ${absent}`);
-    }
-  }
-  if (existsSync(path.join(bareEditorDir, "node_modules/@singapore-editor/diff"))) {
-    throw new Error("Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level");
+  )
+  run('bun', ['install', '--linker=isolated'], bareEditorDir)
+  assertAbsentPackages(path.join(bareEditorDir, 'node_modules'), 'Bare editor fixture', [
+    '@dnd-kit/core',
+    '@dnd-kit/sortable',
+    '@dnd-kit/utilities',
+    '@singapore-editor/lsp',
+    '@singapore-editor/markdown',
+    'ghostty-webgpu',
+  ])
+  if (existsSync(path.join(bareEditorDir, 'node_modules/@singapore-editor/diff'))) {
+    throw new Error('Bare editor fixture unexpectedly exposed @singapore-editor/diff at top level')
   }
 
   // Fixture C2: Composer-only minimal peers at the declared peer floor (no UI/diff/LSP/terminal peers)
   writeFileSync(
-    path.join(composerOnlyDir, "package.json"),
+    path.join(composerOnlyDir, 'package.json'),
     JSON.stringify(
       {
-        name: "pack-consumer-composer-only",
+        name: 'pack-consumer-composer-only',
         private: true,
-        type: "module",
+        type: 'module',
         dependencies: {
-          "@shaulavo/workbench": `file:${tarballPath}`,
-          "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
-          "@singapore-editor/core": peerFloor["@singapore-editor/core"],
-          "@singapore-editor/dom": peerFloor["@singapore-editor/dom"],
-          "@singapore-editor/highlighting": peerFloor["@singapore-editor/highlighting"],
-          "@singapore-editor/markdown": peerFloor["@singapore-editor/markdown"],
-          "@singapore-editor/react": peerFloor["@singapore-editor/react"],
+          '@shaulavo/workbench': `file:${tarballPath}`,
+          '@shaulavo/hotkeys': catalogPin('@shaulavo/hotkeys'),
+          '@singapore-editor/core': peerFloor['@singapore-editor/core'],
+          '@singapore-editor/dom': peerFloor['@singapore-editor/dom'],
+          '@singapore-editor/highlighting': peerFloor['@singapore-editor/highlighting'],
+          '@singapore-editor/markdown': peerFloor['@singapore-editor/markdown'],
+          '@singapore-editor/react': peerFloor['@singapore-editor/react'],
           react: peerFloor.react,
-          "react-dom": peerFloor["react-dom"],
+          'react-dom': peerFloor['react-dom'],
         },
         devDependencies: {
-          "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
-          vite: catalogPin("vite"),
+          '@vitejs/plugin-react': catalogPin('@vitejs/plugin-react'),
+          vite: catalogPin('vite'),
         },
       },
       null,
       2,
     ),
-  );
-  run("bun", ["install", "--linker=isolated"], composerOnlyDir);
-  for (const name of [
-    "@singapore-editor/core",
-    "@singapore-editor/highlighting",
-    "@singapore-editor/markdown",
-    "@singapore-editor/react",
-    "react",
-    "react-dom",
-  ] as const) {
-    const installed = readPackage(path.join(composerOnlyDir, "node_modules", name));
-    if (installed.manifest.version !== peerFloor[name]) {
-      throw new Error(
-        `Composer-only fixture expected ${name}@${peerFloor[name]}, got ${installed.manifest.version}`,
-      );
-    }
-  }
-  for (const absent of [
-    "@base-ui/react",
-    "@dnd-kit/core",
-    "@dnd-kit/sortable",
-    "@dnd-kit/utilities",
-    "@singapore-editor/find",
-    "@singapore-editor/gutters",
-    "@singapore-editor/lsp",
-    "@singapore-editor/plugin-ui",
-    "ghostty-webgpu",
-  ]) {
-    if (findPhysicalPackageDirs(path.join(composerOnlyDir, "node_modules"), absent).size !== 0) {
-      throw new Error(`Composer-only fixture unexpectedly installed ${absent}`);
-    }
-  }
-  if (existsSync(path.join(composerOnlyDir, "node_modules/@singapore-editor/diff"))) {
-    throw new Error("Composer-only fixture unexpectedly exposed @singapore-editor/diff at top level");
+  )
+  run('bun', ['install', '--linker=isolated'], composerOnlyDir)
+  const composerNodeModules = path.join(composerOnlyDir, 'node_modules')
+  assertInstalledVersions(composerNodeModules, 'Composer-only fixture', {
+    '@singapore-editor/core': peerFloor['@singapore-editor/core'],
+    '@singapore-editor/highlighting': peerFloor['@singapore-editor/highlighting'],
+    '@singapore-editor/markdown': peerFloor['@singapore-editor/markdown'],
+    '@singapore-editor/react': peerFloor['@singapore-editor/react'],
+    react: peerFloor.react,
+    'react-dom': peerFloor['react-dom'],
+  })
+  assertAbsentPackages(composerNodeModules, 'Composer-only fixture', [
+    '@base-ui/react',
+    '@dnd-kit/core',
+    '@dnd-kit/sortable',
+    '@dnd-kit/utilities',
+    '@singapore-editor/find',
+    '@singapore-editor/gutters',
+    '@singapore-editor/lsp',
+    '@singapore-editor/plugin-ui',
+    'ghostty-webgpu',
+  ])
+  if (existsSync(path.join(composerOnlyDir, 'node_modules/@singapore-editor/diff'))) {
+    throw new Error(
+      'Composer-only fixture unexpectedly exposed @singapore-editor/diff at top level',
+    )
   }
   // Fixture D: Full consumer at the declared peer floor, with Tailwind v4.
   const fullRuntimeManifest = {
-    name: "pack-consumer-full-peers",
+    name: 'pack-consumer-full-peers',
     private: true,
-    type: "module",
+    type: 'module',
     dependencies: {
-      "@shaulavo/workbench": `file:${tarballPath}`,
+      '@shaulavo/workbench': `file:${tarballPath}`,
       ...peerFloor,
-      "@shaulavo/hotkeys": catalogPin("@shaulavo/hotkeys"),
+      '@shaulavo/hotkeys': catalogPin('@shaulavo/hotkeys'),
     },
-  };
-  writeFileSync(path.join(fullRuntimeDir, "package.json"), JSON.stringify(fullRuntimeManifest, null, 2));
-  run("bun", ["install", "--linker=isolated"], fullRuntimeDir);
+  }
+  writeFileSync(
+    path.join(fullRuntimeDir, 'package.json'),
+    JSON.stringify(fullRuntimeManifest, null, 2),
+  )
+  run('bun', ['install', '--linker=isolated'], fullRuntimeDir)
   const dependencyCount = verifyDependencyLicenses(
-    path.join(fullRuntimeDir, "node_modules/@shaulavo/workbench"),
-  );
+    path.join(fullRuntimeDir, 'node_modules/@shaulavo/workbench'),
+  )
 
   writeFileSync(
-    path.join(fullPeerDir, "package.json"),
+    path.join(fullPeerDir, 'package.json'),
     JSON.stringify(
       {
         ...fullRuntimeManifest,
         devDependencies: {
-          "@tailwindcss/vite": catalogPin("@tailwindcss/vite"),
-          "@types/react": catalogPin("@types/react"),
-          "@types/react-dom": catalogPin("@types/react-dom"),
-          "@vitejs/plugin-react": catalogPin("@vitejs/plugin-react"),
-          tailwindcss: catalogPin("tailwindcss"),
-          typescript: catalogPin("typescript"),
-          vite: catalogPin("vite"),
+          '@tailwindcss/vite': catalogPin('@tailwindcss/vite'),
+          '@types/react': catalogPin('@types/react'),
+          '@types/react-dom': catalogPin('@types/react-dom'),
+          '@vitejs/plugin-react': catalogPin('@vitejs/plugin-react'),
+          tailwindcss: catalogPin('tailwindcss'),
+          typescript: catalogPin('typescript'),
+          vite: catalogPin('vite'),
         },
       },
       null,
       2,
     ),
-  );
-  run("bun", ["install", "--linker=isolated"], fullPeerDir);
-  const fullNodeModules = path.join(fullPeerDir, "node_modules");
+  )
+  run('bun', ['install', '--linker=isolated'], fullPeerDir)
+  const fullNodeModules = path.join(fullPeerDir, 'node_modules')
+  assertInstalledVersions(fullNodeModules, 'Full fixture', peerFloor)
+  assertSingletons(fullNodeModules, Object.keys(peerFloor).concat('@shaulavo/hotkeys'))
 
-  for (const [name, version] of Object.entries(peerFloor)) {
-    const installed = readPackage(path.join(fullNodeModules, name));
-    if (installed.manifest.version !== version) {
-      throw new Error(`Full fixture expected ${name}@${version}, got ${installed.manifest.version}`);
-    }
-  }
-  for (const singleton of Object.keys(peerFloor).concat("@shaulavo/hotkeys")) {
-    const copies = findPhysicalPackageDirs(fullNodeModules, singleton).size;
-    if (copies !== 1) throw new Error(`Expected 1 deduplicated ${singleton}, got ${copies}`);
-  }
-
-  verifyDomFreeImports(bareEditorDir, ["@shaulavo/workbench/editor"]);
-  verifyDomFreeImports(composerOnlyDir, ["@shaulavo/workbench/editor/composer"]);
-  verifyDomFreeImports(fullPeerDir, ALL_JS_SUBPATHS);
+  verifyDomFreeImports(bareEditorDir, ['@shaulavo/workbench/editor'])
+  verifyDomFreeImports(composerOnlyDir, ['@shaulavo/workbench/editor/composer'])
+  verifyDomFreeImports(fullPeerDir, ALL_JS_SUBPATHS)
 
   // Gate 2d: Full import inventory typecheck against the published entry points
   runTsc(
     fullPeerDir,
-    "tsconfig.inventory.json",
+    'tsconfig.inventory.json',
     {
       compilerOptions: {
         strict: true,
         skipLibCheck: false,
         noEmit: true,
-        jsx: "react-jsx",
-        lib: ["ESNext", "DOM", "DOM.Iterable"],
-        types: ["vite/client"],
-        module: "ESNext",
-        moduleResolution: "bundler",
+        jsx: 'react-jsx',
+        lib: ['ESNext', 'DOM', 'DOM.Iterable'],
+        types: ['vite/client'],
+        module: 'ESNext',
+        moduleResolution: 'bundler',
       },
-      include: ["check-inventory.tsx"],
+      include: ['check-inventory.tsx'],
     },
     {
-      "check-inventory.tsx": `
+      'check-inventory.tsx': `
 import {
   WorkbenchShell,
   DesktopSplitGrid,
@@ -1008,7 +1068,7 @@ export const allConsumerValues = [
 ];
 `,
     },
-  );
+  )
 
   const fixtures: PackedFixtures = {
     dirs: { minReactDir, iconsOnlyDir, bareEditorDir, composerOnlyDir, fullPeerDir },
@@ -1024,15 +1084,18 @@ export const allConsumerValues = [
       verifiedSha256,
       dirty: manifest.dirty,
     },
-  };
-  writeFileSync(path.join(fixturesDir, PACKED_FIXTURES_FILE), `${JSON.stringify(fixtures, null, 2)}\n`);
+  }
+  writeFileSync(
+    path.join(fixturesDir, PACKED_FIXTURES_FILE),
+    `${JSON.stringify(fixtures, null, 2)}\n`,
+  )
 
   console.error(
     `pack-check: ok (${manifest.packageName}@${manifest.packageVersion} sha256=${verifiedSha256.slice(0, 12)}: ${dependencyCount} dependency licenses + DOM-free imports + peer floors and singletons)`,
-  );
+  )
   // The only stdout line: the fixtures directory for `pack-check-browser.ts --fixtures`.
-  console.log(fixturesDir);
+  console.log(fixturesDir)
 } catch (error) {
-  removePackFixturesDir(fixturesDir);
-  throw error;
+  removePackFixturesDir(fixturesDir)
+  throw error
 }

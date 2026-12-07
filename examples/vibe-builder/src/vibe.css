@@ -40,7 +40,7 @@
     color: var(--wb-fg-muted);
   }
 
-  .vibe-agent-msg[data-role="assistant"] {
+  .vibe-agent-msg[data-role='assistant'] {
     color: var(--wb-fg);
   }
 }

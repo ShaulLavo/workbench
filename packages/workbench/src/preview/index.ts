@@ -1,6 +1,6 @@
-import "../styles/tokens.css";
-import "../styles/ui.css";
-import "../styles/preview.css";
+import '../styles/tokens.css'
+import '../styles/ui.css'
+import '../styles/preview.css'
 
 export {
   createBridgelessPreviewController,
@@ -9,11 +9,11 @@ export {
   normalizePreviewPath,
   type BridgelessPreviewControllerOptions,
   type PreviewBridgeControllerOptions,
-} from "./controllers";
+} from './controllers'
 export {
   DEFAULT_PREVIEW_SANDBOX,
   PreviewPane,
   type PreviewOpenInTabOptions,
   type PreviewPaneProps,
   type PreviewViewportPreset,
-} from "./preview-pane";
+} from './preview-pane'

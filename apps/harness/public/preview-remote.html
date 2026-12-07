@@ -28,12 +28,14 @@
   <body>
     <span class="badge">Remote bridge-less preview</span>
     <h1 id="remote-heading">Remote route: /</h1>
-    <a id="with-bridge" href="/preview-bridged.html?path=%2Fback-with-bridge">Open bridged document</a>
+    <a id="with-bridge" href="/preview-bridged.html?path=%2Fback-with-bridge"
+      >Open bridged document</a
+    >
     <script>
-      const params = new URLSearchParams(location.search);
-      const path = params.get("path") || "/";
-      document.getElementById("remote-heading").textContent = "Remote route: " + path;
-      document.title = "Remote " + path;
+      const params = new URLSearchParams(location.search)
+      const path = params.get('path') || '/'
+      document.getElementById('remote-heading').textContent = 'Remote route: ' + path
+      document.title = 'Remote ' + path
     </script>
   </body>
 </html>

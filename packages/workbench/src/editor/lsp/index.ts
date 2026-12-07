@@ -1,9 +1,13 @@
-import "../../styles/tokens.css";
-import "../../styles/icons.css";
-import "../../styles/ui.css";
-import "../../styles/editor.css";
+import '../../styles/tokens.css'
+import '../../styles/icons.css'
+import '../../styles/ui.css'
+import '../../styles/editor.css'
 
-export { createWorkbenchLspPlugin, type SingaporeLspAdapter, type WorkbenchLspPluginOptions } from "./bridge";
+export {
+  createWorkbenchLspPlugin,
+  type SingaporeLspAdapter,
+  type WorkbenchLspPluginOptions,
+} from './bridge'
 export {
   copyDiagnosticPeekClientRect,
   DiagnosticPeek,
@@ -14,4 +18,4 @@ export {
   type DiagnosticPeekPlacement,
   type DiagnosticPeekProps,
   type DiagnosticPeekRelatedInfo,
-} from "./diagnostic-peek";
+} from './diagnostic-peek'

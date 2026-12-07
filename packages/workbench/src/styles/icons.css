@@ -45,59 +45,59 @@
     vertical-align: middle;
   }
 
-  [data-wb-icon-hue="gray"] {
+  [data-wb-icon-hue='gray'] {
     color: var(--wb-icon-gray);
   }
-  [data-wb-icon-hue="red"] {
+  [data-wb-icon-hue='red'] {
     color: var(--wb-icon-red);
   }
-  [data-wb-icon-hue="vermilion"] {
+  [data-wb-icon-hue='vermilion'] {
     color: var(--wb-icon-vermilion);
   }
-  [data-wb-icon-hue="orange"] {
+  [data-wb-icon-hue='orange'] {
     color: var(--wb-icon-orange);
   }
-  [data-wb-icon-hue="yellow"] {
+  [data-wb-icon-hue='yellow'] {
     color: var(--wb-icon-yellow);
   }
-  [data-wb-icon-hue="green"] {
+  [data-wb-icon-hue='green'] {
     color: var(--wb-icon-green);
   }
-  [data-wb-icon-hue="mint"] {
+  [data-wb-icon-hue='mint'] {
     color: var(--wb-icon-mint);
   }
-  [data-wb-icon-hue="teal"] {
+  [data-wb-icon-hue='teal'] {
     color: var(--wb-icon-teal);
   }
-  [data-wb-icon-hue="cyan"] {
+  [data-wb-icon-hue='cyan'] {
     color: var(--wb-icon-cyan);
   }
-  [data-wb-icon-hue="blue"] {
+  [data-wb-icon-hue='blue'] {
     color: var(--wb-icon-blue);
   }
-  [data-wb-icon-hue="indigo"] {
+  [data-wb-icon-hue='indigo'] {
     color: var(--wb-icon-indigo);
   }
-  [data-wb-icon-hue="purple"] {
+  [data-wb-icon-hue='purple'] {
     color: var(--wb-icon-purple);
   }
-  [data-wb-icon-hue="pink"] {
+  [data-wb-icon-hue='pink'] {
     color: var(--wb-icon-pink);
   }
-  [data-wb-icon-hue="brown"] {
+  [data-wb-icon-hue='brown'] {
     color: var(--wb-icon-brown);
   }
-  [data-wb-icon-hue="mauve"] {
+  [data-wb-icon-hue='mauve'] {
     color: var(--wb-icon-mauve);
   }
 
-  [data-wb-icon-back="pink"] {
+  [data-wb-icon-back='pink'] {
     --wb-icon-back: var(--wb-icon-pink);
   }
-  [data-wb-icon-back="yellow"] {
+  [data-wb-icon-back='yellow'] {
     --wb-icon-back: var(--wb-icon-yellow);
   }
-  [data-wb-icon-back="cyan"] {
+  [data-wb-icon-back='cyan'] {
     --wb-icon-back: var(--wb-icon-cyan);
   }
 }

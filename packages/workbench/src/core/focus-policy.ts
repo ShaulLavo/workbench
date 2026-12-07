@@ -1,55 +1,61 @@
-export type ActivationOrigin = "mouse" | "keyboard" | "touch" | "pen" | "programmatic";
+export type ActivationOrigin = 'mouse' | 'keyboard' | 'touch' | 'pen' | 'programmatic'
 
-export type FocusPreference = "auto" | "always" | "never";
+export type FocusPreference = 'auto' | 'always' | 'never'
 
 export interface ActivationFocusDecision {
   /** Immutable per-activation decision carried through async loads and overlay closes. */
-  readonly shouldFocusEditor: boolean;
-  readonly origin: ActivationOrigin;
+  readonly shouldFocusEditor: boolean
+  readonly origin: ActivationOrigin
 }
 
-let trackedPointerOrigin: "mouse" | "touch" | "pen" | undefined;
-let trackingAttached = false;
+let trackedPointerOrigin: 'mouse' | 'touch' | 'pen' | undefined
+let trackingAttached = false
 
 function handleGlobalPointerDown(event: PointerEvent): void {
-  if (event.pointerType === "touch" || event.pointerType === "pen" || event.pointerType === "mouse") {
-    trackedPointerOrigin = event.pointerType;
+  if (
+    event.pointerType === 'touch' ||
+    event.pointerType === 'pen' ||
+    event.pointerType === 'mouse'
+  ) {
+    trackedPointerOrigin = event.pointerType
   }
 }
 
 function handleGlobalKeyDown(): void {
-  trackedPointerOrigin = undefined;
+  trackedPointerOrigin = undefined
 }
 
 /** Installs capture listeners to remember the most recent pointer type for `click` events lacking `pointerType`. */
 export function ensurePointerModalityTracking(): void {
-  if (trackingAttached || typeof window === "undefined") return;
-  trackingAttached = true;
-  window.addEventListener("pointerdown", handleGlobalPointerDown, { capture: true, passive: true });
-  window.addEventListener("keydown", handleGlobalKeyDown, { capture: true, passive: true });
+  if (trackingAttached || typeof window === 'undefined') return
+  trackingAttached = true
+  window.addEventListener('pointerdown', handleGlobalPointerDown, { capture: true, passive: true })
+  window.addEventListener('keydown', handleGlobalKeyDown, { capture: true, passive: true })
 }
 
 export function isCoarsePointerViewport(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 }
 
 export function detectActivationOrigin(
   event?: Event | { readonly nativeEvent?: Event },
   coarseViewport?: boolean,
 ): ActivationOrigin {
-  const native = event && "nativeEvent" in event ? event.nativeEvent : event;
-  if (!native) return trackedPointerOrigin ?? "programmatic";
-  if (typeof KeyboardEvent !== "undefined" && native instanceof KeyboardEvent) return "keyboard";
-  if ("pointerType" in native) {
-    const type = (native as PointerEvent).pointerType;
-    if (type === "touch" || type === "pen" || type === "mouse") return type;
+  const native = event && 'nativeEvent' in event ? event.nativeEvent : event
+  if (!native) return trackedPointerOrigin ?? 'programmatic'
+  if (typeof KeyboardEvent !== 'undefined' && native instanceof KeyboardEvent) return 'keyboard'
+  if ('pointerType' in native) {
+    const type = (native as PointerEvent).pointerType
+    if (type === 'touch' || type === 'pen' || type === 'mouse') return type
   }
-  if (typeof MouseEvent !== "undefined" && native instanceof MouseEvent) {
+  if (typeof MouseEvent !== 'undefined' && native instanceof MouseEvent) {
     // Keyboard activation of a <button> dispatches a synthetic click with detail === 0.
-    if (native.detail === 0) return "keyboard";
-    return trackedPointerOrigin ?? ((coarseViewport ?? isCoarsePointerViewport()) ? "touch" : "mouse");
+    if (native.detail === 0) return 'keyboard'
+    return (
+      trackedPointerOrigin ?? ((coarseViewport ?? isCoarsePointerViewport()) ? 'touch' : 'mouse')
+    )
   }
-  return trackedPointerOrigin ?? "programmatic";
+  return trackedPointerOrigin ?? 'programmatic'
 }
 
 /**
@@ -59,18 +65,18 @@ export function detectActivationOrigin(
  */
 export function resolveActivationFocus(
   event?: Event | { readonly nativeEvent?: Event },
-  preference: FocusPreference = "auto",
+  preference: FocusPreference = 'auto',
   options?: { readonly coarseViewport?: boolean },
 ): ActivationFocusDecision {
-  const coarse = options?.coarseViewport ?? isCoarsePointerViewport();
-  const origin = detectActivationOrigin(event, coarse);
-  if (preference === "always") return { shouldFocusEditor: true, origin };
-  if (preference === "never") return { shouldFocusEditor: false, origin };
+  const coarse = options?.coarseViewport ?? isCoarsePointerViewport()
+  const origin = detectActivationOrigin(event, coarse)
+  if (preference === 'always') return { shouldFocusEditor: true, origin }
+  if (preference === 'never') return { shouldFocusEditor: false, origin }
 
-  if (origin === "touch" || (coarse && origin !== "keyboard")) {
-    return { shouldFocusEditor: false, origin };
+  if (origin === 'touch' || (coarse && origin !== 'keyboard')) {
+    return { shouldFocusEditor: false, origin }
   }
-  return { shouldFocusEditor: true, origin };
+  return { shouldFocusEditor: true, origin }
 }
 
 /**
@@ -78,14 +84,15 @@ export function resolveActivationFocus(
  * `isContentEditable` is false, such as Singapore editors).
  */
 export function isEditableTextSurface(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return true;
-  if (target.isContentEditable) return true;
-  if ("editContext" in target && (target as HTMLElement & { editContext?: unknown }).editContext != null) {
-    return true;
+  if (!(target instanceof HTMLElement)) return false
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return true
+  if (target.isContentEditable) return true
+  if ('editContext' in target) {
+    const editContext = (target as HTMLElement & { editContext?: unknown }).editContext
+    if (editContext !== null && editContext !== undefined) return true
   }
-  const role = target.getAttribute("role");
-  return role === "textbox" || role === "searchbox" || role === "combobox";
+  const role = target.getAttribute('role')
+  return role === 'textbox' || role === 'searchbox' || role === 'combobox'
 }
 
 /**
@@ -97,13 +104,13 @@ export function dismissSoftKeyboardOnTouchActivation(
   decision: ActivationFocusDecision,
   fallbackNonTextTarget?: HTMLElement | null,
 ): void {
-  if (decision.shouldFocusEditor) return;
-  if (typeof document === "undefined") return;
-  const active = document.activeElement;
+  if (decision.shouldFocusEditor) return
+  if (typeof document === 'undefined') return
+  const active = document.activeElement
   if (active instanceof HTMLElement && isEditableTextSurface(active)) {
-    active.blur();
+    active.blur()
   }
   if (fallbackNonTextTarget && !isEditableTextSurface(fallbackNonTextTarget)) {
-    fallbackNonTextTarget.focus({ preventScroll: true });
+    fallbackNonTextTarget.focus({ preventScroll: true })
   }
 }
