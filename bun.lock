@@ -6,7 +6,7 @@
       "name": "workbench-monorepo",
       "devDependencies": {
         "@playwright/test": "1.64.1",
-        "@shaulavo/standards": "0.2.1",
+        "@shaulavo/standards": "0.2.2",
         "@types/bun": "catalog:",
         "@types/node": "26.6.3",
         "@vitejs/plugin-react": "catalog:",
@@ -477,7 +477,7 @@
 
     "@shaulavo/hotkeys": ["@shaulavo/hotkeys@0.1.0", "", { "peerDependencies": { "react": ">=19.2.0", "react-dom": ">=19.2.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-sBIjy/8bSsz+bIloaYr6bMHBzynt3hf3MKdyf9qObEmCEHOu8bftccBJfi2yEq9i9PC4UHdutYVgaYCe0R9NAw=="],
 
-    "@shaulavo/standards": ["@shaulavo/standards@0.2.1", "", { "dependencies": { "@tsconfig/bun": "1.0.12", "@tsconfig/node24": "24.0.6", "jscpd": "5.4.2", "knip": "6.41.0", "oxc-parser": "0.160.0", "oxc-plugin-react-compiler": "0.2.0", "oxfmt": "0.70.0", "oxlint": "1.88.0", "publint": "0.3.25" }, "bin": { "standards": "dist/cli.js" } }, "sha512-EkgzlMYXaFkd5t1Fqnu2X/qGlCx5pWEQYjf1QWDXNTnad1IsgWqiRYTRWRgJhDvE3WrNdxF10TTeUg3+Nkb3RA=="],
+    "@shaulavo/standards": ["@shaulavo/standards@0.2.2", "", { "dependencies": { "@tsconfig/bun": "1.0.12", "@tsconfig/node24": "24.0.6", "jscpd": "5.4.2", "knip": "6.41.0", "oxc-parser": "0.160.0", "oxc-plugin-react-compiler": "0.2.0", "oxfmt": "0.70.0", "oxlint": "1.88.0", "publint": "0.3.25" }, "bin": { "standards": "dist/cli.js" } }, "sha512-Ehvm3OxN5DzBm1OgCX7zbbnI2ToNUlOoa4c+XL6dWs9bBa79i1KxxwJ5DN08DVCdY2PqvkiZ7dLid0zWrveKKg=="],
 
     "@shaulavo/tree-sitter-scope-compat": ["@shaulavo/tree-sitter-scope-compat@github:ShaulLavo/tree-sitter-x#97d4925", { "peerDependencies": { "@shaulavo/web-tree-sitter-x": ">=0.28.0" } }, "ShaulLavo-tree-sitter-x-97d4925", "sha512-RsHbfNYTmHyjNAPELHOTqiaTkVjhM/DpFpGSfDINDAUPE2nOqcnVN7HBSj/6w48kCdQsRtDEc7IVhkyg/S+JiQ=="],
 
