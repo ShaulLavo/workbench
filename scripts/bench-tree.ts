@@ -7,7 +7,9 @@ import * as candidate from "../packages/workbench/src/tree/model";
 const PATH_COUNTS = [10_000, 50_000] as const;
 const WARMUP_ROUNDS = 5;
 const SAMPLE_ROUNDS = 15;
-const PREPARED_REMOUNTS = 8_192;
+// Keep each gated CPU sample well above Linux threadCpuUsage tick quantization (1-4 ms).
+const PREPARED_COLD_TARGET_PATHS = 100_000;
+const PREPARED_REMOUNTS = 131_072;
 const BASELINE_HEADROOM = 1.2;
 const SOURCE_DIR = "packages/workbench/src";
 const GATED_METRICS = ["preparedCold", "preparedRemount"] as const;
@@ -59,15 +61,20 @@ function measureCpu<T>(run: () => T): [result: T, milliseconds: number] {
 
 function measureRound(model: TreeModel, paths: readonly string[]): Timings {
   const { FileTreeModel, prepareFileTreeInput } = model;
+  const coldRuns = Math.max(1, Math.ceil(PREPARED_COLD_TARGET_PATHS / paths.length));
   const rawMount = () => {
     new FileTreeModel({ paths }).getSnapshot();
   };
   const [, rawCold] = measureCpu(rawMount);
   const [, rawRemount] = measureCpu(rawMount);
-  const [preparedInput, preparedCold] = measureCpu(() => {
-    const preparedInput = prepareFileTreeInput(paths);
-    new FileTreeModel({ preparedInput }).getSnapshot();
-    return preparedInput;
+  const [preparedInput, preparedColdBatch] = measureCpu(() => {
+    let latest = prepareFileTreeInput(paths);
+    new FileTreeModel({ preparedInput: latest }).getSnapshot();
+    for (let run = 1; run < coldRuns; run += 1) {
+      latest = prepareFileTreeInput(paths);
+      new FileTreeModel({ preparedInput: latest }).getSnapshot();
+    }
+    return latest;
   });
   // Batch the cheap prepared mounts so one CPU clock tick cannot dominate a sample.
   const [, remountBatch] = measureCpu(() => {
@@ -75,7 +82,12 @@ function measureRound(model: TreeModel, paths: readonly string[]): Timings {
       new FileTreeModel({ preparedInput }).getSnapshot();
     }
   });
-  return { preparedCold, preparedRemount: remountBatch / PREPARED_REMOUNTS, rawCold, rawRemount };
+  return {
+    preparedCold: preparedColdBatch / coldRuns,
+    preparedRemount: remountBatch / PREPARED_REMOUNTS,
+    rawCold,
+    rawRemount,
+  };
 }
 
 function medianTimings(samples: readonly Timings[]): Timings {
