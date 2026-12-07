@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      id-token: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +32,7 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ShaulLavo/standards/actions/setup@7752111b979ce5785080a06bc7bf59464476cdee # v0.2.4
+      - uses: ShaulLavo/standards/actions/setup@6ea1ab249e65fc0776651115dbb0fef6f640aeab # v0.2.5
         with:
           toolchains: bun,node
       - name: Install dependencies
@@ -167,6 +168,8 @@ jobs:
         shell: bash
         env:
           STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+          STANDARDS_INGEST_URL: ${{ vars.STANDARDS_INGEST_URL }}
+          STANDARDS_REPORT_SOURCE: workflow-rollup
           JOB_STATUS: ${{ job.status }}
           GITHUB_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
