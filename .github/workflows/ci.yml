@@ -51,6 +51,12 @@ jobs:
           VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
           bun run gates:no-build
           node_modules/.bin/standards publint "release-candidate/shaulavo-workbench-${VERSION}.tgz"
+          node_modules/.bin/standards size measure --gzip --step-summary \
+            "tarball=release-candidate/shaulavo-workbench-${VERSION}.tgz" \
+            "dist/index.js=packages/workbench/dist/index.js" \
+            "dist/editor.js=packages/workbench/dist/editor/index.js" \
+            "dist/terminal.js=packages/workbench/dist/terminal/index.js" \
+            "dist/tree.js=packages/workbench/dist/tree/index.js"
           .github/scripts/record-gate.sh test:unit "unit tests passed" -- bun run test:unit:no-build
       - name: Tree benchmark gate
         if: github.event_name != 'workflow_dispatch'
