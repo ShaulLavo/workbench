@@ -2,22 +2,6 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     "packages/workbench": {
-      "entry": [
-        "src/index.ts",
-        "src/core/index.ts",
-        "src/tokens/index.ts",
-        "src/icons/core.ts",
-        "src/icons/index.ts",
-        "src/tree/model.ts",
-        "src/tree/index.ts",
-        "src/terminal/index.ts",
-        "src/preview/index.ts",
-        "src/editor/index.ts",
-        "src/editor/groups/index.ts",
-        "src/editor/lsp/index.ts",
-        "src/editor/composer/index.ts",
-        "src/editor/diff/index.ts"
-      ],
       "ignoreDependencies": ["@iconify-json/catppuccin", "@pierre/vscode-icons"]
     },
     "apps/harness": {

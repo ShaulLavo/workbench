@@ -77,7 +77,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
-    "@shaulavo/standards": "0.2.2",
+    "@shaulavo/standards": "0.2.4",
     "@types/bun": "catalog:",
     "@types/node": "26.6.3",
     "@vitejs/plugin-react": "catalog:",

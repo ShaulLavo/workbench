@@ -31,7 +31,7 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ShaulLavo/standards/actions/setup@21a9c5a9b5d91fe1950e2f46429dbcaf75bf3100 # v0.2.2
+      - uses: ShaulLavo/standards/actions/setup@7752111b979ce5785080a06bc7bf59464476cdee # v0.2.4
         with:
           toolchains: bun,node
       - name: Install dependencies
