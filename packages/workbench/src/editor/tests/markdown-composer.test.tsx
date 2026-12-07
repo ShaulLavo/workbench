@@ -1,4 +1,4 @@
-import { act, createRef } from 'react'
+import { act, createRef, useLayoutEffect, useRef } from 'react'
 import {
   createEditorTextBuffer,
   createStringTextSnapshot,
@@ -1919,5 +1919,35 @@ describe('MarkdownComposer Phase 1A contracts', () => {
       )
     })
     expect(submitted).toEqual([{ text: '    ```\n@src/App.tsx', mentions: ['src/App.tsx'] }])
+  })
+
+  it('delivers setText edits from a parent layout effect to the newly committed onChange callback', () => {
+    const firstCalls: string[] = []
+    const secondCalls: string[] = []
+
+    function Harness({ phase }: { readonly phase: 'first' | 'second' }) {
+      const composerRef = useRef<MarkdownComposerHandle | null>(null)
+      useLayoutEffect(() => {
+        if (phase === 'second') composerRef.current?.setText('updated in layout')
+      }, [phase])
+      return (
+        <MarkdownComposer
+          ref={composerRef}
+          defaultValue='initial'
+          onChange={(text) => {
+            if (phase === 'first') firstCalls.push(text)
+            else secondCalls.push(text)
+          }}
+        />
+      )
+    }
+
+    mountBare(<Harness phase='first' />)
+    act(() => {
+      rerenderBare(<Harness phase='second' />)
+    })
+
+    expect(firstCalls).toEqual([])
+    expect(secondCalls).toEqual(['updated in layout'])
   })
 })

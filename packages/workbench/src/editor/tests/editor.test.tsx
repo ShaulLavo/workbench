@@ -1,4 +1,4 @@
-import { act, StrictMode } from 'react'
+import { act, startTransition, StrictMode, Suspense, useState } from 'react'
 import {
   isDetachedDocumentId,
   originalDocumentPath,
@@ -3258,5 +3258,73 @@ describe('@shaulavo/workbench-editor', () => {
       status: 'skipped',
     })
     expect(roSaves).toEqual([])
+  })
+
+  it('keeps CodeEditor onChange bound to the committed render when a transition suspends', async () => {
+    const { adapter } = createEditorDisk('hello')
+    seedDocumentDraft(adapter, 'suspense.ts', {
+      text: 'hello',
+      revision: '1',
+      byteLength: 5,
+      languageId: 'typescript',
+    })
+    let editorInstance: Editor | null = null
+    const committedCalls: string[] = []
+    const uncommittedCalls: string[] = []
+    const neverResolves = new Promise<void>(() => {})
+    let triggerTransition: (() => void) | null = null
+
+    function Suspender({ active }: { readonly active: boolean }) {
+      if (active) throw neverResolves
+      return null
+    }
+
+    function Harness() {
+      const [phase, setPhase] = useState<'committed' | 'suspended'>('committed')
+      triggerTransition = () => {
+        startTransition(() => {
+          setPhase('suspended')
+        })
+      }
+      const handleChange = (_state: unknown, editor: Editor): void => {
+        const text = editor.getTextSnapshot().materializeFullText()
+        if (phase === 'committed') committedCalls.push(text)
+        else uncommittedCalls.push(text)
+      }
+      return (
+        <Suspense fallback={null}>
+          <CodeEditor
+            adapter={adapter}
+            documentId='suspense.ts'
+            path='suspense.ts'
+            highlighting={false}
+            onEditorReady={(editor) => {
+              editorInstance = editor
+            }}
+            onChange={handleChange}
+          />
+          <Suspender active={phase === 'suspended'} />
+        </Suspense>
+      )
+    }
+
+    mount(<Harness />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(editorInstance).not.toBeNull()
+    committedCalls.length = 0
+    uncommittedCalls.length = 0
+
+    act(() => {
+      triggerTransition?.()
+    })
+
+    act(() => {
+      editorInstance!.edit({ from: 0, to: 5, text: 'world' })
+    })
+
+    expect(committedCalls).toEqual(['world'])
+    expect(uncommittedCalls).toEqual([])
   })
 })

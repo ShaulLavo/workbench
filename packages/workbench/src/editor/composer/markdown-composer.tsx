@@ -289,6 +289,12 @@ export function MarkdownComposer({
     }
   })
 
+  const onChangeRef = useRef(onChange)
+
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange
+  }, [onChange])
+
   useLayoutEffect(() => {
     reconfigureMarkdownPlugin(markdownPlugin, { mode: presentation, authoring: true })
   }, [markdownPlugin, presentation])
@@ -296,12 +302,6 @@ export function MarkdownComposer({
   useLayoutEffect(() => {
     mentionRuntime.sync(knownPaths, knownPathsVersion, presentation !== 'source')
   }, [knownPaths, knownPathsVersion, mentionRuntime, presentation])
-
-  const onChangeRef = useRef(onChange)
-
-  useEffect(() => {
-    onChangeRef.current = onChange
-  }, [onChange])
 
   useEffect(() => {
     if (!hostEl) return

@@ -2212,4 +2212,43 @@ describe('@shaulavo/workbench-tree React view', () => {
     expect(scroller.scrollTop).toBe(800)
     expect(scrollChanges).not.toContain(0)
   })
+
+  it('keeps the latest DOM sticky push-up across batched scrolls that change the sticky stack', () => {
+    const model = new FileTreeModel({
+      paths: ['a/1.txt', 'b/1.txt', 'c/1.txt', 'd/1.txt', 'e/1.txt'],
+      initialExpanded: ['a', 'b', 'c', 'd', 'e'],
+    })
+    const host = mount(<FileTreeView model={model} rowHeight={26} />)
+    const scroller = host.querySelector<HTMLDivElement>('[data-wb-tree-scroller]')!
+    let currentTop = 0
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => currentTop,
+      set: (value: number) => {
+        currentTop = value
+      },
+      configurable: true,
+    })
+
+    // First mount sticky folder [a] (row 1 is a/1.txt, row 2 is b).
+    act(() => {
+      scroller.scrollTop = 26
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    const overlay = host.querySelector<HTMLDivElement>('[data-wb-tree-sticky]')!
+    expect(overlay.querySelector('[data-wb-sticky-path="a"]')).not.toBeNull()
+    expect(overlay.style.transform).toBe('')
+
+    // Batch two scrolls into folder [b] (row 3 is b/1.txt at y=78, row 4 is c at y=104):
+    // scroll 1 enters [b] with pushUp=5, scroll 2 advances pushUp=14 before React commits.
+    act(() => {
+      scroller.scrollTop = 83
+      scroller.dispatchEvent(new Event('scroll'))
+      scroller.scrollTop = 92
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+
+    const updatedOverlay = host.querySelector<HTMLDivElement>('[data-wb-tree-sticky]')!
+    expect(updatedOverlay.querySelector('[data-wb-sticky-path="b"]')).not.toBeNull()
+    expect(updatedOverlay.style.transform).toBe('translateY(-14px)')
+  })
 })

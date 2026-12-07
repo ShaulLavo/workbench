@@ -46,7 +46,7 @@ function applyStickyPushUp(overlay: HTMLDivElement | null, pushUpPx: number): vo
 
 interface StickyAncestorsStore {
   readonly subscribe: (listener: () => void) => () => void
-  readonly getSnapshot: () => StickyAncestorsState
+  readonly getSnapshot: () => StickyAncestorsState['rows']
   readonly getPushUpPx: () => number
   readonly sync: (
     projection: TreeProjection,
@@ -58,7 +58,7 @@ interface StickyAncestorsStore {
 
 function createStickyAncestorsStore(): StickyAncestorsStore {
   const listeners = new Set<() => void>()
-  let snapshot: StickyAncestorsState = { rows: [], pushUpPx: 0 }
+  let rows: StickyAncestorsState['rows'] = []
   let key = ''
   let pushUpPx = 0
 
@@ -70,7 +70,7 @@ function createStickyAncestorsStore(): StickyAncestorsStore {
       }
     },
     getSnapshot() {
-      return snapshot
+      return rows
     },
     getPushUpPx() {
       return pushUpPx
@@ -82,7 +82,7 @@ function createStickyAncestorsStore(): StickyAncestorsStore {
       const nextKey = stickyStackKey(next.rows)
       if (nextKey === key) return
       key = nextKey
-      snapshot = next
+      rows = next.rows
       for (const listener of listeners) listener()
     },
   }
@@ -172,7 +172,7 @@ export function FileTreeViewport({
   const rowHeight =
     explicitRowHeight !== undefined && explicitRowHeight > 0 ? explicitRowHeight : measuredRowHeight
   const [stickyStore] = useState(createStickyAncestorsStore)
-  const stickyState = useSyncExternalStore(
+  const stickyRows = useSyncExternalStore(
     stickyStore.subscribe,
     stickyStore.getSnapshot,
     stickyStore.getSnapshot,
@@ -365,8 +365,7 @@ export function FileTreeViewport({
   return (
     <div className='wb-tree-viewport-wrap' style={wrapStyle}>
       <StickyAncestorsOverlay
-        rows={stickyState.rows}
-        initialPushUpPx={stickyState.pushUpPx}
+        rows={stickyRows}
         overlayRef={attachStickyOverlay}
         onSelectAncestor={(dirPath) => {
           const idx = projection.rowIndexByPath.get(dirPath) ?? -1

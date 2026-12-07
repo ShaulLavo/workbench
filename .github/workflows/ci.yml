@@ -43,6 +43,25 @@ jobs:
         run: |
           VERSION=$(bun -p 'JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version')
           bun run gates:no-build && bun x --no-install standards publint "release-candidate/shaulavo-workbench-${VERSION}.tgz" && bun run test:unit:no-build
+      - name: Tree benchmark gate
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BENCH_TREE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+        run: |
+          START_MS=$(date +%s%3N)
+          set +e
+          bun run bench:tree:gate > "$RUNNER_TEMP/bench-tree.log" 2>&1
+          STATUS=$?
+          set -e
+          cat "$RUNNER_TEMP/bench-tree.log"
+          DURATION_MS=$(( $(date +%s%3N) - START_MS ))
+          if [ "$STATUS" -eq 0 ]; then
+            bun x --no-install standards report record --gate tree-benchmark --status pass --summary "tree benchmark within +20% baseline" --duration-ms "$DURATION_MS" --exit-code 0
+          else
+            bun x --no-install standards report record --gate tree-benchmark --status failed --summary "tree benchmark exceeded +20% baseline" --duration-ms "$DURATION_MS" --exit-code "$STATUS" --excerpt-file "$RUNNER_TEMP/bench-tree.log"
+            exit "$STATUS"
+          fi
       - name: Install Playwright browsers (Chromium & WebKit)
         run: bun x --no-install playwright install --with-deps chromium webkit
       - name: Verify packed release candidate
@@ -121,19 +140,3 @@ jobs:
           else
             bun x --no-install standards report --status "$JOB_STATUS"
           fi
-
-  tree-benchmark:
-    if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ShaulLavo/standards/actions/setup@6a7b6b745a44274450d9dc16f2833bbd07f42d19 # v0.2.1
-        with:
-          toolchains: bun
-      - run: bun run bench:tree:gate
-        env:
-          BENCH_TREE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}

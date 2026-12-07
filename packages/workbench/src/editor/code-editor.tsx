@@ -392,6 +392,12 @@ function CodeEditorSurface({
 
   const resolvedTheme = useMemo(() => theme, [theme])
 
+  const onChangeRef = useRef(onChange)
+
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange
+  }, [onChange])
+
   const controller = useEditor({
     theme: resolvedTheme,
     plugins,
@@ -408,7 +414,7 @@ function CodeEditorSurface({
     storeSync: 'none',
     onChange(state) {
       const instance = controller.getEditor()
-      if (instance) onChange?.(state, instance)
+      if (instance) onChangeRef.current?.(state, instance)
     },
   })
   const { ref: editorMountRef } = controller
