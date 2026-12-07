@@ -4,7 +4,10 @@
   "ignorePatterns": [
     "**/dist/**",
     "**/node_modules/**",
-    "**/src/generated/**",
+    "**/generated/**",
+    "**/*.min.js",
+    "**/*.min.mjs",
+    "**/*.bundle.*",
     "playwright-report/**",
     "test-results/**",
     "release-candidate/**"

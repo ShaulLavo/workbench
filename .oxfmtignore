@@ -1,7 +1,7 @@
 node_modules
 dist
 .turbo
-**/src/generated/**
+**/generated/**
 bun.lock
 playwright-report
 test-results
