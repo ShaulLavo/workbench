@@ -4,6 +4,7 @@ import {
   createSelectionSet,
   normalizeLineEndings,
   type DocumentTextSnapshot,
+  type EditorBufferSession,
   type EditorTextBuffer,
   type EditorTextBufferChange,
   type TextEdit,
@@ -23,9 +24,12 @@ type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>
 type ConflictChoice = 'keep-mine' | 'take-theirs'
 type DraftOperation = 'save' | ConflictChoice
 
+const skippedResult = Object.freeze({ status: 'skipped' as const })
+
 export type DraftOperationResult =
   | { readonly status: 'saved'; readonly durable?: false; readonly documentId?: DocumentId }
-  | { readonly status: 'reloaded' | 'skipped' | 'failed' }
+  | typeof skippedResult
+  | { readonly status: 'reloaded' | 'failed' }
   | { readonly status: 'conflict'; readonly outcome: RefusedWrite }
 
 export interface DraftOperationError {
@@ -888,14 +892,14 @@ function enqueueOperation(
 ): Promise<DraftOperationResult> {
   entry.pendingOperations += 1
   const result = entry.queue.then(async (): Promise<DraftOperationResult> => {
-    if (entry.discarded) return { status: 'skipped' }
+    if (entry.discarded) return skippedResult
     const previousError = entry.error
     if (!entry.needsReconciliation) entry.error = undefined
     try {
       const outcome = await run()
-      if (entry.discarded) return { status: 'skipped' }
+      if (entry.discarded) return skippedResult
       if (
-        outcome.status === 'skipped' &&
+        outcome.status === skippedResult.status &&
         entry.error === undefined &&
         previousError !== undefined
       ) {
@@ -903,7 +907,7 @@ function enqueueOperation(
       }
       return outcome
     } catch (cause) {
-      if (entry.discarded) return { status: 'skipped' }
+      if (entry.discarded) return skippedResult
       entry.error = {
         operation,
         message: cause instanceof Error ? cause.message : 'Unexpected document adapter error',
@@ -1017,7 +1021,7 @@ function applySaveOutcome(
   expectedRevision: string | undefined,
   previousConflict: DocumentConflict | undefined,
 ): DraftOperationResult {
-  if (entry.discarded) return { status: 'skipped' }
+  if (entry.discarded) return skippedResult
   if (!outcome.written) return applyFailedSaveOutcome(entry, outcome, previousConflict)
 
   const nextDocumentId =
@@ -1053,56 +1057,117 @@ function applySaveOutcome(
   entry.error = undefined
   entry.inFlightSaveRevision = undefined
   entry.buffer.markClean(checkpoint)
-  if (entry.discarded) return { status: 'skipped' }
+  if (entry.discarded) return skippedResult
   if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId)
-  if (entry.discarded) return { status: 'skipped' }
+  if (entry.discarded) return skippedResult
   adapter.onDurableSave?.(entry.documentId, savedBufferRevision)
   return nextDocumentId ? { status: 'saved', documentId: entry.documentId } : { status: 'saved' }
 }
 
-async function persistSnapshot(
+interface SaveConditions {
+  readonly prepareRevision?: number
+  readonly session?: EditorBufferSession | null
+  readonly expectedRevision: () => string | undefined
+  readonly canExecute: () => boolean
+}
+
+function applySaveEdits(
+  buffer: EditorTextBuffer,
+  edits: readonly TextEdit[],
+  session: EditorBufferSession | null | undefined,
+): boolean {
+  buffer.breakTypingRun()
+  const before = buffer.getRevision()
+  const change =
+    session?.buffer === buffer
+      ? session.applyEdits(edits)
+      : buffer.applyEdits(
+          createSelectionSet([createAnchorSelection(buffer.getSnapshot(), 0)]),
+          edits,
+        )
+  if (change.edits.length === 0) throw new Error('Could not apply edits before saving.')
+  // A synchronous subscriber may edit and undo, restoring the snapshot but advancing the revision.
+  return buffer.getRevision() === before + 1 && change.snapshot === buffer.getSnapshot()
+}
+
+function persistSnapshot(
   store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
-  getExpectedRevision: () => string | undefined,
-  canExecute?: () => boolean,
+  conditions: SaveConditions,
 ): Promise<DraftOperationResult> {
   return runTrackedOp(
     store,
     () => entry.documentId,
-    async () => {
-      if (entry.discarded || (canExecute && !canExecute())) return { status: 'skipped' }
-      const targetId = entry.documentId
-      const expectedRevision = getExpectedRevision()
-      const previousConflict = entry.conflict
-      entry.buffer.breakTypingRun()
-      const savedBufferRevision = entry.buffer.getRevision()
-      const checkpoint = entry.buffer.captureSaveCheckpoint()
-      const text = entry.buffer.materializeFullText()
-      entry.inFlightSaveRevision = savedBufferRevision
-      try {
-        const outcome = await adapter.saveDocument(targetId, text, expectedRevision)
-        return applySaveOutcome(
-          store,
-          adapter,
-          entry,
-          outcome,
-          savedBufferRevision,
-          checkpoint,
-          text,
-          expectedRevision,
-          previousConflict,
-        )
-      } finally {
-        entry.inFlightSaveRevision = undefined
-      }
-    },
+    () => writeTrackedSnapshot(store, adapter, entry, conditions),
   )
 }
 
+async function writeTrackedSnapshot(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  entry: DocumentDraftEntry,
+  conditions: SaveConditions,
+): Promise<DraftOperationResult> {
+  if (entry.discarded || store.entries.get(entry.documentId) !== entry || !conditions.canExecute())
+    return skippedResult
+  const { prepareRevision } = conditions
+  const { documentId: targetId, buffer, revision, missing, diskBaselineText, conflict } = entry
+  if (prepareRevision !== undefined && buffer.getRevision() !== prepareRevision)
+    return skippedResult
+  const expectedRevision = conditions.expectedRevision()
+  let text = buffer.materializeFullText()
+  if (adapter.prepareSave && prepareRevision !== undefined) {
+    const eligible = () =>
+      !entry.discarded &&
+      store.entries.get(targetId) === entry &&
+      entry.documentId === targetId &&
+      entry.revision === revision &&
+      entry.missing === missing &&
+      entry.diskBaselineText === diskBaselineText &&
+      entry.conflict === conflict &&
+      conditions.expectedRevision() === expectedRevision &&
+      conditions.canExecute()
+    const current = () => eligible() && buffer.getRevision() === prepareRevision
+    const edits = await adapter.prepareSave(targetId, text).catch((error: unknown) => {
+      if (current()) throw error
+      return undefined
+    })
+    // An invalidated reply must stay cancelled even if a temporary write guard reopens.
+    if (!edits || !current()) return skippedResult
+    if (edits.length && (!applySaveEdits(buffer, edits, conditions.session) || !eligible()))
+      return skippedResult
+    if (edits.length) text = buffer.materializeFullText()
+  }
+  buffer.breakTypingRun()
+  const savedBufferRevision = buffer.getRevision()
+  const checkpoint = buffer.captureSaveCheckpoint()
+  entry.inFlightSaveRevision = savedBufferRevision
+  try {
+    const outcome = await adapter.saveDocument(targetId, text, expectedRevision)
+    return applySaveOutcome(
+      store,
+      adapter,
+      entry,
+      outcome,
+      savedBufferRevision,
+      checkpoint,
+      text,
+      expectedRevision,
+      conflict,
+    )
+  } finally {
+    entry.inFlightSaveRevision = undefined
+  }
+}
+
 export interface PersistDraftOptions {
+  /** Use the initiating view's current selections for the preparation undo step. */
+  readonly session?: EditorBufferSession | null
   /** Autosave skips missing, conflicted, and read-only drafts; explicit save allows recreating missing drafts. */
   readonly autosave?: boolean
+  /** Explicitly persist the current text without requesting preparation edits. */
+  readonly skipPreparation?: boolean
   /** Live write guard evaluated after queuing and acquiring path locks, immediately before capturing and writing. */
   readonly canWrite?: () => boolean
 }
@@ -1131,20 +1196,21 @@ export function persistDocumentDraft(
   const entry = store.entries.get(documentId)
   const autosave = Boolean(options?.autosave)
   const canWrite = options?.canWrite
-  if (!entry) return Promise.resolve({ status: 'skipped' })
+  if (!entry) return Promise.resolve(skippedResult)
   const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite())
   if (!isAllowed()) {
-    return Promise.resolve({ status: 'skipped' })
+    return Promise.resolve(skippedResult)
   }
+  const prepareRevision =
+    adapter.prepareSave && !options?.skipPreparation ? entry.buffer.getRevision() : undefined
   return enqueueOperation(store, entry, 'save', async () => {
-    if (!isAllowed()) return { status: 'skipped' }
-    return persistSnapshot(
-      store,
-      adapter,
-      entry,
-      () => (entry.missing ? undefined : entry.revision),
-      isAllowed,
-    )
+    if (!isAllowed()) return skippedResult
+    return persistSnapshot(store, adapter, entry, {
+      prepareRevision,
+      session: options?.session,
+      expectedRevision: () => (entry.missing ? undefined : entry.revision),
+      canExecute: isAllowed,
+    })
   })
 }
 
@@ -1155,7 +1221,7 @@ async function takeDiskVersion(
   bufferRevision: number,
 ): Promise<DraftOperationResult> {
   const disk = await adapter.loadDocument(entry.documentId)
-  if (entry.discarded || entry.conflict !== conflict) return { status: 'skipped' }
+  if (entry.discarded || entry.conflict !== conflict) return skippedResult
   if (disk?.revision !== conflict.diskRevision) {
     return recordConflict(entry, {
       written: false,
@@ -1177,33 +1243,33 @@ export function resolveDocumentConflict(
   documentId: DocumentId,
   conflict: DocumentConflict,
   choice: ConflictChoice,
+  session?: EditorBufferSession | null,
 ): Promise<DraftOperationResult> {
   const store = getAdapterStore(adapter)
   const entry = store.entries.get(documentId)
   if (!entry || entry.conflict !== conflict || entry.resolvingConflict) {
-    return Promise.resolve({ status: 'skipped' })
+    return Promise.resolve(skippedResult)
   }
   if (choice === 'keep-mine' && (entry.needsReconciliation || entry.readOnly || !entry.hasBuffer)) {
-    return Promise.resolve({ status: 'skipped' })
+    return Promise.resolve(skippedResult)
   }
 
   const bufferRevision = entry.buffer.getRevision()
   entry.resolvingConflict = true
   notifyDoc(store, entry.documentId)
   return enqueueOperation(store, entry, choice, async () => {
-    if (entry.conflict !== conflict) return { status: 'skipped' }
+    if (entry.conflict !== conflict) return skippedResult
     if (choice === 'keep-mine') {
-      return persistSnapshot(
-        store,
-        adapter,
-        entry,
-        () => conflict.diskRevision,
-        () =>
+      return persistSnapshot(store, adapter, entry, {
+        prepareRevision: adapter.prepareSave ? bufferRevision : undefined,
+        session,
+        expectedRevision: () => conflict.diskRevision,
+        canExecute: () =>
           entry.conflict === conflict &&
           !entry.needsReconciliation &&
           !entry.readOnly &&
           entry.hasBuffer,
-      )
+      })
     }
     return takeDiskVersion(adapter, entry, conflict, bufferRevision)
   })

@@ -32,6 +32,12 @@ React entries import styles in `@layer workbench` with default light and dark `-
 }
 ```
 
+## Preparing editor saves
+
+An editor host can supply `prepareSave(documentId, text)` on its document adapter. Return a promise of non-overlapping replacements with `from`, `to` and `text`. Offsets count UTF-16 code units and the end is exclusive. An empty list leaves the buffer unchanged. Reject the promise to stop the write and show the error on the draft.
+
+Workbench applies the edits as one undo step before capturing the save checkpoint. Retry, recreating a deleted file and Keep mine use the same hook. A changed draft cancels the pending result. Preparation runs inside the document queue and path lock, so the hook must finish without waiting for a save or rename of that document. The built-in editor passes its live session to preserve the caret on undo. For a custom save command, pass the initiating view to `persistDocumentDraft(adapter, id, { session })`. Use `persistDocumentDraft(adapter, id, { skipPreparation: true })` for an explicit save of the current text.
+
 ## Verification
 
 Run `bun run verify` for pack, lint, typecheck, unit, tree benchmark, and Playwright browser checks. See the [verification skill](.agents/skills/verify-workbench/SKILL.md) for harness commands.
