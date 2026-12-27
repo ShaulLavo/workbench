@@ -684,7 +684,7 @@ function AdapterCodeEditor({
 
   async function handleSave(): Promise<void> {
     if (effectiveReadOnly) return
-    const result = await persistDocumentDraft(adapter, documentId)
+    const result = await persistDocumentDraft(adapter, documentId, { session: paneSession })
     if (result.status === 'saved' && result.durable !== false)
       onSave?.(result.documentId ?? documentId)
     if (result.status === 'conflict') onWriteConflict?.(documentId, result.outcome)
@@ -700,7 +700,7 @@ function AdapterCodeEditor({
 
   async function handleResolveConflict(choice: 'keep-mine' | 'take-theirs'): Promise<void> {
     if (!conflict || (choice === 'keep-mine' && !canKeepMine)) return
-    const result = await resolveDocumentConflict(adapter, documentId, conflict, choice)
+    const result = await resolveDocumentConflict(adapter, documentId, conflict, choice, paneSession)
     if (result.status === 'saved' && result.durable !== false)
       onSave?.(result.documentId ?? documentId)
     if (result.status === 'conflict') onWriteConflict?.(documentId, result.outcome)

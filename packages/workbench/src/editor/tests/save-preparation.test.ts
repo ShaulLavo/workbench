@@ -220,3 +220,61 @@ test('a stale error cannot replace the status of newer edits', async () => {
   expect(view.materializeFullText()).toBe('mine!')
   expect(saveDocument).not.toHaveBeenCalled()
 })
+
+test('a stale rejection cannot become an empty successful preparation when the guard reopens', async () => {
+  const { adapter, prepareSave, saveDocument } = setup()
+  const work = Promise.withResolvers<typeof replacement>()
+  const started = Promise.withResolvers<void>()
+  prepareSave.mockImplementationOnce(() => {
+    started.resolve()
+    return work.promise
+  })
+  let allowed = true
+  const pending = persistDocumentDraft(adapter, path, { canWrite: () => allowed })
+  await started.promise
+  allowed = false
+  work.reject(new Error('No edits available'))
+  queueMicrotask(() => {
+    allowed = true
+  })
+  expect(await pending).toEqual({ status: 'skipped' })
+  expect(saveDocument).not.toHaveBeenCalled()
+})
+
+test('a clean draft evicted by a queued rename cannot write with preparation bypassed', async () => {
+  const { adapter, saveDocument } = setup()
+  const target = 'dest.ts'
+  seedDocumentDraft(adapter, target, { text: 'old', revision: 'target', byteLength: 3 })
+  const lock = await lockDocumentPaths(adapter, [path, target])
+  const pending = persistDocumentDraft(adapter, target, { skipPreparation: true })
+  lock.commitRename(path, target, new Map([[target, { kind: 'unchanged', revision: 'renamed' }]]))
+  lock.release()
+  expect(await pending).toEqual({ status: 'skipped' })
+  expect(saveDocument).not.toHaveBeenCalled()
+})
+
+test('a synchronous edit followed by undo invalidates a formatter result even at the same snapshot', async () => {
+  const { adapter, view, saveDocument } = setup()
+  const stop = subscribeDocumentDraft(adapter, path, () => {
+    if (view.materializeFullText() !== 'MINE') return
+    stop()
+    view.setSelection(4)
+    view.applyText('!')
+    view.undo()
+  })
+  onTestFinished(stop)
+  expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'skipped' })
+  expect(view.materializeFullText()).toBe('MINE')
+  expect(saveDocument).not.toHaveBeenCalled()
+})
+
+test('undo restores the latest caret of the initiating pane', async () => {
+  const { adapter, view, prepareSave } = setup()
+  prepareSave.mockResolvedValueOnce([{ from: 4, to: 4, text: '\n' }])
+  view.setSelection(2)
+  await persistDocumentDraft(adapter, path, { session: view })
+  expect(view.materializeFullText()).toBe('mine\n')
+  view.undo()
+  view.applyText('!')
+  expect(view.materializeFullText()).toBe('mi!ne')
+})
