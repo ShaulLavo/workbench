@@ -1076,6 +1076,7 @@ function applySaveEdits(
   edits: readonly TextEdit[],
   session: EditorBufferSession | null | undefined,
 ): boolean {
+  buffer.breakTypingRun()
   const before = buffer.getRevision()
   const change =
     session?.buffer === buffer
@@ -1128,19 +1129,15 @@ async function writeTrackedSnapshot(
       conditions.expectedRevision() === expectedRevision &&
       conditions.canExecute()
     const current = () => eligible() && buffer.getRevision() === prepareRevision
-    let edits: readonly TextEdit[]
-    try {
-      edits = await adapter.prepareSave(targetId, text)
-    } catch (error) {
-      if (!current()) return skippedResult
-      throw error
-    }
-    if (!current()) return skippedResult
-    if (edits.length) {
-      buffer.breakTypingRun()
-      if (!applySaveEdits(buffer, edits, conditions.session) || !eligible()) return skippedResult
-      text = buffer.materializeFullText()
-    }
+    const edits = await adapter.prepareSave(targetId, text).catch((error: unknown) => {
+      if (current()) throw error
+      return undefined
+    })
+    // An invalidated reply must stay cancelled even if a temporary write guard reopens.
+    if (!edits || !current()) return skippedResult
+    if (edits.length && (!applySaveEdits(buffer, edits, conditions.session) || !eligible()))
+      return skippedResult
+    if (edits.length) text = buffer.materializeFullText()
   }
   buffer.breakTypingRun()
   const savedBufferRevision = buffer.getRevision()
