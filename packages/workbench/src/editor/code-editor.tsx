@@ -162,7 +162,7 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly analysisAllowed: boolean
   readonly status: 'loading' | 'ready' | 'missing' | 'error'
   readonly active?: boolean
-  readonly inputLabel?: string
+  readonly inputLabel: string
   readonly focusDecision?: ActivationFocusDecision
   readonly focusSeq?: number
   readonly reveal?: EditorRevealTarget | null
@@ -410,7 +410,6 @@ function CodeEditorSurface({
     wordWrap,
     wordWrapBreak,
     editability: readOnly ? 'readonly' : 'editable',
-    inputLabel,
     storeSync: 'none',
     onChange(state) {
       const instance = controller.getEditor()
@@ -419,6 +418,11 @@ function CodeEditorSurface({
   })
   const { ref: editorMountRef } = controller
   const editor = useEditorSelector(controller, selectEditorInstance)
+
+  // Tabs share an input. Its accessible name belongs to the selected document.
+  useLayoutEffect(() => {
+    editor?.getInputElement().setAttribute('aria-label', inputLabel)
+  }, [editor, inputLabel])
 
   // Reactive workbench CSS token observation.
   useEffect(() => {
