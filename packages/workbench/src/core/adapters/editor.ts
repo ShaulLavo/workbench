@@ -106,11 +106,25 @@ export interface TabPlacement {
   readonly target: TabPlacementTarget
 }
 
+/** A replacement in the supplied text. Offsets are UTF-16 code units and the end is exclusive. */
+export interface DocumentSaveEdit {
+  readonly from: number
+  readonly to: number
+  readonly text: string
+}
+
 /** Supply a separate adapter instance for each workspace. */
 export interface EditorDocumentAdapter {
   /** Publishes external changes to an open document. Workbench owns conflict decisions. */
   getConflict(documentId: DocumentId): Subscribable<DocumentConflict | undefined>
   loadDocument(documentId: DocumentId): Promise<LoadedDocument | undefined>
+  /**
+   * Return non-overlapping edits against the supplied text before its save checkpoint.
+   * Return an empty list to save unchanged, or reject to leave the draft unsaved.
+   * Runs inside the document queue and path lock. Do not wait for another save or
+   * rename of the same document. Workbench drops edits if the draft changes.
+   */
+  prepareSave?(documentId: DocumentId, text: string): Promise<readonly DocumentSaveEdit[]>
   /**
    * Atomically compare and persist the text. An undefined expected revision matches an absent file.
    * Return the new revision only after persistence succeeds. If persistence fails, reject without

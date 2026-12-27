@@ -1060,49 +1060,96 @@ function applySaveOutcome(
   return nextDocumentId ? { status: 'saved', documentId: entry.documentId } : { status: 'saved' }
 }
 
-async function persistSnapshot(
+interface SaveConditions {
+  readonly prepareRevision?: number
+  readonly expectedRevision: () => string | undefined
+  readonly canExecute: () => boolean
+}
+
+function applySaveEdits(buffer: EditorTextBuffer, edits: readonly TextEdit[]): boolean {
+  const selection = createSelectionSet([createAnchorSelection(buffer.getSnapshot(), 0)])
+  const change = buffer.applyEdits(selection, edits)
+  if (change.edits.length === 0) throw new Error('Could not apply edits before saving.')
+  // A synchronous change subscriber can edit the buffer again before applyEdits returns.
+  return change.snapshot === buffer.getSnapshot()
+}
+
+function persistSnapshot(
   store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
-  getExpectedRevision: () => string | undefined,
-  canExecute?: () => boolean,
+  conditions: SaveConditions,
 ): Promise<DraftOperationResult> {
   return runTrackedOp(
     store,
     () => entry.documentId,
-    async () => {
-      if (entry.discarded || (canExecute && !canExecute())) return { status: 'skipped' }
-      const targetId = entry.documentId
-      const expectedRevision = getExpectedRevision()
-      const previousConflict = entry.conflict
-      entry.buffer.breakTypingRun()
-      const savedBufferRevision = entry.buffer.getRevision()
-      const checkpoint = entry.buffer.captureSaveCheckpoint()
-      const text = entry.buffer.materializeFullText()
-      entry.inFlightSaveRevision = savedBufferRevision
-      try {
-        const outcome = await adapter.saveDocument(targetId, text, expectedRevision)
-        return applySaveOutcome(
-          store,
-          adapter,
-          entry,
-          outcome,
-          savedBufferRevision,
-          checkpoint,
-          text,
-          expectedRevision,
-          previousConflict,
-        )
-      } finally {
-        entry.inFlightSaveRevision = undefined
-      }
-    },
+    () => writeTrackedSnapshot(store, adapter, entry, conditions),
   )
+}
+
+async function writeTrackedSnapshot(
+  store: AdapterDraftStore,
+  adapter: EditorDocumentAdapter,
+  entry: DocumentDraftEntry,
+  conditions: SaveConditions,
+): Promise<DraftOperationResult> {
+  if (entry.discarded || !conditions.canExecute()) return { status: 'skipped' }
+  const { prepareRevision } = conditions
+  const { documentId: targetId, buffer, revision, missing, diskBaselineText, conflict } = entry
+  if (prepareRevision !== undefined && buffer.getRevision() !== prepareRevision)
+    return { status: 'skipped' }
+  const expectedRevision = conditions.expectedRevision()
+  let text = buffer.materializeFullText()
+  if (adapter.prepareSave && prepareRevision !== undefined) {
+    const eligible = () =>
+      !entry.discarded &&
+      store.entries.get(targetId) === entry &&
+      entry.documentId === targetId &&
+      entry.revision === revision &&
+      entry.missing === missing &&
+      entry.diskBaselineText === diskBaselineText &&
+      entry.conflict === conflict &&
+      conditions.expectedRevision() === expectedRevision &&
+      conditions.canExecute()
+    const current = () => eligible() && buffer.getRevision() === prepareRevision
+    const edits = await adapter.prepareSave(targetId, text).catch((error: unknown) => {
+      if (current()) throw error
+      return []
+    })
+    if (!current()) return { status: 'skipped' }
+    if (edits.length) {
+      buffer.breakTypingRun()
+      if (!applySaveEdits(buffer, edits) || !eligible()) return { status: 'skipped' }
+      text = buffer.materializeFullText()
+    }
+  }
+  buffer.breakTypingRun()
+  const savedBufferRevision = buffer.getRevision()
+  const checkpoint = buffer.captureSaveCheckpoint()
+  entry.inFlightSaveRevision = savedBufferRevision
+  try {
+    const outcome = await adapter.saveDocument(targetId, text, expectedRevision)
+    return applySaveOutcome(
+      store,
+      adapter,
+      entry,
+      outcome,
+      savedBufferRevision,
+      checkpoint,
+      text,
+      expectedRevision,
+      conflict,
+    )
+  } finally {
+    entry.inFlightSaveRevision = undefined
+  }
 }
 
 export interface PersistDraftOptions {
   /** Autosave skips missing, conflicted, and read-only drafts; explicit save allows recreating missing drafts. */
   readonly autosave?: boolean
+  /** Explicitly persist the current text without requesting preparation edits. */
+  readonly skipPreparation?: boolean
   /** Live write guard evaluated after queuing and acquiring path locks, immediately before capturing and writing. */
   readonly canWrite?: () => boolean
 }
@@ -1136,15 +1183,15 @@ export function persistDocumentDraft(
   if (!isAllowed()) {
     return Promise.resolve({ status: 'skipped' })
   }
+  const prepareRevision =
+    adapter.prepareSave && !options?.skipPreparation ? entry.buffer.getRevision() : undefined
   return enqueueOperation(store, entry, 'save', async () => {
     if (!isAllowed()) return { status: 'skipped' }
-    return persistSnapshot(
-      store,
-      adapter,
-      entry,
-      () => (entry.missing ? undefined : entry.revision),
-      isAllowed,
-    )
+    return persistSnapshot(store, adapter, entry, {
+      prepareRevision,
+      expectedRevision: () => (entry.missing ? undefined : entry.revision),
+      canExecute: isAllowed,
+    })
   })
 }
 
@@ -1193,17 +1240,15 @@ export function resolveDocumentConflict(
   return enqueueOperation(store, entry, choice, async () => {
     if (entry.conflict !== conflict) return { status: 'skipped' }
     if (choice === 'keep-mine') {
-      return persistSnapshot(
-        store,
-        adapter,
-        entry,
-        () => conflict.diskRevision,
-        () =>
+      return persistSnapshot(store, adapter, entry, {
+        prepareRevision: adapter.prepareSave ? bufferRevision : undefined,
+        expectedRevision: () => conflict.diskRevision,
+        canExecute: () =>
           entry.conflict === conflict &&
           !entry.needsReconciliation &&
           !entry.readOnly &&
           entry.hasBuffer,
-      )
+      })
     }
     return takeDiskVersion(adapter, entry, conflict, bufferRevision)
   })
