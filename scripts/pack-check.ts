@@ -314,6 +314,7 @@ function verifyDistExternalImports(pkgRoot: string): void {
         '@singapore-editor/find',
         '@singapore-editor/gutters',
         '@singapore-editor/highlighting',
+        '@singapore-editor/lexical',
         '@singapore-editor/react',
       ],
     ],
@@ -757,6 +758,7 @@ export function MinReactCheck(props: {
           '@singapore-editor/find': catalogPin('@singapore-editor/find'),
           '@singapore-editor/gutters': catalogPin('@singapore-editor/gutters'),
           '@singapore-editor/highlighting': catalogPin('@singapore-editor/highlighting'),
+          '@singapore-editor/lexical': catalogPin('@singapore-editor/lexical'),
           '@singapore-editor/react': catalogPin('@singapore-editor/react'),
           react: catalogPin('react'),
           'react-dom': catalogPin('react-dom'),
@@ -772,7 +774,10 @@ export function MinReactCheck(props: {
   )
   run('bun', ['install', '--linker=isolated'], bareEditorDir)
   const editorNodeModules = path.join(bareEditorDir, 'node_modules')
-  assertSingletons(editorNodeModules, SHARED_EDITOR_RUNTIMES.concat('@singapore-editor/find'))
+  assertSingletons(
+    editorNodeModules,
+    SHARED_EDITOR_RUNTIMES.concat('@singapore-editor/find', '@singapore-editor/lexical'),
+  )
   assertAbsentPackages(editorNodeModules, 'Bare editor fixture', [
     '@dnd-kit/core',
     '@dnd-kit/sortable',
@@ -832,6 +837,7 @@ export function MinReactCheck(props: {
     '@dnd-kit/utilities',
     '@singapore-editor/find',
     '@singapore-editor/gutters',
+    '@singapore-editor/lexical',
     '@singapore-editor/lsp',
     '@singapore-editor/plugin-ui',
     'ghostty-webgpu',

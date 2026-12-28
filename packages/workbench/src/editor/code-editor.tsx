@@ -59,7 +59,7 @@ import {
 } from './utils/draft-store'
 import { languageIdForPath } from './utils/language'
 import { DEFAULT_MAX_ANALYSIS_BYTES, documentFeatureTier } from './utils/large-file'
-import { createWorkbenchEditorPlugins } from './utils/plugins'
+import { buildSyntaxPlugins, composeEditorPlugins } from './utils/plugins'
 import { clampRestoredScroll } from './utils/scroll'
 import { buildWorkbenchEditorTheme } from './utils/theme'
 
@@ -416,27 +416,24 @@ function CodeEditorSurface({
     () => bindLspDocumentPaths(extraPlugins, attachmentState.resolvePath),
     [extraPlugins, attachmentState],
   )
-  // Keep the syntax service mounted when the host changes only its extra plugins.
-  const basePlugins = useMemo(
+  // Gutter, toolbar and pane changes keep the viewport cache and parser alive.
+  const syntaxPlugins = useMemo(
     () =>
-      createWorkbenchEditorPlugins({
+      buildSyntaxPlugins({
         analysisAllowed,
-        narrowViewport: narrow,
         useDefaultHighlighting,
         highlightingService,
         highlightingTheme,
-        foldIcons,
-        includeMergeConflict,
       }),
-    [
-      analysisAllowed,
-      narrow,
-      useDefaultHighlighting,
-      highlightingService,
-      highlightingTheme,
-      foldIcons,
-      includeMergeConflict,
-    ],
+    [analysisAllowed, useDefaultHighlighting, highlightingService, highlightingTheme],
+  )
+  const basePlugins = useMemo(
+    () =>
+      composeEditorPlugins(
+        { analysisAllowed, narrowViewport: narrow, foldIcons, includeMergeConflict },
+        syntaxPlugins,
+      ),
+    [analysisAllowed, narrow, foldIcons, includeMergeConflict, syntaxPlugins],
   )
   const plugins = useMemo(
     () => (boundExtraPlugins?.length ? basePlugins.concat(boundExtraPlugins) : basePlugins),
@@ -564,6 +561,7 @@ function CodeEditorSurface({
     attachmentState.set(attachment)
     editor.attachSession(attachment.session, {
       documentId: attachment.documentId,
+      filename: attachment.path ?? attachment.documentId ?? undefined,
       languageId: attachment.languageId ?? null,
       scrollPosition: scrollToRestore,
     })

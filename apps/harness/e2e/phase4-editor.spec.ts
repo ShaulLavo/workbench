@@ -411,13 +411,30 @@ test('paints TSX and SCSS syntax with an imported VS Code theme', async ({ page,
     'Computed highlight pseudo-element colors are checked in Chromium',
   )
 
-  await page.goto('/?imported-editor-theme')
-  await expect(page.getByTestId('harness-ready')).toBeVisible()
+  const release = Promise.withResolvers<void>()
+  let heldWorkers = 0
+  await page.route('**/treeSitter.worker-*', async (route) => {
+    heldWorkers++
+    await release.promise
+    await route.continue()
+  })
   const tsx = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]')
-  await expect(tsx).toHaveAttribute('data-status', 'ready')
-  await expect
-    .poll(() => tsx.evaluate(paintedSyntaxRanges, 'rgb(166, 91, 39)'))
-    .toContain('"Shared Workbench Ready"')
+  const greeting = '"Shared Workbench Ready"'
+  try {
+    await page.goto('/?imported-editor-theme', { waitUntil: 'domcontentloaded' })
+    await expect(tsx).toHaveAttribute('data-status', 'ready')
+    await expect.poll(() => heldWorkers).toBeGreaterThan(0)
+    await expect
+      .poll(() => tsx.evaluate(paintedSyntaxRanges, 'rgb(11, 122, 75)'))
+      .toContain(greeting)
+    await page.getByTestId('toggle-mode').click()
+    await expect
+      .poll(() => tsx.evaluate(paintedSyntaxRanges, 'rgb(157, 224, 154)'))
+      .toContain(greeting)
+  } finally {
+    release.resolve()
+  }
+  await expect.poll(() => tsx.evaluate(paintedSyntaxRanges, 'rgb(166, 91, 39)')).toContain(greeting)
 
   await page.getByRole('tab', { name: 'card.scss' }).click()
   const scss = page.locator('[data-wb-editor][data-document-id="src/card.scss"]')

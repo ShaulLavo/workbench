@@ -20,6 +20,7 @@ import {
   type HighlightingService,
   type HighlightingThemeSource,
 } from '@singapore-editor/highlighting'
+import { createLexicalPlugin } from '@singapore-editor/lexical'
 import { STROKE_ICON_GLYPHS } from '../../icons/stroke-glyphs'
 import { cx } from '../../ui/utils/cx'
 
@@ -47,20 +48,19 @@ export interface WorkbenchEditorPluginOptions {
   readonly extraPlugins?: readonly EditorPlugin[]
 }
 
-function buildSyntaxPlugins(options: WorkbenchEditorPluginOptions): readonly EditorPlugin[] {
-  if (options.highlightingService) {
-    return [
-      createHighlightingPlugin({
+export function buildSyntaxPlugins(options: WorkbenchEditorPluginOptions): readonly EditorPlugin[] {
+  if (options.analysisAllowed === false) return []
+  const service = options.highlightingService
+  if (!service && !options.useDefaultHighlighting) return []
+  // Only a host-provided service has a resolver for imported theme IDs.
+  const worker = service
+    ? createHighlightingPlugin({
         name: 'workbench.syntax',
-        service: options.highlightingService,
+        service,
         theme: options.highlightingTheme,
-      }),
-    ]
-  }
-  if (options.useDefaultHighlighting) {
-    return [createHighlightingPlugin()]
-  }
-  return []
+      })
+    : createHighlightingPlugin()
+  return [createLexicalPlugin({ mode: 'preview' }), worker]
 }
 
 export function workbenchFoldOptions({
@@ -88,14 +88,18 @@ export function workbenchFoldOptions({
 export function createWorkbenchEditorPlugins(
   options: WorkbenchEditorPluginOptions = {},
 ): readonly EditorPlugin[] {
-  const corePlugins = [lineNumbers(), multiCursor(), find()]
-  const extraPlugins = options.extraPlugins ?? []
-  if (options.analysisAllowed === false) return corePlugins.concat(extraPlugins)
+  return composeEditorPlugins(options, buildSyntaxPlugins(options))
+}
 
-  const plugins = buildSyntaxPlugins(options).concat(
-    corePlugins,
-    folding(workbenchFoldOptions(options)),
-  )
+export function composeEditorPlugins(
+  options: WorkbenchEditorPluginOptions,
+  syntax: readonly EditorPlugin[],
+): readonly EditorPlugin[] {
+  const plugins = syntax.concat(lineNumbers(), multiCursor(), find())
+  const extraPlugins = options.extraPlugins ?? []
+  if (options.analysisAllowed === false) return plugins.concat(extraPlugins)
+
+  plugins.push(folding(workbenchFoldOptions(options)))
   if (options.includeMergeConflict !== false) {
     plugins.push(createMergeConflictPlugin({ compare: options.compareMergeConflict }))
   }
