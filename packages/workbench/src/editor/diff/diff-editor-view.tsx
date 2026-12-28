@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { observeWorkbenchTheme, type ThemeVersionSource } from '../../tokens/index'
-import { cx } from '../../ui/index'
+import { createSplitPaneLayout, cx } from '../../ui/index'
 import type { EditorTheme } from '@singapore-editor/core'
 import {
   createDiffRegionStore,
@@ -35,17 +35,17 @@ export interface DiffEditorViewProps {
   readonly className?: string
 }
 
-function renderSplitPanes({ original, modified }: DiffPaneElements): HTMLElement {
-  const wrapper = original.ownerDocument.createElement('div')
-  wrapper.className = 'wb-diff-split'
-  original.classList.add('wb-diff-pane')
-  original.dataset.diffSide = 'old'
-  original.dataset.testid = 'wb-diff-pane-old'
-  modified.classList.add('wb-diff-pane')
-  modified.dataset.diffSide = 'new'
-  modified.dataset.testid = 'wb-diff-pane-new'
-  wrapper.append(original, modified)
-  return wrapper
+function createDiffLayout() {
+  const render = createSplitPaneLayout({ label: 'Resize diff panes' })
+  return ({ original, modified }: DiffPaneElements): HTMLElement => {
+    original.classList.add('wb-diff-pane')
+    original.dataset.diffSide = 'old'
+    original.dataset.testid = 'wb-diff-pane-old'
+    modified.classList.add('wb-diff-pane')
+    modified.dataset.diffSide = 'new'
+    modified.dataset.testid = 'wb-diff-pane-new'
+    return render(original, modified)
+  }
 }
 
 interface DiffSurfaceProps {
@@ -58,6 +58,7 @@ interface DiffSurfaceProps {
 }
 
 function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffSurfaceProps) {
+  const [renderSplitPanes] = useState(createDiffLayout)
   const singaporeMode = mode === 'split' ? 'split' : 'unified'
 
   const diffOptions = useMemo<DiffOptions>(
@@ -83,7 +84,7 @@ function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffS
         },
       },
     }),
-    [file, fontSize, lineHeight, regions, singaporeMode, theme],
+    [file, fontSize, lineHeight, regions, renderSplitPanes, singaporeMode, theme],
   )
 
   const [plugin] = useState(() => createDiffPlugin(diffOptions))

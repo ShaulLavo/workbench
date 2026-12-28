@@ -32,6 +32,7 @@ export default defineConfig({
     lib: {
       entry: {
         index: path.resolve(import.meta.dirname, 'src/index.ts'),
+        split: path.resolve(import.meta.dirname, 'src/split.ts'),
         'core/index': path.resolve(import.meta.dirname, 'src/core/index.ts'),
         'tokens/index': path.resolve(import.meta.dirname, 'src/tokens/index.ts'),
         'icons/core': path.resolve(import.meta.dirname, 'src/icons/core.ts'),

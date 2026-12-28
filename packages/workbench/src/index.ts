@@ -1,6 +1,7 @@
 import './styles/tokens.css'
 import './styles/icons.css'
 import './styles/ui.css'
+import './styles/split.css'
 
 export * from './ui/index'
 export {

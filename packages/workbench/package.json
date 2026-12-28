@@ -18,6 +18,7 @@
   "sideEffects": [
     "**/*.css",
     "./dist/index.js",
+    "./dist/split.js",
     "./dist/icons/index.js",
     "./dist/tree/index.js",
     "./dist/terminal/index.js",
@@ -33,6 +34,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./split": {
+      "types": "./dist/split.d.ts",
+      "import": "./dist/split.js",
+      "default": "./dist/split.js"
     },
     "./core": {
       "types": "./dist/core/index.d.ts",
