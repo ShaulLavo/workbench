@@ -709,9 +709,12 @@ for (const host of HARNESS_HOSTS) {
 
       await page.getByTestId('composer-mode-reveal').click()
       await surface.click()
-      await page.keyboard.type('**@App**')
-      await page.keyboard.press('ArrowLeft')
-      await page.keyboard.press('ArrowLeft')
+      // Place the caret by typing the query before the closing markers. A rendered
+      // delimiter and its two source characters can take different numbers of arrow presses.
+      await page.keyboard.insertText('**')
+      await page.keyboard.press('Home')
+      await page.keyboard.type('**@App')
+      await expect(page.getByTestId('composer-text-probe')).toHaveText('"**@App**"')
       await expect(page.getByTestId('wb-composer-mention-menu')).toBeVisible()
       await page.keyboard.press('Enter')
       await expect(page.getByTestId('composer-text-probe')).toHaveText('"**@src/App.tsx**"')
