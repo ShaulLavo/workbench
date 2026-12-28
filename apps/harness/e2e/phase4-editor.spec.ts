@@ -109,6 +109,47 @@ test('isolates pending workspace switches and revalidates clean files on tab sel
   await expect(editor).toContainText('FIRST_WORKSPACE_DRAFT')
 })
 
+// Document bubbling runs after the editor dispatches the action, before its
+// asynchronous read completes. A second control can take focus and close.
+function moveFocusAfterDispatch(button: Element) {
+  const doc = button.ownerDocument
+  const other = doc.querySelector<HTMLButtonElement>('[data-testid="editor-trigger-conflict"]')!
+  doc.addEventListener(
+    'click',
+    () => {
+      other.focus()
+      other.blur()
+    },
+    { once: true },
+  )
+}
+
+test('a failed Retry cannot focus the editor when a later conflict removes the button', async ({
+  page,
+}, testInfo) => {
+  test.skip(isTouchProject(testInfo), 'Uses desktop editor keyboard shortcuts')
+  await page.goto('/?editor-persistence')
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]')
+  await expect(editor).toHaveAttribute('data-status', 'ready')
+  const fail = page.getByTestId('editor-reject-save')
+  await fail.click()
+  await editor.getByTestId('wb-editor-surface').click()
+  await page.keyboard.insertText('// draft')
+  await page.keyboard.press('Control+s')
+  const retry = editor.getByRole('button', { name: 'Retry save' })
+  await expect(retry).toBeVisible()
+  await fail.click()
+  await retry.click()
+  await expect(editor.getByTestId('wb-editor-operation-error')).toContainText(
+    'Fixture disk is full',
+  )
+  await retry.blur()
+  await page.getByTestId('editor-trigger-conflict').dispatchEvent('click')
+  await expect(editor.getByTestId('wb-editor-conflict-bar')).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).not.toBeFocused()
+})
+
 test('removing the conflict action respects touch and intervening focus', async ({
   page,
 }, testInfo) => {
@@ -122,20 +163,7 @@ test('removing the conflict action respects touch and intervening focus', async 
   if (touch) {
     await action.tap()
   } else {
-    // A second control can take focus, then close before the asynchronous read finishes.
-    await action.evaluate((button) => {
-      const other = document.querySelector<HTMLButtonElement>(
-        '[data-testid="editor-trigger-conflict"]',
-      )!
-      button.addEventListener(
-        'click',
-        () => {
-          other.focus()
-          other.blur()
-        },
-        { once: true },
-      )
-    })
+    await action.evaluate(moveFocusAfterDispatch)
     await action.click()
   }
   await expect(action).toHaveCount(0)

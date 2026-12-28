@@ -9,6 +9,7 @@ import {
   type FocusEventHandler,
   type KeyboardEvent,
   type KeyboardEventHandler,
+  type MouseEvent,
   type MouseEventHandler,
   type ReactNode,
 } from 'react'
@@ -177,7 +178,7 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly onDetached?: (editor: Editor) => void
   readonly onScroll?: (position: EditorScrollPosition) => void
   readonly onContainerKeyDown?: KeyboardEventHandler<HTMLDivElement>
-  readonly bannerSlot?: ReactNode
+  readonly bannerSlot: (run: BannerAction) => ReactNode
   readonly stateSlot?: ReactNode
 }
 
@@ -290,35 +291,48 @@ function createAttachmentState() {
   }
 }
 
-// Conflict actions can disable the button before removing it. Only hand focus
-// back if the same view survives and no other control has claimed it.
-function useBannerFocus(
+type BannerAction = (
+  event: MouseEvent<HTMLButtonElement>,
+  action: () => Promise<void>,
+) => Promise<void>
+
+// Conflict actions can disable a button before removing it. Decide once, after
+// this action's result has committed, even when Retry leaves the same button.
+function useBannerAction(
   editor: Editor | null,
   session: EditorBufferSession | undefined,
   active: boolean,
-): MouseEventHandler<HTMLDivElement> {
-  const pending = useRef<{ button: Element; cancel: () => void } | null>(null)
+): BannerAction {
+  const pending = useRef<{ button: HTMLButtonElement; id: symbol; cancel: () => void } | null>(null)
+  const [completed, complete] = useState<symbol>()
   useLayoutEffect(() => () => pending.current?.cancel(), [editor, session, active])
   useLayoutEffect(() => {
-    const action = pending.current
-    if (!action || action.button.isConnected) return
-    action.cancel()
-    const doc = action.button.ownerDocument
-    if (!editor || doc.activeElement !== doc.body) return
-    if (editor.getInputElement().getClientRects().length) editor.focus()
-  })
-  return (event) => {
-    pending.current?.cancel()
-    if (!active || !session || !editor || !(event.target instanceof Element)) return
-    const button = event.target.closest('.wb-editor-banner button')
-    if (!button || !resolveActivationFocus(event).shouldFocusEditor) return
+    const request = pending.current
+    if (!request || request.id !== completed) return
+    request.cancel()
+    const { button } = request
     const doc = button.ownerDocument
+    if (!editor || button.isConnected || doc.activeElement !== doc.body) return
+    if (editor.getInputElement().getClientRects().length) editor.focus()
+  }, [completed, editor])
+  return async (event, action) => {
+    pending.current?.cancel()
+    if (!active || !session || !editor || !resolveActivationFocus(event).shouldFocusEditor)
+      return action()
+    const button = event.currentTarget
+    const doc = button.ownerDocument
+    const id = Symbol()
     const cancel = () => {
       doc.removeEventListener('focusin', cancel, true)
       pending.current = null
     }
     doc.addEventListener('focusin', cancel, true)
-    pending.current = { button, cancel }
+    pending.current = { button, id, cancel }
+    try {
+      await action()
+    } finally {
+      if (pending.current?.id === id) complete(id)
+    }
   }
 }
 
@@ -455,7 +469,7 @@ function CodeEditorSurface({
   })
   const { ref: editorMountRef } = controller
   const editor = useEditorSelector(controller, selectEditorInstance)
-  const rememberBannerAction = useBannerFocus(editor, attachment?.session, active)
+  const runBannerAction = useBannerAction(editor, attachment?.session, active)
 
   // Tabs share an input. Its accessible name belongs to the selected document.
   useLayoutEffect(() => {
@@ -604,9 +618,8 @@ function CodeEditorSurface({
       data-status={status}
       className={cx('wb-editor-view', className)}
       onKeyDown={onContainerKeyDown}
-      onClickCapture={rememberBannerAction}
     >
-      {bannerSlot}
+      {bannerSlot(runBannerAction)}
       {stateSlot}
       <div
         ref={attachHostRef}
@@ -746,7 +759,7 @@ function AdapterCodeEditor({
     if (result.status === 'conflict') onWriteConflict?.(documentId, result.outcome)
   }
 
-  const bannerSlot = (
+  const bannerSlot = (run: BannerAction) => (
     <>
       {missingWithDraft && !conflict ? (
         <div
@@ -761,7 +774,7 @@ function AdapterCodeEditor({
               className='wb-button wb-button-primary'
               disabled={effectiveReadOnly}
               data-testid='wb-editor-missing-save'
-              onClick={() => void handleSave()}
+              onClick={(event) => void run(event, handleSave)}
             >
               Save
             </button>
@@ -782,7 +795,7 @@ function AdapterCodeEditor({
               className='wb-button'
               disabled={!canKeepMine || resolvingCurrentConflict}
               data-testid='wb-editor-conflict-keep'
-              onClick={() => void handleResolveConflict('keep-mine')}
+              onClick={(event) => void run(event, () => handleResolveConflict('keep-mine'))}
             >
               Keep mine
             </button>
@@ -791,7 +804,7 @@ function AdapterCodeEditor({
               className='wb-button wb-button-primary'
               disabled={resolvingCurrentConflict}
               data-testid='wb-editor-conflict-theirs'
-              onClick={() => void handleResolveConflict('take-theirs')}
+              onClick={(event) => void run(event, () => handleResolveConflict('take-theirs'))}
             >
               Take theirs
             </button>
@@ -812,7 +825,7 @@ function AdapterCodeEditor({
               type='button'
               className='wb-button'
               disabled={effectiveReadOnly}
-              onClick={() => void handleSave()}
+              onClick={(event) => void run(event, handleSave)}
             >
               Retry save
             </button>
