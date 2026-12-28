@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { observeWorkbenchTheme, type ThemeVersionSource } from '../../tokens/index'
-import { createSplitPane, cx } from '../../ui/index'
+import { createSplitPaneLayout, cx } from '../../ui/index'
 import type { EditorTheme } from '@singapore-editor/core'
 import {
   createDiffRegionStore,
@@ -35,14 +35,17 @@ export interface DiffEditorViewProps {
   readonly className?: string
 }
 
-function renderSplitPanes({ original, modified }: DiffPaneElements): HTMLElement {
-  original.classList.add('wb-diff-pane')
-  original.dataset.diffSide = 'old'
-  original.dataset.testid = 'wb-diff-pane-old'
-  modified.classList.add('wb-diff-pane')
-  modified.dataset.diffSide = 'new'
-  modified.dataset.testid = 'wb-diff-pane-new'
-  return createSplitPane({ first: original, second: modified, label: 'Resize diff panes' })
+function createDiffLayout() {
+  const render = createSplitPaneLayout({ label: 'Resize diff panes' })
+  return ({ original, modified }: DiffPaneElements): HTMLElement => {
+    original.classList.add('wb-diff-pane')
+    original.dataset.diffSide = 'old'
+    original.dataset.testid = 'wb-diff-pane-old'
+    modified.classList.add('wb-diff-pane')
+    modified.dataset.diffSide = 'new'
+    modified.dataset.testid = 'wb-diff-pane-new'
+    return render(original, modified)
+  }
 }
 
 interface DiffSurfaceProps {
@@ -55,6 +58,7 @@ interface DiffSurfaceProps {
 }
 
 function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffSurfaceProps) {
+  const [renderSplitPanes] = useState(createDiffLayout)
   const singaporeMode = mode === 'split' ? 'split' : 'unified'
 
   const diffOptions = useMemo<DiffOptions>(
@@ -80,7 +84,7 @@ function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffS
         },
       },
     }),
-    [file, fontSize, lineHeight, regions, singaporeMode, theme],
+    [file, fontSize, lineHeight, regions, renderSplitPanes, singaporeMode, theme],
   )
 
   const [plugin] = useState(() => createDiffPlugin(diffOptions))

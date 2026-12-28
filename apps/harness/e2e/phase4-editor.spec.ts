@@ -482,6 +482,14 @@ for (const host of HARNESS_HOSTS) {
       await page.mouse.up()
       await expect.poll(originalWidth).toBeGreaterThan(before + 35)
 
+      const resized = await originalWidth()
+      const oldColor = await oldPane.evaluate((pane) => getComputedStyle(pane).color)
+      await page.getByTestId('toggle-mode').click()
+      await expect
+        .poll(() => oldPane.evaluate((pane) => getComputedStyle(pane).color))
+        .not.toBe(oldColor)
+      await expect.poll(originalWidth).toBe(resized)
+
       const readPaneScrollTop = async (paneLocator: typeof oldPane): Promise<number> => {
         return await paneLocator.evaluate((pane) => {
           const candidates = [pane, ...Array.from(pane.querySelectorAll<HTMLElement>('*'))]
@@ -508,6 +516,8 @@ for (const host of HARNESS_HOSTS) {
 
       await page.getByTestId('editor-diff-mode').click()
       await expect(page.getByTestId('wb-diff-pane-stacked')).toBeVisible()
+      await page.getByTestId('editor-diff-mode').click()
+      await expect.poll(originalWidth).toBe(resized)
       await page.getByTestId('editor-toggle-diff').click()
     }
 

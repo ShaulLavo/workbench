@@ -13,6 +13,7 @@
 
 - `@shaulavo/workbench` is a single MIT package with clean subpaths:
   - Headless React-free, CSS-free entries: `./core`, `./tokens`, `./icons/core` (DOM-free), `./tree/model` (DOM-free).
+  - React-free DOM entry with split styles: `./split`.
   - Browser React entries with auto-imported CSS: `.`, `./icons`, `./tree`, `./terminal`, `./preview`, `./editor`, `./editor/groups`, `./editor/lsp`, `./editor/composer`, `./editor/diff`.
   - Opt-in CSS exports: `./layers.css`, `./reset.css`, `./tailwind.css`.
 - Stylesheets declare `@layer theme, base, components, workbench, utilities, workbench-app;`.

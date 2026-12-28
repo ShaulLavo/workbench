@@ -113,6 +113,8 @@ export {
 export { SplitPane, type SplitPaneProps } from './components/split-panels'
 export {
   createSplitPane,
+  createSplitPaneLayout,
+  type SplitPaneLayoutOptions,
   type DomSplitPane,
   type DomSplitPaneOptions,
 } from './components/split-pane'

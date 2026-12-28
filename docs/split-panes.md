@@ -21,8 +21,10 @@ larger step, Home and End go to the limits, and Enter or double-click balances t
 two panes. A content pane cannot be dragged shut.
 
 Use `SplitPane` for two React children. Its first panel stays mounted when the second
-is absent. Use `createSplitPane` for DOM surfaces such as the diff editor. The
-separator owns its listeners so removing the wrapper also releases the interaction.
+is absent. Use `createSplitPane` for DOM surfaces such as the diff editor. Use
+`createSplitPaneLayout` once per view when the host recreates its content elements.
+The layout remembers the last committed proportions. During a drag the separator
+shields embedded frames and watches its ancestors for removal to cancel capture.
 The recursive editor layout reports committed weights through the existing
 `resizeSplit` adapter when supplied. The host owns persistence.
 

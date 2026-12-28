@@ -20,6 +20,7 @@ interface ResizeInput {
 }
 
 interface Gesture {
+  readonly observer: MutationObserver
   readonly drag: ResizeDrag
   readonly id: number
   readonly start: number
@@ -59,7 +60,21 @@ export function bindResizeHandle(handle: HTMLElement, axis: SplitAxis, input: Re
     event.preventDefault()
     const drag = input.begin()
     if (!drag) return
-    active = { drag, start: coordinate(event), id: event.pointerId, delta: 0, previewed: false }
+    // A detached capture target can lose capture at the document instead of the handle.
+    const observer = new MutationObserver(() => {
+      if (!handle.isConnected || !handle.hasPointerCapture?.(event.pointerId)) finish()
+    })
+    for (let parent = handle.parentNode; parent; parent = parent.parentNode) {
+      observer.observe(parent, { childList: true })
+    }
+    active = {
+      observer,
+      drag,
+      start: coordinate(event),
+      id: event.pointerId,
+      delta: 0,
+      previewed: false,
+    }
     handle.dataset.dragging = 'true'
     drag.onDraggingChange?.(true)
   }
@@ -82,6 +97,7 @@ export function bindResizeHandle(handle: HTMLElement, axis: SplitAxis, input: Re
     const gesture = active
     if (!gesture || (event && event.pointerId !== gesture.id)) return
     active = undefined
+    gesture.observer.disconnect()
     if (gesture.frame !== undefined) cancelAnimationFrame(gesture.frame)
     delete handle.dataset.dragging
     const { drag, previewed } = gesture

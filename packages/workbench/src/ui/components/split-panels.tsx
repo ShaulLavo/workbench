@@ -1,6 +1,6 @@
 import { Fragment, useEffectEvent, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { cx } from '../utils/cx'
-import { bindPanels } from './split-pane'
+import { bindPanels, type PanelSizes } from './split-pane'
 import type { SplitAxis } from './resize-handle'
 
 interface Panel {
@@ -20,17 +20,20 @@ interface PanelGroupProps {
 
 export function PanelGroup({ axis, label, panels, className, splitId, onResize }: PanelGroupProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const saved = useRef<PanelSizes & { layout: string }>({ layout: '' })
   const id = useId()
   const commit = useEffectEvent((sizes: number[]) => {
     onResize?.(panels.map((panel, index) => ({ id: panel.id, size: sizes[index]! })))
   })
   // A tab edit can publish a new tree with unchanged split IDs and weights.
-  const layout = JSON.stringify(panels.map((panel) => [panel.id, panel.size]))
+  const layout = JSON.stringify([splitId, panels.map((panel) => [panel.id, panel.size])])
+  const split = panels.length > 1
   useLayoutEffect(() => {
     const element = ref.current
-    if (!element) return
-    return bindPanels(element, axis, commit)
-  }, [axis, layout, splitId])
+    if (!element || !split) return
+    if (saved.current.layout !== layout) saved.current = { layout }
+    return bindPanels(element, axis, saved.current, commit)
+  }, [axis, layout, split])
 
   return (
     <div

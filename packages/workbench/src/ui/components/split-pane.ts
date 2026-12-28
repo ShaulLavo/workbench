@@ -4,12 +4,15 @@ const MIN_SHARE = 0.15
 const MAX_SHARE = 1 - MIN_SHARE
 const BALANCED = 0.5
 
-export interface DomSplitPaneOptions {
-  readonly first: HTMLElement
-  readonly second: HTMLElement
+export interface SplitPaneLayoutOptions {
   readonly label: string
   readonly axis?: SplitAxis
   readonly className?: string
+}
+
+export interface DomSplitPaneOptions extends SplitPaneLayoutOptions {
+  readonly first: HTMLElement
+  readonly second: HTMLElement
 }
 
 export interface DomSplitPane extends HTMLDivElement {
@@ -32,10 +35,44 @@ function shareFor(action: ResizeAction, start: number, extent: number): number {
   return Math.max(MIN_SHARE, Math.min(MAX_SHARE, start + action / extent))
 }
 
+function startPairDrag(
+  first: HTMLElement,
+  second: HTMLElement,
+  dimension: 'width' | 'height',
+  updateValues: () => void,
+  save: () => void,
+  onDraggingChange: (active: boolean) => void,
+) {
+  const total = weight(first) + weight(second)
+  const start = pairShare(first, second)
+  const extent =
+    first.getBoundingClientRect()[dimension] + second.getBoundingClientRect()[dimension]
+  function apply(action: ResizeAction) {
+    const next = shareFor(action, start, extent)
+    first.style.flexGrow = String(total * next)
+    second.style.flexGrow = String(total * (1 - next))
+    updateValues()
+  }
+  return {
+    preview: apply,
+    cancel: () => apply(0),
+    commit(action: ResizeAction) {
+      apply(action)
+      save()
+    },
+    onDraggingChange,
+  }
+}
+
+export interface PanelSizes {
+  weights?: number[]
+}
+
 /** Both mount paths use alternating panels and handles. Keep layout reads at gesture start. */
 export function bindPanels(
   root: HTMLElement,
   axis: SplitAxis,
+  sizes: PanelSizes,
   commit?: (weights: number[]) => void,
 ) {
   const panels = Array.from(root.querySelectorAll<HTMLElement>(':scope > .wb-split-panel'))
@@ -43,7 +80,18 @@ export function bindPanels(
   const dimension = axis === 'horizontal' ? 'width' : 'height'
   const orientation = axis === 'horizontal' ? 'vertical' : 'horizontal'
   let dragging = false
-  for (const panel of panels) panel.style.flexGrow = panel.dataset.size ?? '1'
+  for (const [index, panel] of panels.entries()) {
+    panel.style.flexGrow = String(sizes.weights?.[index] ?? panel.dataset.size ?? 1)
+  }
+
+  function setDragging(active: boolean) {
+    dragging = active
+  }
+
+  function save() {
+    sizes.weights = panels.map(weight)
+    commit?.(sizes.weights)
+  }
 
   function updateValues(): void {
     for (const [i, handle] of handles.entries()) {
@@ -61,29 +109,7 @@ export function bindPanels(
     handle.setAttribute('aria-valuemax', String(MAX_SHARE * 100))
     handle.setAttribute('aria-controls', first.id)
 
-    function begin() {
-      const total = weight(first) + weight(second)
-      const start = pairShare(first, second)
-      const extent =
-        first.getBoundingClientRect()[dimension] + second.getBoundingClientRect()[dimension]
-      function apply(action: ResizeAction) {
-        const next = shareFor(action, start, extent)
-        first.style.flexGrow = String(total * next)
-        second.style.flexGrow = String(total * (1 - next))
-        updateValues()
-      }
-      return {
-        preview: apply,
-        cancel: () => apply(0),
-        commit(action: ResizeAction) {
-          apply(action)
-          commit?.(panels.map(weight))
-        },
-        onDraggingChange(active: boolean) {
-          dragging = active
-        },
-      }
-    }
+    const begin = () => startPairDrag(first, second, dimension, updateValues, save, setDragging)
 
     function key(action: ResizeAction) {
       if (!dragging) begin().commit(action)
@@ -105,13 +131,22 @@ export function bindPanels(
 let nextId = 0
 
 /** Mount two existing elements synchronously, including inside a diff renderPanes callback. */
-export function createSplitPane({
-  first,
-  second,
-  label,
-  axis = 'horizontal',
-  className,
-}: DomSplitPaneOptions): DomSplitPane {
+export function createSplitPane({ first, second, ...options }: DomSplitPaneOptions): DomSplitPane {
+  return createSplitPaneLayout(options)(first, second)
+}
+
+/** Keep committed proportions while a host replaces the two content elements. */
+export function createSplitPaneLayout(options: SplitPaneLayoutOptions) {
+  const sizes: PanelSizes = {}
+  return (first: HTMLElement, second: HTMLElement) => mountPair(options, sizes, first, second)
+}
+
+function mountPair(
+  { label, axis = 'horizontal', className }: SplitPaneLayoutOptions,
+  sizes: PanelSizes,
+  first: HTMLElement,
+  second: HTMLElement,
+): DomSplitPane {
   const doc = first.ownerDocument
   const root = doc.createElement('div')
   root.className = className ? 'wb-split-panes ' + className : 'wb-split-panes'
@@ -129,13 +164,13 @@ export function createSplitPane({
   left.append(first)
   right.append(second)
   root.append(left, handle, right)
-  let unbind = bindPanels(root, axis)
+  let unbind = bindPanels(root, axis, sizes)
   return Object.assign(root, {
     setAxis(next: SplitAxis) {
       if (root.dataset.axis === next) return
       unbind()
       root.dataset.axis = next
-      unbind = bindPanels(root, next)
+      unbind = bindPanels(root, next, sizes)
     },
   })
 }

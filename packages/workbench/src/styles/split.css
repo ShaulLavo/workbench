@@ -24,6 +24,10 @@
     isolation: isolate;
   }
 
+  .wb-split-panes:has(> .wb-splitter[data-dragging]) iframe {
+    pointer-events: none;
+  }
+
   .wb-splitter {
     position: relative;
     flex-shrink: 0;

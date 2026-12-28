@@ -21,6 +21,7 @@ it('keeps the first panel mounted across changes of axis and single-pane mode', 
   const handle = host.querySelector('[role=separator]')!
   expect(handle.getAttribute('aria-controls')).toBe(input.parentElement?.id)
   expect(handle.getAttribute('aria-orientation')).toBe('vertical')
+  press(handle, 'End')
   act(() =>
     rerenderBare(
       <StrictMode>
@@ -29,6 +30,7 @@ it('keeps the first panel mounted across changes of axis and single-pane mode', 
     ),
   )
   expect(handle.getAttribute('aria-orientation')).toBe('horizontal')
+  expect(handle.getAttribute('aria-valuenow')).toBe('85')
   act(() =>
     rerenderBare(
       <StrictMode>
@@ -38,6 +40,14 @@ it('keeps the first panel mounted across changes of axis and single-pane mode', 
   )
   expect(host.querySelector('input')).toBe(input)
   expect(host.querySelector('[role=separator]')).toBeNull()
+  act(() =>
+    rerenderBare(
+      <StrictMode>
+        <SplitPane label='Resize' first={content} second='Preview' />
+      </StrictMode>,
+    ),
+  )
+  expect(host.querySelector('[role=separator]')?.getAttribute('aria-valuenow')).toBe('85')
 })
 
 it('changes only adjacent weights, keeps a local split through edits, and accepts host updates', () => {
@@ -92,6 +102,8 @@ it('resizes a stacked DOM pair and rolls back a cancelled drag', async () => {
   pointer('pointercancel', 120)
   expect(handle.getAttribute('aria-valuenow')).toBe('62')
   press(handle, 'End')
+  expect(handle.getAttribute('aria-valuenow')).toBe('85')
+  root.setAxis('horizontal')
   expect(handle.getAttribute('aria-valuenow')).toBe('85')
   handle.dispatchEvent(new MouseEvent('dblclick'))
   expect(handle.getAttribute('aria-valuenow')).toBe('50')
