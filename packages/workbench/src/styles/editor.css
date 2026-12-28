@@ -46,6 +46,32 @@
     overflow: hidden;
   }
 
+  .wb-editor-fold-toggle {
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .wb-fold-default-expanded[data-editor-fold-state='expanded'] svg,
+  .wb-fold-default-collapsed[data-editor-fold-state='collapsed'] svg {
+    width: 12px;
+    height: 12px;
+    color: var(--wb-fg-muted);
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .wb-fold-default-expanded[data-editor-fold-state='expanded'] svg {
+    transform: rotate(90deg);
+  }
+
+  .wb-fold-default-expanded[data-editor-fold-state='expanded']:hover svg,
+  .wb-fold-default-collapsed[data-editor-fold-state='collapsed']:hover svg {
+    color: var(--wb-fg);
+  }
+
   .wb-editor-view[data-status='loading'] .wb-editor-surface,
   .wb-editor-view[data-status='missing'] .wb-editor-surface,
   .wb-editor-view[data-status='error'] .wb-editor-surface {
