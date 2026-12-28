@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { observeWorkbenchTheme, type ThemeVersionSource } from '../../tokens/index'
 import { createSplitPaneLayout, cx } from '../../ui/index'
 import type { EditorTheme } from '@singapore-editor/core'
@@ -70,50 +70,32 @@ function DiffSurface({ file, mode, regions, theme, fontSize, lineHeight }: DiffS
       splitLayout: {
         renderPanes: renderSplitPanes,
         paneOptions: {
-          original: {
-            theme,
-            fontSize,
-            lineHeight,
-            inputLabel: `Diff old: ${file.path}`,
-          },
-          modified: {
-            theme,
-            fontSize,
-            lineHeight,
-          },
+          original: { ariaLabel: `Diff old: ${file.path}` },
         },
       },
     }),
-    [file, fontSize, lineHeight, regions, renderSplitPanes, singaporeMode, theme],
+    [file, regions, renderSplitPanes, singaporeMode],
   )
 
   const [plugin] = useState(() => createDiffPlugin(diffOptions))
 
-  useEffect(() => {
-    plugin.configure(diffOptions)
-    plugin.originalEditor?.setTheme(theme)
-  }, [diffOptions, plugin, theme])
-
   const editorOptions = useMemo(() => createDiffEditorOptions(), [])
   const plugins = useMemo(() => [plugin], [plugin])
-  const documentSpec = useMemo(
-    () => ({
-      documentId: `diff:${file.path}`,
-      text: '',
-      languageId: null,
-    }),
-    [file.path],
-  )
 
+  // The plugin supplies both documents. The original pane follows the host's appearance.
   const { ref: mountRef } = useEditor({
     ...editorOptions,
-    document: documentSpec,
     plugins,
     theme,
     fontSize,
     lineHeight,
-    inputLabel: `Diff ${mode}: ${file.path}`,
+    ariaLabel: `Diff ${mode}: ${file.path}`,
+    storeSync: 'none',
   })
+
+  useLayoutEffect(() => {
+    plugin.configure(diffOptions)
+  }, [diffOptions, plugin])
 
   return (
     <div

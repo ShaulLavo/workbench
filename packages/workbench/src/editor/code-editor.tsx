@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -166,7 +167,7 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly analysisAllowed: boolean
   readonly status: 'loading' | 'ready' | 'missing' | 'error'
   readonly active?: boolean
-  readonly inputLabel: string
+  readonly ariaLabel: string
   readonly focusDecision?: ActivationFocusDecision
   readonly focusSeq?: number
   readonly reveal?: EditorRevealTarget | null
@@ -358,7 +359,7 @@ function CodeEditorSurface({
   foldIcons,
   includeMergeConflict = false,
   extraPlugins,
-  inputLabel,
+  ariaLabel,
   focusDecision,
   focusSeq = 0,
   reveal,
@@ -415,7 +416,7 @@ function CodeEditorSurface({
     () => bindLspDocumentPaths(extraPlugins, attachmentState.resolvePath),
     [extraPlugins, attachmentState],
   )
-  // Singapore keeps a plugin's state only while its object stays in the list.
+  // Keep the syntax service mounted when the host changes only its extra plugins.
   const basePlugins = useMemo(
     () =>
       createWorkbenchEditorPlugins({
@@ -442,8 +443,6 @@ function CodeEditorSurface({
     [basePlugins, boundExtraPlugins],
   )
 
-  const resolvedTheme = useMemo(() => theme, [theme])
-
   const onChangeRef = useRef(onChange)
 
   useLayoutEffect(() => {
@@ -451,7 +450,7 @@ function CodeEditorSurface({
   }, [onChange])
 
   const controller = useEditor({
-    theme: resolvedTheme,
+    theme,
     plugins,
     fontFamily,
     fontSize,
@@ -461,9 +460,10 @@ function CodeEditorSurface({
     cursorLineHighlight,
     wordWrap,
     wordWrapBreak,
-    editability: readOnly ? 'readonly' : 'editable',
+    readOnly,
+    ariaLabel,
     storeSync: 'none',
-    onChange(state) {
+    onStateChange(state) {
       const instance = controller.getEditor()
       if (instance) onChangeRef.current?.(state, instance)
     },
@@ -471,11 +471,6 @@ function CodeEditorSurface({
   const { ref: editorMountRef } = controller
   const editor = useEditorSelector(controller, selectEditorInstance)
   const runBannerAction = useBannerAction(editor, attachment?.session, active)
-
-  // Tabs share an input. Its accessible name belongs to the selected document.
-  useLayoutEffect(() => {
-    editor?.getInputElement().setAttribute('aria-label', inputLabel)
-  }, [editor, inputLabel])
 
   // Reactive workbench CSS token observation.
   useEffect(() => {
@@ -498,7 +493,7 @@ function CodeEditorSurface({
     if (!editor || !fontFamily || typeof document.fonts?.ready?.then !== 'function') return
     let disposed = false
     void document.fonts.ready.then(() => {
-      if (!disposed) editor.setFontFamily(fontFamily)
+      if (!disposed) editor.update({ fontFamily })
     })
     return () => {
       disposed = true
@@ -543,7 +538,7 @@ function CodeEditorSurface({
       attachmentState.saveScroll(current, scroll)
       emitBeforeDetach(current, scroll)
       editor.detachSession()
-      editor.clear()
+      editor.clearDocument()
       emitDetached(editor)
       return
     }
@@ -601,11 +596,14 @@ function CodeEditorSurface({
     }
   }, [active, editor, attachment, focusDecision, focusSeq])
 
-  const attachHostRef = (element: HTMLDivElement | null) => {
-    hostElRef.current = element
-    setHostEl(element)
-    return editorMountRef(element)
-  }
+  const attachHostRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      hostElRef.current = element
+      setHostEl(element)
+      return editorMountRef(element)
+    },
+    [editorMountRef],
+  )
 
   return (
     <div
@@ -875,7 +873,7 @@ function AdapterCodeEditor({
       status={status}
       active={active}
       readOnly={effectiveReadOnly || resolvingCurrentConflict || status !== 'ready'}
-      inputLabel={path ? `Editor: ${path}` : 'Editor input'}
+      ariaLabel={path ? `Editor: ${path}` : 'Editor input'}
       focusDecision={focusDecision}
       focusSeq={focusSeq}
       reveal={reveal}

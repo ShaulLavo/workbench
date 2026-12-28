@@ -9,7 +9,8 @@ for (const host of HARNESS_HOSTS) {
     await expect(editor).toContainText('Shared Workbench Ready')
     const collapse = editor.getByRole('button', { name: 'Collapse foldable region' }).first()
     if (isTouchProject(testInfo)) {
-      await expect(collapse).not.toBeVisible()
+      await expect(editor.locator('.wb-editor-fold-toggle')).toHaveCount(0)
+      expect(errors).toEqual([])
       return
     }
     const down = collapse.locator('svg')

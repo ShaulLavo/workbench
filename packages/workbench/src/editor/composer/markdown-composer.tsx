@@ -20,7 +20,7 @@ import {
   type HighlightingService,
   type HighlightingThemeSource,
 } from '@singapore-editor/highlighting'
-import { createMarkdownPlugin, reconfigureMarkdownPlugin } from '@singapore-editor/markdown'
+import { createMarkdownPlugin } from '@singapore-editor/markdown'
 import { useEditor } from '@singapore-editor/react'
 import { buildWorkbenchEditorTheme } from '../utils/theme'
 import {
@@ -98,6 +98,8 @@ const COMPOSER_SURROUND_PAIRS = [
 const EMPTY_MENTION_ITEMS: readonly ComposerMentionItem[] = []
 const EMPTY_SLASH_COMMANDS: readonly ComposerSlashCommand[] = []
 const EMPTY_HISTORY: readonly string[] = []
+const DRAFT_INDEX = -1
+const ARROW_KEY = { up: 'ArrowUp', down: 'ArrowDown' } as const
 const MARKDOWN_SET_TEXT_OPTIONS = { languageId: 'markdown' } as const
 const NO_TRAILING_SPACE_BEFORE_RE = /^[*_~.,;:!?)\]}]$/
 
@@ -238,7 +240,7 @@ export function MarkdownComposer({
     readonly row: number
     readonly column: number
   } | null>(null)
-  const historyIndexRef = useRef(-1)
+  const historyIndexRef = useRef<number>(DRAFT_INDEX)
   const draftBeforeHistoryRef = useRef('')
 
   const mentionList = mentionItems ?? EMPTY_MENTION_ITEMS
@@ -296,7 +298,7 @@ export function MarkdownComposer({
   }, [onChange])
 
   useLayoutEffect(() => {
-    reconfigureMarkdownPlugin(markdownPlugin, { mode: presentation, authoring: true })
+    markdownPlugin.configure({ mode: presentation, authoring: true })
   }, [markdownPlugin, presentation])
 
   useLayoutEffect(() => {
@@ -342,7 +344,7 @@ export function MarkdownComposer({
 
   const controller = useEditor({
     document: documentSpec,
-    editability: disabled ? 'readonly' : 'editable',
+    readOnly: disabled,
     theme,
     plugins,
     height: 'content',
@@ -356,28 +358,25 @@ export function MarkdownComposer({
     wordWrap: true,
     wordWrapBreak: 'word',
     inputKind: 'prose',
-    inputLabel: ariaLabel,
+    ariaLabel,
     tabMovesFocus: true,
     autoClosingPairs: [],
     surroundingPairs: COMPOSER_SURROUND_PAIRS,
     fontSize: 13,
     lineHeight: 20,
-    onChange(state) {
+    onStateChange(state) {
       const snap = controller.getTextSnapshot()
       if (snap !== lastObservedSnapshotRef.current) {
         lastObservedSnapshotRef.current = snap
         setIsEmpty(!snap || snap.length === 0)
-        if (onChangeRef.current) {
-          onChangeRef.current(controller.materializeFullText())
-        }
+        onChangeRef.current?.(controller.getText())
       }
       if (!snap || state.cursor.row < 0 || state.cursor.row >= snap.lineCount) {
         dismissedTriggerRef.current = null
-        if (activeTriggerRef.current !== null) {
-          activeTriggerRef.current = null
-          setTrigger(null)
-          setHighlightedIndex(0)
-        }
+        if (activeTriggerRef.current === null) return
+        activeTriggerRef.current = null
+        setTrigger(null)
+        setHighlightedIndex(0)
         return
       }
       const dismissed = dismissedTriggerRef.current
@@ -497,7 +496,7 @@ export function MarkdownComposer({
 
   function submitCurrentPrompt(): void {
     if (disabled) return
-    const current = controller.materializeFullText()
+    const current = controller.getText()
     const normalized = normalizeSubmittedPrompt(current)
     if (!normalized) return
     const snap = controller.getTextSnapshot()
@@ -510,7 +509,7 @@ export function MarkdownComposer({
     activeTriggerRef.current = null
     setIsEmpty(true)
     setTrigger(null)
-    historyIndexRef.current = -1
+    historyIndexRef.current = DRAFT_INDEX
     draftBeforeHistoryRef.current = ''
   }
 
@@ -530,7 +529,7 @@ export function MarkdownComposer({
         setIsEmpty(true)
         setTrigger(null)
       },
-      getText: () => controller.materializeFullText(),
+      getText: () => controller.getText(),
       setText: (next: string) => {
         commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS)
         dismissedTriggerRef.current = null
@@ -565,13 +564,13 @@ export function MarkdownComposer({
       commands.focus()
       return true
     }
-    if (event.key === 'ArrowDown') {
+    if (event.key === ARROW_KEY.down) {
       event.preventDefault()
       event.stopPropagation()
       movePopupHighlight(1)
       return true
     }
-    if (event.key === 'ArrowUp') {
+    if (event.key === ARROW_KEY.up) {
       event.preventDefault()
       event.stopPropagation()
       movePopupHighlight(-1)
@@ -595,49 +594,33 @@ export function MarkdownComposer({
     return true
   }
 
+  function showPrompt(index: number): void {
+    historyIndexRef.current = index
+    const next =
+      index === DRAFT_INDEX ? draftBeforeHistoryRef.current : (promptHistory[index] ?? '')
+    commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS)
+    commands.setSelection(next.length)
+    setIsEmpty(next.length === 0)
+  }
+
   function handleHistoryKeyDown(event: KeyboardEvent<HTMLDivElement>): boolean {
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false
     if (promptHistory.length === 0) return false
-    const snap = controller.getTextSnapshot()
-    const empty = !snap || snap.length === 0
-    const state = controller.getState()
-
-    if (
-      event.key === 'ArrowUp' &&
-      (empty || (state?.cursor.row === 0 && state.cursor.column === 0))
-    ) {
+    const index = historyIndexRef.current
+    const latest = promptHistory.length - 1
+    if (event.key === ARROW_KEY.down && index !== DRAFT_INDEX) {
       event.preventDefault()
-      if (historyIndexRef.current === -1) {
-        draftBeforeHistoryRef.current = empty ? '' : controller.materializeFullText()
-        historyIndexRef.current = promptHistory.length - 1
-      } else if (historyIndexRef.current > 0) {
-        historyIndexRef.current -= 1
-      }
-      const next = promptHistory[historyIndexRef.current] ?? ''
-      commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS)
-      commands.setSelection(next.length)
-      setIsEmpty(next.length === 0)
+      showPrompt(index < latest ? index + 1 : DRAFT_INDEX)
       return true
     }
 
-    if (event.key === 'ArrowDown' && historyIndexRef.current >= 0) {
-      event.preventDefault()
-      if (historyIndexRef.current < promptHistory.length - 1) {
-        historyIndexRef.current += 1
-        const next = promptHistory[historyIndexRef.current] ?? ''
-        commands.setText(next, MARKDOWN_SET_TEXT_OPTIONS)
-        commands.setSelection(next.length)
-        setIsEmpty(next.length === 0)
-      } else {
-        historyIndexRef.current = -1
-        const draft = draftBeforeHistoryRef.current
-        commands.setText(draft, MARKDOWN_SET_TEXT_OPTIONS)
-        commands.setSelection(draft.length)
-        setIsEmpty(draft.length === 0)
-      }
-      return true
-    }
-    return false
+    if (event.key !== ARROW_KEY.up) return false
+    const empty = !controller.getTextSnapshot()?.length
+    const cursor = controller.getState()?.cursor
+    if (!empty && (cursor?.row !== 0 || cursor.column !== 0)) return false
+    event.preventDefault()
+    if (index === DRAFT_INDEX) draftBeforeHistoryRef.current = empty ? '' : controller.getText()
+    showPrompt(index === DRAFT_INDEX ? latest : Math.max(0, index - 1))
+    return true
   }
 
   function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>): void {

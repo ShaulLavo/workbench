@@ -40,6 +40,16 @@ const REQUIRED_CSS_EXPORTS = [
   '@shaulavo/workbench/tailwind.css',
 ] as const
 
+const SHARED_EDITOR_RUNTIMES = [
+  '@shaulavo/hotkeys',
+  '@singapore-editor/core',
+  '@singapore-editor/dom',
+  '@singapore-editor/highlighting',
+  '@singapore-editor/react',
+  '@singapore-editor/textbuffer',
+  '@singapore-editor/tree-sitter',
+]
+
 function collectBunStorePackages(bunStore: string, pkgName: string, found: Set<string>): void {
   for (const entry of readdirSync(bunStore)) {
     const candidate = path.join(bunStore, entry, 'node_modules', pkgName, 'package.json')
@@ -81,7 +91,7 @@ function assertInstalledVersions(
   }
 }
 
-function assertSingletons(nodeModulesDir: string, packages: readonly string[]): void {
+function assertSingletons(nodeModulesDir: string, packages: Iterable<string>): void {
   for (const singleton of packages) {
     const copies = findPhysicalPackageDirs(nodeModulesDir, singleton).size
     if (copies !== 1) throw new Error(`Expected 1 deduplicated ${singleton}, got ${copies}`)
@@ -295,7 +305,18 @@ function verifyDistExternalImports(pkgRoot: string): void {
     ['tree/index.js', ['react']],
     ['preview/index.js', ['react']],
     ['terminal/index.js', ['react', 'ghostty-webgpu', 'ghostty-webgpu/hotkeys']],
-    ['editor/index.js', ['react', '@singapore-editor/core', '@singapore-editor/dom']],
+    [
+      'editor/index.js',
+      [
+        'react',
+        '@singapore-editor/core',
+        '@singapore-editor/dom',
+        '@singapore-editor/find',
+        '@singapore-editor/gutters',
+        '@singapore-editor/highlighting',
+        '@singapore-editor/react',
+      ],
+    ],
     ['editor/groups/index.js', ['react', '@dnd-kit/core', '@dnd-kit/sortable']],
     ['editor/lsp/index.js', ['react']],
     [
@@ -750,7 +771,9 @@ export function MinReactCheck(props: {
     ),
   )
   run('bun', ['install', '--linker=isolated'], bareEditorDir)
-  assertAbsentPackages(path.join(bareEditorDir, 'node_modules'), 'Bare editor fixture', [
+  const editorNodeModules = path.join(bareEditorDir, 'node_modules')
+  assertSingletons(editorNodeModules, SHARED_EDITOR_RUNTIMES.concat('@singapore-editor/find'))
+  assertAbsentPackages(editorNodeModules, 'Bare editor fixture', [
     '@dnd-kit/core',
     '@dnd-kit/sortable',
     '@dnd-kit/utilities',
@@ -792,8 +815,10 @@ export function MinReactCheck(props: {
   )
   run('bun', ['install', '--linker=isolated'], composerOnlyDir)
   const composerNodeModules = path.join(composerOnlyDir, 'node_modules')
+  assertSingletons(composerNodeModules, SHARED_EDITOR_RUNTIMES)
   assertInstalledVersions(composerNodeModules, 'Composer-only fixture', {
     '@singapore-editor/core': peerFloor['@singapore-editor/core'],
+    '@singapore-editor/dom': peerFloor['@singapore-editor/dom'],
     '@singapore-editor/highlighting': peerFloor['@singapore-editor/highlighting'],
     '@singapore-editor/markdown': peerFloor['@singapore-editor/markdown'],
     '@singapore-editor/react': peerFloor['@singapore-editor/react'],
@@ -858,7 +883,7 @@ export function MinReactCheck(props: {
   run('bun', ['install', '--linker=isolated'], fullPeerDir)
   const fullNodeModules = path.join(fullPeerDir, 'node_modules')
   assertInstalledVersions(fullNodeModules, 'Full fixture', peerFloor)
-  assertSingletons(fullNodeModules, Object.keys(peerFloor).concat('@shaulavo/hotkeys'))
+  assertSingletons(fullNodeModules, new Set(Object.keys(peerFloor).concat(SHARED_EDITOR_RUNTIMES)))
 
   verifyDomFreeImports(bareEditorDir, ['@shaulavo/workbench/editor'])
   verifyDomFreeImports(composerOnlyDir, ['@shaulavo/workbench/editor/composer'])

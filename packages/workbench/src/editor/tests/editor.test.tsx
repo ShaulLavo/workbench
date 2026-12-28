@@ -25,6 +25,7 @@ import type {
   EditorInlineReplacementProvider,
   EditorViewSnapshot,
 } from '@singapore-editor/dom'
+import { find } from '@singapore-editor/find'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildWorkbenchEditorTheme,
@@ -1453,6 +1454,11 @@ describe('@shaulavo/workbench-editor', () => {
     // Independent view sessions over the same live buffer: selection in pane 0 does not move pane 1's selection.
     expect(editors[0]).not.toBeNull()
     expect(editors[1]).not.toBeNull()
+    const search = editors[0]!.get(find)
+    const peerSearch = editors[1]!.get(find)
+    expect(search).not.toBeNull()
+    expect(peerSearch).not.toBeNull()
+    expect(peerSearch).not.toBe(search)
     act(() => {
       editors[0]!.setSelection(0, 3)
       editors[1]!.setSelection(5, 5)
@@ -1467,6 +1473,7 @@ describe('@shaulavo/workbench-editor', () => {
     expect(editors[1]!.getTextSnapshot().materializeFullText()).toBe('hello😀😀')
     expect(editorEls[0]?.dataset.analysisAllowed).toBe('false')
     expect(editorEls[1]?.dataset.analysisAllowed).toBe('false')
+    expect(editors[0]!.get(find)).toBe(search)
     expect(host.querySelectorAll('[data-testid="wb-editor-large-file-notice"]')).toHaveLength(2)
 
     // Undoing drops back under 12 bytes -> restores analysisAllowed and clears dirty in both panes.
@@ -1475,6 +1482,7 @@ describe('@shaulavo/workbench-editor', () => {
     })
     expect(editorEls[0]?.dataset.analysisAllowed).toBe('true')
     expect(editorEls[1]?.dataset.analysisAllowed).toBe('true')
+    expect(editors[0]!.get(find)).toBe(search)
     expect(dirtyCalls.filter((c) => c.pane === 0).at(-1)?.dirty).toBe(false)
     expect(dirtyCalls.filter((c) => c.pane === 1).at(-1)?.dirty).toBe(false)
 
@@ -1632,6 +1640,7 @@ describe('@shaulavo/workbench-editor', () => {
         documentId={documentId}
         path={documentId}
         fontFamily='JetBrains Mono'
+        readOnly={documentId === 'b.ts'}
         highlighting={false}
         reveal={reveal}
         initialScrollPosition={initialScrollPosition}
@@ -1651,8 +1660,11 @@ describe('@shaulavo/workbench-editor', () => {
       mount(renderDoc('a.ts', { line: 2, column: 3, focus: true, seq: 1 }, { left: 0, top: 9999 }))
       expect(seenEditors.size).toBe(1)
       expect(latestEditor).not.toBeNull()
-      const setFontFamilySpy = vi.spyOn(latestEditor!, 'setFontFamily')
+      const updateSpy = vi.spyOn(latestEditor!, 'update')
       const jumpToSpy = vi.spyOn(latestEditor!, 'jumpTo')
+      const input = latestEditor!.getInputElement()
+      expect(input.getAttribute('aria-label')).toBe('Editor: a.ts')
+      expect(latestEditor!.inspect('readOnly').effective).toBe(false)
       expect(events).toEqual(['attached:a.ts'])
 
       // Fonts ready triggers font family remeasurement on the live editor.
@@ -1660,7 +1672,7 @@ describe('@shaulavo/workbench-editor', () => {
         fontsResolve?.()
         await Promise.resolve()
       })
-      expect(setFontFamilySpy).toHaveBeenCalledWith('JetBrains Mono')
+      expect(updateSpy).toHaveBeenCalledWith({ fontFamily: 'JetBrains Mono' })
 
       // Duplicate reveal seq=1 is ignored; monotonic seq=2 jumps to line 3 col 2.
       act(() => {
@@ -1677,6 +1689,11 @@ describe('@shaulavo/workbench-editor', () => {
         rerender(renderDoc('b.ts'))
       })
       expect(seenEditors.size).toBe(1)
+      expect(latestEditor!.getInputElement()).toBe(input)
+      expect(input.getAttribute('aria-label')).toBe('Editor: b.ts')
+      expect(latestEditor!.inspect('readOnly').effective).toBe(true)
+      expect(latestEditor!.insertText('blocked')).toBe(false)
+      expect(latestEditor!.getText()).toBe('alpha\nbeta\ngamma')
       expect(events).toEqual(['attached:a.ts', 'beforeDetach:a.ts', 'attached:b.ts'])
 
       // Unmounting fires layout-effect beforeDetach + detached before editor disposal.

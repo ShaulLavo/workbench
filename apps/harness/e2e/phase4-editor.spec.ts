@@ -255,6 +255,24 @@ test('undoes a saved edit after returning to a tab that stayed open', async ({
   await expect(disk).toContainText('SAVED_UNDO')
 })
 
+test('edits two occurrences and undoes both with the keyboard', async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), 'Uses desktop editor shortcuts')
+  const errors = await openHarness(page, '/')
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]')
+  await expect(editor).toContainText('Shared Workbench Ready')
+  const mac = await page.evaluate(() => /mac/i.test(navigator.platform + navigator.userAgent))
+  await editor.getByLabel('Editor: src/App.tsx').focus()
+  await page.keyboard.press(mac ? 'Meta+a' : 'Control+a')
+  await page.keyboard.insertText('x x')
+  await page.keyboard.press('Shift+ArrowLeft')
+  await page.keyboard.press(mac ? 'Meta+d' : 'Control+d')
+  await page.keyboard.type('z')
+  await expect(editor).toContainText('z z')
+  await page.keyboard.press(mac ? 'Meta+z' : 'Control+z')
+  await expect(editor).toContainText('x x')
+  expect(errors).toEqual([])
+})
+
 test('keeps Find and Replace open when extra plugins change', async ({ page }, testInfo) => {
   test.skip(isTouchProject(testInfo), 'Uses desktop editor keyboard shortcuts')
   const errors = await openHarness(page, '/?editor-lsp=off')
@@ -509,6 +527,13 @@ for (const host of HARNESS_HOSTS) {
       const newPane = page.getByTestId('wb-diff-pane-new')
       await expect(oldPane).toBeVisible()
       await expect(newPane).toBeVisible()
+      const originalInput = oldPane.getByLabel('Diff old: src/App.tsx')
+      const modifiedInput = newPane.getByLabel('Diff split: src/App.tsx')
+      await expect(originalInput).toBeAttached()
+      await expect(modifiedInput).toBeAttached()
+      const originalNode = await originalInput.elementHandle()
+      await expect(oldPane).toContainText('Old Workbench')
+      await expect(newPane).toContainText('Shared Workbench Ready')
 
       const divider = page.getByRole('separator', { name: 'Resize diff panes' })
       const start = (await divider.boundingBox())!
@@ -527,6 +552,7 @@ for (const host of HARNESS_HOSTS) {
         .poll(() => oldPane.evaluate((pane) => getComputedStyle(pane).color))
         .not.toBe(oldColor)
       await expect.poll(originalWidth).toBe(resized)
+      expect(await originalNode.evaluate((node) => node.isConnected)).toBe(true)
 
       const readPaneScrollTop = async (paneLocator: typeof oldPane): Promise<number> => {
         return await paneLocator.evaluate((pane) => {
@@ -554,6 +580,7 @@ for (const host of HARNESS_HOSTS) {
 
       await page.getByTestId('editor-diff-mode').click()
       await expect(page.getByTestId('wb-diff-pane-stacked')).toBeVisible()
+      await expect(page.getByLabel('Diff stacked: src/App.tsx')).toBeAttached()
       await page.getByTestId('editor-diff-mode').click()
       await expect.poll(originalWidth).toBe(resized)
       await page.getByTestId('editor-toggle-diff').click()

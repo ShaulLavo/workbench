@@ -1,6 +1,6 @@
-import type { EditorPluginContext } from '@singapore-editor/dom'
-import { expect, it, vi } from 'vitest'
-import { createWorkbenchEditorPlugins } from '../utils/plugins'
+import { createFoldGutterContribution } from '@singapore-editor/gutters'
+import { expect, it } from 'vitest'
+import { workbenchFoldOptions } from '../utils/plugins'
 
 const custom = { kind: 'svg', viewBox: '0 0 12 12', path: 'M1 1L11 6L1 11Z' } as const
 
@@ -8,14 +8,7 @@ it.each(['expanded', 'collapsed'] as const)(
   'preserves a custom %s indicator and the other default',
   (state) => {
     const foldIcons = state === 'expanded' ? { expandedIcon: custom } : { collapsedIcon: custom }
-    const plugin = createWorkbenchEditorPlugins({ foldIcons }).find(
-      (item) => item.name === 'fold-gutter',
-    )!
-    const registerGutterContribution = vi.fn<EditorPluginContext['registerGutterContribution']>(
-      () => ({ dispose: vi.fn() }),
-    )
-    const handle = plugin.activate({ registerGutterContribution } as unknown as EditorPluginContext)
-    const contribution = registerGutterContribution.mock.calls[0]![0]
+    const contribution = createFoldGutterContribution(workbenchFoldOptions({ foldIcons }))
     const cell = contribution.createCell(document)
     const renderer = contribution.snapshotRenderer!
     try {
@@ -30,7 +23,6 @@ it.each(['expanded', 'collapsed'] as const)(
       expect(cell.querySelector('path')?.getAttribute('d')).not.toBe(custom.path)
     } finally {
       contribution.disposeCell?.(cell)
-      if (handle && 'dispose' in handle) handle.dispose()
     }
   },
 )
