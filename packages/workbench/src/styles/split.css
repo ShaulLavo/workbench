@@ -24,7 +24,8 @@
     isolation: isolate;
   }
 
-  .wb-split-panes:has(> .wb-splitter[data-dragging]) iframe {
+  /* A drag can cross a sandboxed preview in a neighboring group or the shell. */
+  :root:has(.wb-splitter[data-dragging]) iframe {
     pointer-events: none;
   }
 

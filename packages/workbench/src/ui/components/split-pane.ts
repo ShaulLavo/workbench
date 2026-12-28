@@ -125,6 +125,7 @@ export function bindPanels(
   updateValues()
   return () => {
     for (const cleanup of cleanups) cleanup()
+    for (const panel of panels) panel.style.removeProperty('flex-grow')
   }
 }
 

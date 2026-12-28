@@ -219,11 +219,6 @@
     -webkit-user-select: none;
   }
 
-  /* Drag shield so embedded preview iframes never swallow splitter pointer events. */
-  .wb-split-grid[data-wb-dragging='true'] iframe {
-    pointer-events: none;
-  }
-
   .wb-split-grid[data-wb-mode='phone'] {
     padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--wb-keyboard-inset, 0px));
     background: var(--wb-bg);
