@@ -315,7 +315,7 @@ function useBannerAction(
     if (!editor || button.isConnected || doc.activeElement !== doc.body) return
     if (editor.getInputElement().getClientRects().length) editor.focus()
   }, [completed, editor])
-  return async (event, action) => {
+  return (event, action) => {
     pending.current?.cancel()
     if (!active || !session || !editor || !resolveActivationFocus(event).shouldFocusEditor)
       return action()
@@ -328,11 +328,9 @@ function useBannerAction(
     }
     doc.addEventListener('focusin', cancel, true)
     pending.current = { button, id, cancel }
-    try {
-      await action()
-    } finally {
+    return action().finally(() => {
       if (pending.current?.id === id) complete(id)
-    }
+    })
   }
 }
 
