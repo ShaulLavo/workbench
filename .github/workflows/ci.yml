@@ -77,24 +77,25 @@ jobs:
             bun x --no-install standards report record --gate tree-benchmark --status failed --summary "tree benchmark exceeded +20% baseline" --duration-ms "$DURATION_MS" --exit-code "$STATUS" --excerpt-file "$RUNNER_TEMP/bench-tree.log"
             exit "$STATUS"
           fi
-      - name: Install Playwright browsers (Chromium & WebKit)
-        run: bun x --no-install playwright install --with-deps chromium webkit
       - name: Verify packed release candidate
         shell: bash
+        env:
+          WORKBENCH_PACK_TMP: ${{ runner.temp }}/workbench-pack
         run: |
           set -euo pipefail
           .github/scripts/record-gate.sh pack:check "packed release candidate verified" -- bash -euo pipefail -c '
             VERSION=$(bun -p '\''JSON.parse(require("node:fs").readFileSync("packages/workbench/package.json","utf8")).version'\'')
-            FIXTURES=$(bun run --silent pack:check -- \
+            mkdir "$WORKBENCH_PACK_TMP"
+            FIXTURES=$(TMPDIR="$WORKBENCH_PACK_TMP" bun run --silent pack:check -- \
               --tarball "release-candidate/shaulavo-workbench-${VERSION}.tgz" \
               --manifest release-candidate/candidate-manifest.json)
-            bun run pack:check:browser -- \
+            .github/scripts/with-playwright.sh bun run pack:check:browser -- \
               --fixtures "$FIXTURES" \
               --record release-candidate/pack-check-record.json
           '
       - name: Browser E2E tests
         shell: bash
-        run: .github/scripts/record-gate.sh test:browser "browser E2E tests passed" -- bun run test:browser:run
+        run: .github/scripts/record-gate.sh test:browser "browser E2E tests passed" -- .github/scripts/with-playwright.sh bun run test:browser:run
       - name: Pre-upload release candidate integrity check
         shell: bash
         run: |
