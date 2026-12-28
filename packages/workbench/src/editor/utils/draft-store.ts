@@ -1197,7 +1197,13 @@ export function persistDocumentDraft(
   const autosave = Boolean(options?.autosave)
   const canWrite = options?.canWrite
   if (!entry) return Promise.resolve(skippedResult)
-  const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite())
+  // Skipping preparation is permission for this revision only, including
+  // while queued behind an earlier save or a path lock.
+  const bypassRevision = options?.skipPreparation ? entry.buffer.getRevision() : undefined
+  const isAllowed = () =>
+    (bypassRevision === undefined || entry.buffer.getRevision() === bypassRevision) &&
+    canPersistEntry(entry, autosave) &&
+    (!canWrite || canWrite())
   if (!isAllowed()) {
     return Promise.resolve(skippedResult)
   }

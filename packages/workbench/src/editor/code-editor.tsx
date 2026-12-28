@@ -14,6 +14,7 @@ import {
 } from 'react'
 import {
   dismissSoftKeyboardOnTouchActivation,
+  resolveActivationFocus,
   type ActivationFocusDecision,
   type DocumentConflict,
   type DocumentId,
@@ -79,6 +80,8 @@ export interface EditorRevealTarget {
 
 export interface CodeEditorCommonProps {
   readonly readOnly?: boolean
+  /** Set false when the host dispatches its own Save command. Defaults to Ctrl+S or Meta+S. */
+  readonly bindSaveShortcut?: boolean
   readonly themeOverride?: EditorTheme
   readonly themeVersion?: ThemeVersionSource
   readonly fontFamily?: string
@@ -177,6 +180,8 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly bannerSlot?: ReactNode
   readonly stateSlot?: ReactNode
 }
+
+const SAVE_KEY = 's'
 
 const selectEditorInstance = (snapshot: ReactEditorStoreSnapshot): Editor | null => snapshot.editor
 
@@ -282,6 +287,38 @@ function createAttachmentState() {
     resolvePath(documentId: string) {
       return attachment?.documentId === documentId ? attachment.path : undefined
     },
+  }
+}
+
+// Conflict actions can disable the button before removing it. Only hand focus
+// back if the same view survives and no other control has claimed it.
+function useBannerFocus(
+  editor: Editor | null,
+  session: EditorBufferSession | undefined,
+  active: boolean,
+): MouseEventHandler<HTMLDivElement> {
+  const pending = useRef<{ button: Element; cancel: () => void } | null>(null)
+  useLayoutEffect(() => () => pending.current?.cancel(), [editor, session, active])
+  useLayoutEffect(() => {
+    const action = pending.current
+    if (!action || action.button.isConnected) return
+    action.cancel()
+    const doc = action.button.ownerDocument
+    if (!editor || doc.activeElement !== doc.body) return
+    if (editor.getInputElement().getClientRects().length) editor.focus()
+  })
+  return (event) => {
+    pending.current?.cancel()
+    if (!active || !session || !editor || !(event.target instanceof Element)) return
+    const button = event.target.closest('.wb-editor-banner button')
+    if (!button || !resolveActivationFocus(event).shouldFocusEditor) return
+    const doc = button.ownerDocument
+    const cancel = () => {
+      doc.removeEventListener('focusin', cancel, true)
+      pending.current = null
+    }
+    doc.addEventListener('focusin', cancel, true)
+    pending.current = { button, cancel }
   }
 }
 
@@ -418,6 +455,7 @@ function CodeEditorSurface({
   })
   const { ref: editorMountRef } = controller
   const editor = useEditorSelector(controller, selectEditorInstance)
+  const rememberBannerAction = useBannerFocus(editor, attachment?.session, active)
 
   // Tabs share an input. Its accessible name belongs to the selected document.
   useLayoutEffect(() => {
@@ -566,6 +604,7 @@ function CodeEditorSurface({
       data-status={status}
       className={cx('wb-editor-view', className)}
       onKeyDown={onContainerKeyDown}
+      onClickCapture={rememberBannerAction}
     >
       {bannerSlot}
       {stateSlot}
@@ -587,6 +626,7 @@ function AdapterCodeEditor({
   path,
   active = true,
   readOnly = false,
+  bindSaveShortcut = true,
   focusDecision,
   focusSeq = 0,
   reveal,
@@ -691,9 +731,9 @@ function AdapterCodeEditor({
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-    if (event.defaultPrevented) return
-    const isMod = event.metaKey || event.ctrlKey
-    if (!isMod || event.key.toLowerCase() !== 's') return
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (event.metaKey === event.ctrlKey || event.shiftKey || event.altKey) return
+    if (event.key.toLowerCase() !== SAVE_KEY) return
     event.preventDefault()
     void handleSave()
   }
@@ -833,7 +873,7 @@ function AdapterCodeEditor({
         onChange?.(state, editor)
       }}
       onScroll={(position) => onScrollChange?.(documentId, position)}
-      onContainerKeyDown={handleContainerKeyDown}
+      onContainerKeyDown={bindSaveShortcut ? handleContainerKeyDown : undefined}
       bannerSlot={bannerSlot}
       stateSlot={stateSlot}
     />

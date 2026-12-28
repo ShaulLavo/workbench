@@ -50,6 +50,7 @@ test('retries a failed save and resolves a silent CAS conflict against disk', as
 
   await editor.getByRole('button', { name: 'Retry save' }).click()
   await expect(editor.getByTestId('wb-editor-operation-error')).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).toBeFocused()
   await expect(disk).toContainText('"revision":"2"')
   await expect(disk).toContainText('RETRY_DRAFT')
 
@@ -63,6 +64,7 @@ test('retries a failed save and resolves a silent CAS conflict against disk', as
 
   await editor.getByTestId('wb-editor-conflict-keep').click()
   await expect(editor.getByTestId('wb-editor-conflict-bar')).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).toBeFocused()
   await expect(disk).toContainText('"revision":"4"')
   await expect(disk).toContainText('CONFLICT_DRAFT')
   expect(errors).toEqual([])
@@ -98,10 +100,47 @@ test('isolates pending workspace switches and revalidates clean files on tab sel
   await expect(editor.getByTestId('wb-editor-missing-draft-bar')).toBeVisible()
   await expect(editor).toContainText('changedOnDisk')
   await expect(editor).not.toContainText('secondWorkspace')
+  await editor.getByTestId('wb-editor-missing-save').click()
+  await expect(editor.getByTestId('wb-editor-missing-draft-bar')).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).toBeFocused()
 
   await page.getByTestId('editor-switch-workspace').click()
   await expect(editor).toHaveAttribute('data-status', 'ready')
   await expect(editor).toContainText('FIRST_WORKSPACE_DRAFT')
+})
+
+test('removing the conflict action respects touch and intervening focus', async ({
+  page,
+}, testInfo) => {
+  await page.goto('/')
+  const touch = isTouchProject(testInfo)
+  if (touch) await page.getByTestId('mobile-pane-editor').tap()
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]').first()
+  await expect(editor).toHaveAttribute('data-status', 'ready')
+  await page.getByTestId('editor-trigger-conflict').click()
+  const action = editor.getByTestId('wb-editor-conflict-theirs')
+  if (touch) {
+    await action.tap()
+  } else {
+    // A second control can take focus, then close before the asynchronous read finishes.
+    await action.evaluate((button) => {
+      const other = document.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-trigger-conflict"]',
+      )!
+      button.addEventListener(
+        'click',
+        () => {
+          other.focus()
+          other.blur()
+        },
+        { once: true },
+      )
+    })
+    await action.click()
+  }
+  await expect(action).toHaveCount(0)
+  await expect(editor).toContainText('export const fromDisk = true;')
+  await expect(editor.getByLabel('Editor: src/App.tsx')).not.toBeFocused()
 })
 
 test('shows a conflict published during a workspace load', async ({ page }, testInfo) => {
