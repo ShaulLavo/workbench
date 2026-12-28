@@ -42,6 +42,7 @@ export interface EditorGroupLayoutProps {
   readonly highlighting?: false | HighlightingService
   readonly highlightingTheme?: HighlightingThemeSource
   readonly extraPlugins?: readonly EditorPlugin[]
+  readonly bindSaveShortcut?: boolean
   readonly renderTabActions?: (group: EditorGroupNode) => ReactNode
   readonly renderGroupOverlay?: (group: EditorGroupNode) => ReactNode
   readonly onDirtyChange?: (documentId: string, dirty: boolean) => void
@@ -162,6 +163,7 @@ function EditorGroupPane({
   highlighting,
   highlightingTheme,
   extraPlugins,
+  bindSaveShortcut,
   renderTabActions,
   renderGroupOverlay,
   onDirtyChange,
@@ -226,6 +228,7 @@ function EditorGroupPane({
             highlighting={highlighting}
             highlightingTheme={highlightingTheme}
             extraPlugins={extraPlugins}
+            bindSaveShortcut={bindSaveShortcut}
             onDirtyChange={onDirtyChange}
             onSave={onSave}
           />
@@ -265,6 +268,7 @@ export function EditorGroupLayout({
   highlighting,
   highlightingTheme,
   extraPlugins,
+  bindSaveShortcut,
   renderTabActions,
   renderGroupOverlay,
   onDirtyChange,
@@ -347,6 +351,7 @@ export function EditorGroupLayout({
           highlighting={highlighting}
           highlightingTheme={highlightingTheme}
           extraPlugins={extraPlugins}
+          bindSaveShortcut={bindSaveShortcut}
           renderTabActions={renderTabActions}
           renderGroupOverlay={renderGroupOverlay}
           onDirtyChange={onDirtyChange}

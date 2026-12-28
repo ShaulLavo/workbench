@@ -50,6 +50,7 @@ test('retries a failed save and resolves a silent CAS conflict against disk', as
 
   await editor.getByRole('button', { name: 'Retry save' }).click()
   await expect(editor.getByTestId('wb-editor-operation-error')).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).toBeFocused()
   await expect(disk).toContainText('"revision":"2"')
   await expect(disk).toContainText('RETRY_DRAFT')
 
@@ -63,6 +64,7 @@ test('retries a failed save and resolves a silent CAS conflict against disk', as
 
   await editor.getByTestId('wb-editor-conflict-keep').click()
   await expect(editor.getByTestId('wb-editor-conflict-bar')).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).toBeFocused()
   await expect(disk).toContainText('"revision":"4"')
   await expect(disk).toContainText('CONFLICT_DRAFT')
   expect(errors).toEqual([])
@@ -98,10 +100,75 @@ test('isolates pending workspace switches and revalidates clean files on tab sel
   await expect(editor.getByTestId('wb-editor-missing-draft-bar')).toBeVisible()
   await expect(editor).toContainText('changedOnDisk')
   await expect(editor).not.toContainText('secondWorkspace')
+  await editor.getByTestId('wb-editor-missing-save').click()
+  await expect(editor.getByTestId('wb-editor-missing-draft-bar')).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).toBeFocused()
 
   await page.getByTestId('editor-switch-workspace').click()
   await expect(editor).toHaveAttribute('data-status', 'ready')
   await expect(editor).toContainText('FIRST_WORKSPACE_DRAFT')
+})
+
+// Document bubbling runs after the editor dispatches the action, before its
+// asynchronous read completes. A second control can take focus and close.
+function moveFocusAfterDispatch(button: Element) {
+  const doc = button.ownerDocument
+  const other = doc.querySelector<HTMLButtonElement>('[data-testid="editor-trigger-conflict"]')!
+  doc.addEventListener(
+    'click',
+    () => {
+      other.focus()
+      other.blur()
+    },
+    { once: true },
+  )
+}
+
+test('a failed Retry cannot focus the editor when a later conflict removes the button', async ({
+  page,
+}, testInfo) => {
+  test.skip(isTouchProject(testInfo), 'Uses desktop editor keyboard shortcuts')
+  await page.goto('/?editor-persistence')
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]')
+  await expect(editor).toHaveAttribute('data-status', 'ready')
+  const fail = page.getByTestId('editor-reject-save')
+  await fail.click()
+  await editor.getByTestId('wb-editor-surface').click()
+  await page.keyboard.insertText('// draft')
+  await page.keyboard.press('Control+s')
+  const retry = editor.getByRole('button', { name: 'Retry save' })
+  await expect(retry).toBeVisible()
+  await fail.click()
+  await retry.click()
+  await expect(editor.getByTestId('wb-editor-operation-error')).toContainText(
+    'Fixture disk is full',
+  )
+  await retry.blur()
+  await page.getByTestId('editor-trigger-conflict').dispatchEvent('click')
+  await expect(editor.getByTestId('wb-editor-conflict-bar')).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await expect(editor.getByLabel('Editor: src/App.tsx')).not.toBeFocused()
+})
+
+test('removing the conflict action respects touch and intervening focus', async ({
+  page,
+}, testInfo) => {
+  await page.goto('/')
+  const touch = isTouchProject(testInfo)
+  if (touch) await page.getByTestId('mobile-pane-editor').tap()
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]').first()
+  await expect(editor).toHaveAttribute('data-status', 'ready')
+  await page.getByTestId('editor-trigger-conflict').click()
+  const action = editor.getByTestId('wb-editor-conflict-theirs')
+  if (touch) {
+    await action.tap()
+  } else {
+    await action.evaluate(moveFocusAfterDispatch)
+    await action.click()
+  }
+  await expect(action).toHaveCount(0)
+  await expect(editor).toContainText('export const fromDisk = true;')
+  await expect(editor.getByLabel('Editor: src/App.tsx')).not.toBeFocused()
 })
 
 test('shows a conflict published during a workspace load', async ({ page }, testInfo) => {

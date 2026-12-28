@@ -112,6 +112,7 @@ export function EditorWorkbench({
   highlighting,
   highlightingTheme,
   extraPlugins,
+  bindSaveShortcut,
   reveal,
   tabActions,
   headerSlot,
@@ -225,6 +226,7 @@ export function EditorWorkbench({
             highlighting={highlighting}
             highlightingTheme={highlightingTheme}
             extraPlugins={extraPlugins}
+            bindSaveShortcut={bindSaveShortcut}
             hostClassName={hostClassName}
             hostTestId={hostTestId}
             onDirtyChange={onDirtyChange}

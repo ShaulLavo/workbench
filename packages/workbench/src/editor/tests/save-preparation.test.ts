@@ -278,3 +278,15 @@ test('undo restores the latest caret of the initiating pane', async () => {
   view.applyText('!')
   expect(view.materializeFullText()).toBe('mi!ne')
 })
+
+test('bypassing preparation cannot save newer typing while a path is locked', async () => {
+  const { adapter, view, saveDocument, prepareSave } = setup()
+  const lock = await lockDocumentPaths(adapter, [path])
+  const save = persistDocumentDraft(adapter, path, { skipPreparation: true })
+  view.applyText('!')
+  lock.release()
+  expect(await save).toEqual({ status: 'skipped' })
+  expect(saveDocument).not.toHaveBeenCalled()
+  expect(prepareSave).not.toHaveBeenCalled()
+  expect(view.materializeFullText()).toBe('mine!')
+})

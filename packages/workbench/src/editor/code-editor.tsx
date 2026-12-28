@@ -9,11 +9,13 @@ import {
   type FocusEventHandler,
   type KeyboardEvent,
   type KeyboardEventHandler,
+  type MouseEvent,
   type MouseEventHandler,
   type ReactNode,
 } from 'react'
 import {
   dismissSoftKeyboardOnTouchActivation,
+  resolveActivationFocus,
   type ActivationFocusDecision,
   type DocumentConflict,
   type DocumentId,
@@ -79,6 +81,8 @@ export interface EditorRevealTarget {
 
 export interface CodeEditorCommonProps {
   readonly readOnly?: boolean
+  /** Set false when the host dispatches its own Save command. Defaults to Ctrl+S or Meta+S. */
+  readonly bindSaveShortcut?: boolean
   readonly themeOverride?: EditorTheme
   readonly themeVersion?: ThemeVersionSource
   readonly fontFamily?: string
@@ -174,9 +178,11 @@ interface CodeEditorSurfaceProps extends CodeEditorCommonProps {
   readonly onDetached?: (editor: Editor) => void
   readonly onScroll?: (position: EditorScrollPosition) => void
   readonly onContainerKeyDown?: KeyboardEventHandler<HTMLDivElement>
-  readonly bannerSlot?: ReactNode
+  readonly bannerSlot: (run: BannerAction) => ReactNode
   readonly stateSlot?: ReactNode
 }
+
+const SAVE_KEY = 's'
 
 const selectEditorInstance = (snapshot: ReactEditorStoreSnapshot): Editor | null => snapshot.editor
 
@@ -282,6 +288,49 @@ function createAttachmentState() {
     resolvePath(documentId: string) {
       return attachment?.documentId === documentId ? attachment.path : undefined
     },
+  }
+}
+
+type BannerAction = (
+  event: MouseEvent<HTMLButtonElement>,
+  action: () => Promise<void>,
+) => Promise<void>
+
+// Conflict actions can disable a button before removing it. Decide once, after
+// this action's result has committed, even when Retry leaves the same button.
+function useBannerAction(
+  editor: Editor | null,
+  session: EditorBufferSession | undefined,
+  active: boolean,
+): BannerAction {
+  const pending = useRef<{ button: HTMLButtonElement; id: symbol; cancel: () => void } | null>(null)
+  const [completed, complete] = useState<symbol>()
+  useLayoutEffect(() => () => pending.current?.cancel(), [editor, session, active])
+  useLayoutEffect(() => {
+    const request = pending.current
+    if (!request || request.id !== completed) return
+    request.cancel()
+    const { button } = request
+    const doc = button.ownerDocument
+    if (!editor || button.isConnected || doc.activeElement !== doc.body) return
+    if (editor.getInputElement().getClientRects().length) editor.focus()
+  }, [completed, editor])
+  return (event, action) => {
+    pending.current?.cancel()
+    if (!active || !session || !editor || !resolveActivationFocus(event).shouldFocusEditor)
+      return action()
+    const button = event.currentTarget
+    const doc = button.ownerDocument
+    const id = Symbol()
+    const cancel = () => {
+      doc.removeEventListener('focusin', cancel, true)
+      pending.current = null
+    }
+    doc.addEventListener('focusin', cancel, true)
+    pending.current = { button, id, cancel }
+    return action().finally(() => {
+      if (pending.current?.id === id) complete(id)
+    })
   }
 }
 
@@ -418,6 +467,7 @@ function CodeEditorSurface({
   })
   const { ref: editorMountRef } = controller
   const editor = useEditorSelector(controller, selectEditorInstance)
+  const runBannerAction = useBannerAction(editor, attachment?.session, active)
 
   // Tabs share an input. Its accessible name belongs to the selected document.
   useLayoutEffect(() => {
@@ -567,7 +617,7 @@ function CodeEditorSurface({
       className={cx('wb-editor-view', className)}
       onKeyDown={onContainerKeyDown}
     >
-      {bannerSlot}
+      {bannerSlot(runBannerAction)}
       {stateSlot}
       <div
         ref={attachHostRef}
@@ -587,6 +637,7 @@ function AdapterCodeEditor({
   path,
   active = true,
   readOnly = false,
+  bindSaveShortcut = true,
   focusDecision,
   focusSeq = 0,
   reveal,
@@ -691,9 +742,9 @@ function AdapterCodeEditor({
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-    if (event.defaultPrevented) return
-    const isMod = event.metaKey || event.ctrlKey
-    if (!isMod || event.key.toLowerCase() !== 's') return
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (event.metaKey === event.ctrlKey || event.shiftKey || event.altKey) return
+    if (event.key.toLowerCase() !== SAVE_KEY) return
     event.preventDefault()
     void handleSave()
   }
@@ -706,7 +757,7 @@ function AdapterCodeEditor({
     if (result.status === 'conflict') onWriteConflict?.(documentId, result.outcome)
   }
 
-  const bannerSlot = (
+  const bannerSlot = (run: BannerAction) => (
     <>
       {missingWithDraft && !conflict ? (
         <div
@@ -721,7 +772,7 @@ function AdapterCodeEditor({
               className='wb-button wb-button-primary'
               disabled={effectiveReadOnly}
               data-testid='wb-editor-missing-save'
-              onClick={() => void handleSave()}
+              onClick={(event) => void run(event, handleSave)}
             >
               Save
             </button>
@@ -742,7 +793,7 @@ function AdapterCodeEditor({
               className='wb-button'
               disabled={!canKeepMine || resolvingCurrentConflict}
               data-testid='wb-editor-conflict-keep'
-              onClick={() => void handleResolveConflict('keep-mine')}
+              onClick={(event) => void run(event, () => handleResolveConflict('keep-mine'))}
             >
               Keep mine
             </button>
@@ -751,7 +802,7 @@ function AdapterCodeEditor({
               className='wb-button wb-button-primary'
               disabled={resolvingCurrentConflict}
               data-testid='wb-editor-conflict-theirs'
-              onClick={() => void handleResolveConflict('take-theirs')}
+              onClick={(event) => void run(event, () => handleResolveConflict('take-theirs'))}
             >
               Take theirs
             </button>
@@ -772,7 +823,7 @@ function AdapterCodeEditor({
               type='button'
               className='wb-button'
               disabled={effectiveReadOnly}
-              onClick={() => void handleSave()}
+              onClick={(event) => void run(event, handleSave)}
             >
               Retry save
             </button>
@@ -833,7 +884,7 @@ function AdapterCodeEditor({
         onChange?.(state, editor)
       }}
       onScroll={(position) => onScrollChange?.(documentId, position)}
-      onContainerKeyDown={handleContainerKeyDown}
+      onContainerKeyDown={bindSaveShortcut ? handleContainerKeyDown : undefined}
       bannerSlot={bannerSlot}
       stateSlot={stateSlot}
     />
