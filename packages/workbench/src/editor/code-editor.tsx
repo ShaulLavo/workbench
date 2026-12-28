@@ -415,7 +415,8 @@ function CodeEditorSurface({
     () => bindLspDocumentPaths(extraPlugins, attachmentState.resolvePath),
     [extraPlugins, attachmentState],
   )
-  const plugins = useMemo(
+  // Singapore keeps a plugin's state only while its object stays in the list.
+  const basePlugins = useMemo(
     () =>
       createWorkbenchEditorPlugins({
         analysisAllowed,
@@ -425,7 +426,6 @@ function CodeEditorSurface({
         highlightingTheme,
         foldIcons,
         includeMergeConflict,
-        extraPlugins: boundExtraPlugins,
       }),
     [
       analysisAllowed,
@@ -435,8 +435,11 @@ function CodeEditorSurface({
       highlightingTheme,
       foldIcons,
       includeMergeConflict,
-      boundExtraPlugins,
     ],
+  )
+  const plugins = useMemo(
+    () => (boundExtraPlugins?.length ? basePlugins.concat(boundExtraPlugins) : basePlugins),
+    [basePlugins, boundExtraPlugins],
   )
 
   const resolvedTheme = useMemo(() => theme, [theme])

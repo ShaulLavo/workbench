@@ -78,6 +78,8 @@ export interface HarnessAppProps {
 }
 
 const harnessOptions = new URLSearchParams(window.location.search)
+const editorLspModes = { off: 'off', workspace: 'workspace', custom: 'custom' } as const
+const initialEditorLsp = harnessOptions.get('editor-lsp')
 const importedEditorThemeEnabled = harnessOptions.has('imported-editor-theme')
 const editorPersistenceEnabled = harnessOptions.has('editor-persistence')
 const composerIframeEnabled = harnessOptions.has('composer-iframe')
@@ -231,11 +233,11 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
   const [useSecondWorkspace, setUseSecondWorkspace] = useState(false)
   const activeEditorBundle =
     useSecondWorkspace && secondEditorBundle ? secondEditorBundle : editorBundle
-  const [editorLspProbe] = useState(() =>
-    harnessOptions.has('editor-lsp')
-      ? createHarnessEditorLspProbe(editorBundle.lsp, harnessOptions.get('editor-lsp') === 'custom')
-      : null,
-  )
+  function lspProbe(mode: string | null) {
+    if (mode === null || mode === editorLspModes.off) return null
+    return createHarnessEditorLspProbe(editorBundle.lsp, mode === editorLspModes.custom)
+  }
+  const [editorLspProbe, setEditorLspProbe] = useState(() => lspProbe(initialEditorLsp))
   const [editorDisk, setEditorDisk] = useState('')
   const [showDiff, setShowDiff] = useState(false)
   const [diffMode, setDiffMode] = useState<'split' | 'stacked'>('split')
@@ -587,6 +589,16 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
             >
               Diff: {diffMode}
             </button>
+          ) : null}
+          {initialEditorLsp === editorLspModes.off ? (
+            <select
+              aria-label='Language plugin'
+              onChange={(event) => setEditorLspProbe(lspProbe(event.currentTarget.value))}
+            >
+              <option value={editorLspModes.off}>Off</option>
+              <option value={editorLspModes.workspace}>Workspace</option>
+              <option value={editorLspModes.custom}>Custom</option>
+            </select>
           ) : null}
           {editorLspProbe ? <EditorLspObservations probe={editorLspProbe} /> : null}
           {secondEditorBundle ? (
