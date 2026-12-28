@@ -11,6 +11,7 @@ const INTERNAL_STYLES = [
   'tokens.css',
   'icons.css',
   'ui.css',
+  'split.css',
   'tree.css',
   'terminal.css',
   'preview.css',

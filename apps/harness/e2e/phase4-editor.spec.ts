@@ -11,6 +11,11 @@ test('saves the shared buffer from both copies of an editor tab', async ({ page 
   await expect(copies).toHaveCount(2)
   await expect(copies.first()).toHaveAttribute('data-status', 'ready')
   await expect(copies.last()).toHaveAttribute('data-status', 'ready')
+  const split = page.getByRole('separator', { name: 'Resize editor groups' })
+  const width = () => copies.first().evaluate((element) => element.clientWidth)
+  const before = await width()
+  await split.press('ArrowRight')
+  await expect.poll(width).toBeGreaterThan(before)
   await copies.first().getByTestId('wb-editor-surface').click()
   await page.keyboard.type('/* SHARED_DRAFT */\n')
   await page.keyboard.press('Control+s')
@@ -466,6 +471,16 @@ for (const host of HARNESS_HOSTS) {
       const newPane = page.getByTestId('wb-diff-pane-new')
       await expect(oldPane).toBeVisible()
       await expect(newPane).toBeVisible()
+
+      const divider = page.getByRole('separator', { name: 'Resize diff panes' })
+      const start = (await divider.boundingBox())!
+      const originalWidth = () => oldPane.evaluate((pane) => pane.clientWidth)
+      const before = await originalWidth()
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(start.x + 40, start.y + start.height / 2)
+      await page.mouse.up()
+      await expect.poll(originalWidth).toBeGreaterThan(before + 35)
 
       const readPaneScrollTop = async (paneLocator: typeof oldPane): Promise<number> => {
         return await paneLocator.evaluate((pane) => {

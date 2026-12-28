@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { bindResizeHandle, type ResizeAction } from './resize-handle'
+
 import {
   DRAG_THRESHOLD_PX,
   dragPaneGeometry,
@@ -23,32 +25,6 @@ const MIN_PX: Readonly<Record<SplitterId, number>> = {
   terminal: LAYOUT_LIMITS.terminalMinPx,
 }
 
-const KEY_STEP_PX = 24
-const KEY_BIG_STEP_PX = 96
-
-interface DragGesture {
-  readonly splitter: SplitterId
-  readonly pointerId: number
-  readonly startCoord: number
-  latestCoord: number
-  dragged: boolean
-  readonly startGeometry: GlobalPaneGeometry
-  readonly startPx: number
-  readonly space: Space
-  readonly onPreviewGeometry: SplitterProps['onPreviewGeometry']
-  readonly onCommitGeometry: SplitterProps['onCommitGeometry']
-  readonly onDraggingChange: SplitterProps['onDraggingChange']
-}
-
-interface DragState {
-  gesture: DragGesture | undefined
-  frameId: number
-}
-
-type DragOutcome =
-  | { readonly kind: 'cancel' }
-  | { readonly kind: 'commit'; readonly coordinate: number }
-
 export type SplitterKeyAction = 'grow' | 'shrink' | 'min' | 'max' | 'toggle'
 
 export interface SplitterChangeMeta {
@@ -72,25 +48,6 @@ export interface SplitterProps {
   readonly onCommitGeometry: (next: GlobalPaneGeometry, meta: SplitterChangeMeta) => void
   readonly onDraggingChange?: (dragging: boolean) => void
   readonly className?: string
-}
-
-function keyDeltaPx(
-  splitter: SplitterId,
-  event: KeyboardEvent,
-): number | 'min' | 'max' | 'toggle' | null {
-  if (event.key === 'Enter' || event.key === ' ') return 'toggle'
-  if (event.key === 'Home') return 'min'
-  if (event.key === 'End') return 'max'
-  const step = event.shiftKey ? KEY_BIG_STEP_PX : KEY_STEP_PX
-  const vertical = splitter !== 'terminal'
-  if (vertical) {
-    if (event.key === 'ArrowRight') return GROWTH[splitter] * step
-    if (event.key === 'ArrowLeft') return -GROWTH[splitter] * step
-    return null
-  }
-  if (event.key === 'ArrowDown') return GROWTH[splitter] * step
-  if (event.key === 'ArrowUp') return -GROWTH[splitter] * step
-  return null
 }
 
 function computeKeyboardGeometry(
@@ -136,37 +93,6 @@ function computeKeyboardGeometry(
   return { next, keyAction }
 }
 
-function geometryAt(gesture: DragGesture, growth: number): GlobalPaneGeometry {
-  return dragPaneGeometry(gesture.splitter, {
-    startGeometry: gesture.startGeometry,
-    startPx: gesture.startPx,
-    growth,
-    space: gesture.space,
-  })
-}
-
-function finishDrag(state: DragState, outcome: DragOutcome): void {
-  const gesture = state.gesture
-  if (!gesture) return
-  state.gesture = undefined
-  if (state.frameId) cancelAnimationFrame(state.frameId)
-  state.frameId = 0
-  try {
-    if (outcome.kind === 'cancel' && gesture.dragged) {
-      gesture.onPreviewGeometry(gesture.startGeometry, { source: 'drag', dragGrowthPx: 0 })
-      return
-    }
-    if (outcome.kind === 'cancel') return
-    const growth = GROWTH[gesture.splitter] * (outcome.coordinate - gesture.startCoord)
-    const next = geometryAt(gesture, growth)
-    if (gesture.dragged) gesture.onPreviewGeometry(next, { source: 'drag', dragGrowthPx: growth })
-    if (next !== gesture.startGeometry)
-      gesture.onCommitGeometry(next, { source: 'drag', dragGrowthPx: growth })
-  } finally {
-    gesture.onDraggingChange?.(false)
-  }
-}
-
 /**
  * Accessible WAI-ARIA resize handle supporting pointer drag (RAF-throttled, pointer capture),
  * double-click collapse/reopen, and keyboard arrows, Shift+arrows, Home, End, and Enter.
@@ -184,104 +110,54 @@ export function Splitter({
   onDraggingChange,
   className,
 }: SplitterProps) {
-  const [dragging, setDragging] = useState(false)
-  const stateRef = useRef<DragState>({ gesture: undefined, frameId: 0 })
-
+  const ref = useRef<HTMLDivElement>(null)
   const vertical = splitter !== 'terminal'
   const closed = !isSplitterOpen(geometry, splitter)
 
-  useLayoutEffect(() => {
-    const state = stateRef.current
-    return () => finishDrag(state, { kind: 'cancel' })
-  }, [])
-
-  function readCoord(event: PointerEvent<HTMLDivElement>): number {
-    return vertical ? event.clientX : event.clientY
-  }
-
-  function flushFrame(): void {
-    const state = stateRef.current
-    state.frameId = 0
-    const gesture = state.gesture
-    if (!gesture) return
-    const growth = GROWTH[gesture.splitter] * (gesture.latestCoord - gesture.startCoord)
-    if (!gesture.dragged && Math.abs(growth) < DRAG_THRESHOLD_PX) return
-    gesture.dragged = true
-    gesture.onPreviewGeometry(geometryAt(gesture, growth), { source: 'drag', dragGrowthPx: growth })
-  }
-
-  function handlePointerDown(event: PointerEvent<HTMLDivElement>): void {
-    const state = stateRef.current
-    if (event.button !== 0 || state.gesture) return
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId)
-    } catch {
-      // An uncapturable or already-cancelled pointer cannot reliably deliver pointerup/cancel.
-      return
+  const begin = useEffectEvent(() => {
+    const startPx = closed ? 0 : measurePaneSize()
+    const space = measureSpace()
+    function change(delta: number, send: SplitterProps['onCommitGeometry']) {
+      const growth = delta * GROWTH[splitter]
+      const next = dragPaneGeometry(splitter, { startGeometry: geometry, startPx, growth, space })
+      send(next, { source: 'drag', dragGrowthPx: growth })
     }
-    event.preventDefault()
-    const startCoord = readCoord(event)
-    const startPx = isSplitterOpen(geometry, splitter) ? measurePaneSize() : 0
-    state.gesture = {
-      splitter,
-      pointerId: event.pointerId,
-      startCoord,
-      latestCoord: startCoord,
-      dragged: false,
-      startGeometry: geometry,
-      startPx,
-      space: measureSpace(),
-      onPreviewGeometry,
-      onCommitGeometry,
+    return {
+      preview: (delta: number) => change(delta, onPreviewGeometry),
+      commit(delta: number, previewed: boolean) {
+        if (previewed) change(delta, onPreviewGeometry)
+        change(delta, onCommitGeometry)
+      },
+      cancel: () => onPreviewGeometry(geometry, { source: 'drag', dragGrowthPx: 0 }),
       onDraggingChange,
     }
-    setDragging(true)
-    onDraggingChange?.(true)
-  }
-
-  function handlePointerMove(event: PointerEvent<HTMLDivElement>): void {
-    const state = stateRef.current
-    const gesture = state.gesture
-    if (!gesture || event.pointerId !== gesture.pointerId) return
-    gesture.latestCoord = readCoord(event)
-    if (!state.frameId) state.frameId = requestAnimationFrame(flushFrame)
-  }
-
-  function handlePointerUp(event: PointerEvent<HTMLDivElement>): void {
-    if (event.pointerId !== stateRef.current.gesture?.pointerId) return
-    setDragging(false)
-    finishDrag(stateRef.current, { kind: 'commit', coordinate: readCoord(event) })
-  }
-
-  function handlePointerAbort(event: PointerEvent<HTMLDivElement>): void {
-    if (event.pointerId !== stateRef.current.gesture?.pointerId) return
-    setDragging(false)
-    finishDrag(stateRef.current, { kind: 'cancel' })
-  }
-
-  function handleDoubleClick(): void {
-    const next = setSplitterOpen(geometry, splitter, !isSplitterOpen(geometry, splitter))
-    onCommitGeometry(next, { source: 'double-click' })
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-    const action = keyDeltaPx(splitter, event)
-    if (action === null) return
-    event.preventDefault()
-    const space = measureSpace()
-    const currentPx = isSplitterOpen(geometry, splitter) ? measurePaneSize() : 0
+  })
+  const doubleClick = useEffectEvent(() => {
+    onCommitGeometry(setSplitterOpen(geometry, splitter, closed), { source: 'double-click' })
+  })
+  const key = useEffectEvent((action: ResizeAction) => {
     const { next, keyAction } = computeKeyboardGeometry(
       splitter,
       geometry,
-      action,
-      space,
-      currentPx,
+      typeof action === 'number' ? action * GROWTH[splitter] : action,
+      measureSpace(),
+      closed ? 0 : measurePaneSize(),
     )
     onCommitGeometry(next, { source: 'keyboard', keyAction })
-  }
+  })
+  useLayoutEffect(() => {
+    const handle = ref.current
+    if (!handle) return
+    return bindResizeHandle(handle, vertical ? 'horizontal' : 'vertical', {
+      begin,
+      key,
+      doubleClick,
+    })
+  }, [vertical, splitter])
 
   return (
     <div
+      ref={ref}
       role='separator'
       tabIndex={0}
       aria-label={label}
@@ -292,16 +168,8 @@ export function Splitter({
       aria-valuenow={Math.round(Math.max(0, Math.min(100, valueNow)))}
       data-wb-splitter={splitter}
       data-orientation={vertical ? 'vertical' : 'horizontal'}
-      data-dragging={dragging ? 'true' : undefined}
       data-closed={closed ? 'true' : undefined}
       className={cx('wb-splitter', className)}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerAbort}
-      onLostPointerCapture={handlePointerAbort}
-      onDoubleClick={handleDoubleClick}
-      onKeyDown={handleKeyDown}
     />
   )
 }

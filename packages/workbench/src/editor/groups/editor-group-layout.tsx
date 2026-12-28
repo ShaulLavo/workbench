@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   DndContext,
   PointerSensor,
@@ -25,6 +25,7 @@ import {
 import { useSubscribable } from '../../core/react/index'
 import { FileTypeIcon } from '../../icons/react'
 import type { ThemeVersionSource } from '../../tokens/index'
+import { PanelGroup } from '../../ui/components/split-panels'
 import { BarTab, BarTabStrip, cx } from '../../ui/index'
 import type { EditorPlugin } from '@singapore-editor/dom'
 import type { HighlightingService, HighlightingThemeSource } from '@singapore-editor/highlighting'
@@ -361,26 +362,17 @@ export function EditorGroupLayout({
     }
 
     return (
-      <div
-        data-wb-editor-split={node.id}
-        data-axis={node.axis}
-        className={cx('wb-editor-split', `wb-editor-split-${node.axis}`)}
-      >
-        {node.children.map((child, index) => (
-          <Fragment key={child.node.id}>
-            {index > 0 ? (
-              <div
-                role='separator'
-                aria-orientation={node.axis === 'horizontal' ? 'vertical' : 'horizontal'}
-                className='wb-editor-split-divider'
-              />
-            ) : null}
-            <div className='wb-editor-split-child' style={{ flex: `${child.size} 1 0%` }}>
-              {renderNode(child.node)}
-            </div>
-          </Fragment>
-        ))}
-      </div>
+      <PanelGroup
+        splitId={node.id}
+        axis={node.axis}
+        label='Resize editor groups'
+        panels={node.children.map(({ node: child, size }) => ({
+          id: child.id,
+          size,
+          content: renderNode(child),
+        }))}
+        onResize={(sizes) => groups.resizeSplit?.(node.id, sizes)}
+      />
     )
   }
 

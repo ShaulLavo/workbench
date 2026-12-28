@@ -24,6 +24,7 @@ export interface DesktopSplitGridProps {
   readonly explorer?: ReactNode
   readonly editor: ReactNode
   readonly preview?: ReactNode
+  readonly previewLabel?: string
   readonly terminal?: ReactNode
   /** Switches between desktop split panes and single-pane phone layout without remounting pane DOM trees. */
   readonly mode?: 'desktop' | 'phone'
@@ -127,6 +128,7 @@ export function DesktopSplitGrid({
   explorer,
   editor,
   preview,
+  previewLabel = 'Resize preview',
   terminal,
   mode = 'desktop',
   mobileTabs,
@@ -316,7 +318,7 @@ export function DesktopSplitGrid({
             <Splitter
               key={drafts.generation}
               splitter='preview'
-              label='Resize preview'
+              label={previewLabel}
               controls={previewId}
               {...splitterGeometryProps('preview')}
               valueNow={previewPercent}

@@ -18,6 +18,7 @@ import { readChunkGraph } from './packed-chunks'
 const ROOT = process.cwd()
 const ALL_JS_SUBPATHS = [
   '@shaulavo/workbench',
+  '@shaulavo/workbench/split',
   '@shaulavo/workbench/core',
   '@shaulavo/workbench/tokens',
   '@shaulavo/workbench/icons/core',
@@ -278,6 +279,10 @@ function verifyDistExternalImports(pkgRoot: string): void {
       }
     }
     return specs
+  }
+
+  for (const spec of collectTransitiveSpecs('split.js')) {
+    if (!spec.startsWith('.')) throw new Error('Unexpected runtime dependency in split.js: ' + spec)
   }
 
   for (const headless of ['core/index.js', 'tokens/index.js', 'icons/core.js', 'tree/model.js']) {

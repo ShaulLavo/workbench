@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { observeWorkbenchTheme, type ThemeVersionSource } from '../../tokens/index'
-import { cx } from '../../ui/index'
+import { createSplitPane, cx } from '../../ui/index'
 import type { EditorTheme } from '@singapore-editor/core'
 import {
   createDiffRegionStore,
@@ -36,16 +36,13 @@ export interface DiffEditorViewProps {
 }
 
 function renderSplitPanes({ original, modified }: DiffPaneElements): HTMLElement {
-  const wrapper = original.ownerDocument.createElement('div')
-  wrapper.className = 'wb-diff-split'
   original.classList.add('wb-diff-pane')
   original.dataset.diffSide = 'old'
   original.dataset.testid = 'wb-diff-pane-old'
   modified.classList.add('wb-diff-pane')
   modified.dataset.diffSide = 'new'
   modified.dataset.testid = 'wb-diff-pane-new'
-  wrapper.append(original, modified)
-  return wrapper
+  return createSplitPane({ first: original, second: modified, label: 'Resize diff panes' })
 }
 
 interface DiffSurfaceProps {
