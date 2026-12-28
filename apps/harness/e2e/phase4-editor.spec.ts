@@ -255,6 +255,44 @@ test('undoes a saved edit after returning to a tab that stayed open', async ({
   await expect(disk).toContainText('SAVED_UNDO')
 })
 
+test('keeps Find and Replace open when extra plugins change', async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), 'Uses desktop editor keyboard shortcuts')
+  const errors = await openHarness(page, '/?editor-lsp=off')
+  const editor = page.locator('[data-wb-editor][data-document-id="src/App.tsx"]')
+  await expect(editor).toHaveAttribute('data-status', 'ready')
+  await editor.getByTestId('wb-editor-surface').click()
+  const mac = await page.evaluate(() => /mac/i.test(navigator.platform + navigator.userAgent))
+  await page.keyboard.press(mac ? 'Meta+Alt+f' : 'Control+h')
+  const find = editor.getByRole('textbox', { name: 'Find', exact: true })
+  const replace = editor.getByRole('textbox', { name: 'Replace', exact: true })
+  await find.fill('greeting')
+  await replace.fill('salutation')
+  const inputs = [await find.elementHandle(), await replace.elementHandle()]
+  const plugin = page.getByLabel('Language plugin')
+  const events = page.getByTestId('editor-lsp-events')
+
+  for (const [label, uri, field] of [
+    ['Workspace', 'file:///workspace/project/src/App.tsx', replace],
+    ['Custom', 'file:///overrides/App.tsx', find],
+    ['Off', null, replace],
+  ] as const) {
+    await field.focus()
+    // Change the plugin without moving focus to a fixture control.
+    await plugin.selectOption({ label })
+    if (uri) await expect(events).toContainText(`"method":"textDocument/didOpen","uri":"${uri}"`)
+    else await expect(events).toHaveCount(0)
+    for (const input of inputs) expect(await input.evaluate((node) => node.isConnected)).toBe(true)
+    await expect(field).toBeFocused()
+    await expect(find).toHaveValue('greeting')
+    await expect(replace).toHaveValue('salutation')
+  }
+
+  await editor.getByRole('button', { name: 'Replace All' }).click()
+  await expect(editor).toContainText('const salutation =')
+  await expect(editor).toContainText('{salutation}')
+  expect(errors).toEqual([])
+})
+
 test('resolves an LSP URI override with the adapter document ID', async ({ page }, testInfo) => {
   test.skip(isTouchProject(testInfo), 'Uses the desktop editor LSP fixture')
   await page.goto('/?editor-lsp=custom')
