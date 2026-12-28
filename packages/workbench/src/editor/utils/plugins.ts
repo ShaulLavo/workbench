@@ -11,12 +11,21 @@ import {
   createFoldGutterPlugin,
   createLineGutterPlugin,
   type FoldGutterIcon,
+  type FoldGutterSvgIcon,
 } from '@singapore-editor/gutters'
 import {
   createHighlightingPlugin,
   type HighlightingService,
   type HighlightingThemeSource,
 } from '@singapore-editor/highlighting'
+import { STROKE_ICON_GLYPHS } from '../../icons/stroke-glyphs'
+import { cx } from '../../ui/utils/cx'
+
+const foldChevron = {
+  kind: 'svg',
+  viewBox: '3 3 18 18',
+  path: STROKE_ICON_GLYPHS.chevron.paths[0],
+} satisfies FoldGutterSvgIcon
 
 export interface WorkbenchEditorPluginOptions {
   readonly languageId?: EditorSyntaxLanguageId | null
@@ -76,6 +85,12 @@ export function createWorkbenchEditorPlugins(
     ? [
         createFoldGutterPlugin({
           width: narrow ? 0 : 16,
+          icon: foldChevron,
+          buttonClassName: cx(
+            'wb-editor-fold-toggle',
+            options.foldIcons?.expandedIcon === undefined && 'wb-fold-default-expanded',
+            options.foldIcons?.collapsedIcon === undefined && 'wb-fold-default-collapsed',
+          ),
           expandedIcon: options.foldIcons?.expandedIcon,
           collapsedIcon: options.foldIcons?.collapsedIcon,
         }),
