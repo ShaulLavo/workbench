@@ -1,8 +1,0 @@
-node_modules
-dist
-.turbo
-**/generated/**
-bun.lock
-playwright-report
-test-results
-release-candidate

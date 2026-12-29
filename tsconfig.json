@@ -1,6 +1,6 @@
 {
   "$schema": "https://www.schemastore.org/tsconfig",
-  "extends": "./node_modules/@shaulavo/standards/config/tsconfig/dom.json",
+  "extends": "@shaulavo/standards/config/tsconfig/dom.json",
   "compilerOptions": {
     "module": "ESNext",
     "verbatimModuleSyntax": true,
