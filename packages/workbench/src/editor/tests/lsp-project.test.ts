@@ -1,0 +1,178 @@
+import { expect, test, vi } from 'vitest'
+import { createEditorBufferSession } from '@singapore-editor/core'
+import { createDocumentLogicalRevisionScope } from '@singapore-editor/core/internals'
+import { LspWorkspace } from '@singapore-editor/lsp'
+import type { ApplyWorkspaceEditRequest } from '@singapore-editor/lsp/editor'
+import type { WorkbenchLspBindings } from '../lsp/bridge'
+import { LanguageProject } from '../lsp/project'
+import { ProjectTreeState } from '../lsp/project-host'
+import { loadDocumentDraft } from '../utils/draft-store'
+import { fixture } from './lsp-fixture'
+
+const main = 'main.lang'
+const other = 'calls.lang'
+const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }
+const primary = 'primary'
+const next = 'next'
+
+function client() {
+  return {
+    workspace: new LspWorkspace(),
+    async request<T>() {
+      return { kind: 'full', items: [] } as T
+    },
+  }
+}
+
+async function setup() {
+  const f = fixture([
+    [main, 'old'],
+    [other, 'old()'],
+  ])
+  f.files.dispose()
+  const { docs } = f
+  const error = vi.fn()
+  docs.error = error
+  docs.retain(main)
+  const session = createEditorBufferSession((await loadDocumentDraft(docs.adapter, main))!.buffer)
+  let active = primary
+  const host = {
+    docs,
+    activeView: () => active,
+    currentPath: () => main,
+    visiblePaths: () => [main],
+    sessionFor: (path: string) => (path === main ? session : undefined),
+    showDrafts: vi.fn(),
+    openLocation: vi.fn(),
+    showReferences: vi.fn(),
+  }
+  const project = new LanguageProject({
+    host,
+    root: '/src',
+    policy: { isSource: (path) => path.endsWith('.lang') },
+  })
+  await project.files.start()
+  const connection = client()
+  project.setClient(connection)
+  let bindings!: WorkbenchLspBindings
+  project.plugin(primary, (options) => {
+    bindings = options
+    return { name: 'fixture', activate: () => [] }
+  })
+  const uri = project.files.uri(main)
+  const point = session.buffer.getDocumentSyncPoint()
+  const request: ApplyWorkspaceEditRequest = {
+    guard: {
+      documents: [
+        {
+          uri,
+          version: 1,
+          textSnapshot: session.getTextSnapshot(),
+          sourceRevision: point.revision,
+          sourceSegment: point.segment,
+        },
+      ],
+      isCurrent: () => session.buffer.getDocumentSyncPoint() === point,
+    },
+    logicalRevisionScope: createDocumentLogicalRevisionScope(),
+    originUri: uri,
+    originVersion: 1,
+    plan: {
+      annotations: new Map(),
+      operations: [main, other].map((path) => ({
+        kind: 'text-document',
+        uri: project.files.uri(path),
+        version: null,
+        edits: [{ range, newText: 'renamed' }],
+      })),
+    },
+    source: 'rename',
+    serverId: 'test',
+    label: 'Rename',
+    signal: new AbortController().signal,
+  }
+  return {
+    ...f,
+    host,
+    project,
+    session,
+    connection,
+    error,
+    request,
+    bindings,
+    switchView() {
+      active = next
+    },
+    [Symbol.dispose]() {
+      project.dispose()
+      f[Symbol.dispose]()
+    },
+  }
+}
+
+test('one borrowed client checks and renames both live and closed sources without saving', async () => {
+  using f = await setup()
+  const request = vi.spyOn(f.connection, 'request')
+  expect(await f.project.check(new AbortController().signal)).toEqual({
+    files: 2,
+    skipped: 0,
+    items: [],
+  })
+  expect(request.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+    { textDocument: { uri: 'file:///src/main.lang' } },
+    { textDocument: { uri: 'file:///src/calls.lang' } },
+  ])
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toEqual({ status: 'applied' })
+  expect(f.host.showDrafts).toHaveBeenCalledWith([main, other])
+  expect(f.docs.exportText(other)).toBe('renamed()')
+  expect(f.session.materializeFullText()).toBe('renamed')
+  expect(f.disk.get(other)).toBe('old()')
+  f.session.undo()
+  expect(f.session.materializeFullText()).toBe('old')
+})
+
+test('the initiating view, generation and connection must stay current through rename', async () => {
+  using f = await setup()
+  const apply = () => f.bindings.onApplyWorkspaceEdit!(f.request)
+  expect(f.project.beginRename()).toBe(true)
+  f.project.setClient(client())
+  expect(await apply()).toEqual({ status: 'cancelled' })
+  expect(f.project.beginRename()).toBe(true)
+  f.project.files.attachmentChanged(other)
+  expect(await apply()).toEqual({ status: 'cancelled' })
+  expect(f.project.beginRename()).toBe(true)
+  f.switchView()
+  expect(await apply()).toEqual({ status: 'cancelled' })
+  f.docs.treeState.set(ProjectTreeState.Incomplete)
+  expect(f.project.beginRename()).toBe(false)
+  expect(f.docs.snapshots()).toEqual([])
+  expect(f.host.showDrafts).not.toHaveBeenCalled()
+})
+
+test('only the active view can open definitions or reference previews', async () => {
+  using f = await setup()
+  const target = { path: other, uri: f.project.files.uri(other), range }
+  const options = { kind: 'definition', openMode: 'aside' } as const
+  const open = () => {
+    f.bindings.onOpenDefinition!(target, options)
+    f.bindings.onOpenReferences!({ uri: f.request.originUri, targets: [target] })
+  }
+  open()
+  f.switchView()
+  open()
+  expect(f.host.openLocation).toHaveBeenCalledExactlyOnceWith(
+    { path: other, line: 1, column: 1 },
+    options,
+  )
+  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([
+    { path: other, line: 1, column: 1, before: '', match: 'old', after: '()' },
+  ])
+})
+
+test('a replaced connection cannot publish a late project check', async () => {
+  using f = await setup()
+  const result = f.project.check(new AbortController().signal)
+  f.project.setClient(client())
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+})
