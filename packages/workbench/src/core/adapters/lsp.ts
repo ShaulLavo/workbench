@@ -23,3 +23,10 @@ export interface LspHostAdapter {
   openLocation(location: LspLocation, focus: ActivationFocusDecision): boolean
   dispose?(): void
 }
+
+export const ProjectTreeState = {
+  Reading: 'reading',
+  Current: 'current',
+  Incomplete: 'incomplete',
+} as const
+export type ProjectTreeState = (typeof ProjectTreeState)[keyof typeof ProjectTreeState]

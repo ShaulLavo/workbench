@@ -5,7 +5,7 @@ import { LspWorkspace } from '@singapore-editor/lsp'
 import type { ApplyWorkspaceEditRequest } from '@singapore-editor/lsp/editor'
 import type { WorkbenchLspBindings } from '../lsp/bridge'
 import { LanguageProject } from '../lsp/project'
-import { ProjectTreeState } from '../lsp/project-host'
+import { ProjectTreeState } from '../../core'
 import { loadDocumentDraft, resolveDocumentConflict } from '../utils/draft-store'
 import { projectDocuments } from './lsp-fixture'
 

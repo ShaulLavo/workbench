@@ -26,7 +26,7 @@ Supply the configured Singapore options in the app. Share the connection across 
 
 ## Files and views
 
-The host supplies a Workbench document adapter keyed by folder-relative paths, the current listing and dirty paths, and the active pane and buffer sessions. Set `treeState` to `ProjectTreeState.Reading` before refreshing the listing. After reconciling retained drafts, publish `Current` or `Incomplete` and increment `changed`. Call `project.files.attachmentChanged(path)` on attach and before detach. The host decides where to open a location, which pane receives an aside request, and how to present reference excerpts and newly dirty drafts.
+The host supplies a Workbench document adapter keyed by folder-relative paths, the current listing and dirty paths, and the active pane and buffer sessions. Import `ProjectTreeState` from `@shaulavo/workbench/core`. Set `treeState` to `ProjectTreeState.Reading` before refreshing the listing. After reconciling retained drafts, publish `Current` or `Incomplete` and increment `changed`. Call `project.files.attachmentChanged(path)` on attach and before detach. The host decides where to open a location, which pane receives an aside request, and how to present reference excerpts and newly dirty drafts.
 
 For a service that receives a copy of the folder, supply a `ProjectFileStore` as `store`. It receives absolute paths and normalized text. Workbench publishes unsaved source text at handoff and sends metadata edits after a short delay. A service that reads disk directly uses the disk index for closed files. Workbench rejects an unversioned edit if the draft differs from that index.
 

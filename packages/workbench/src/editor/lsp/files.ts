@@ -1,4 +1,9 @@
-import { createSubscribable, type LoadedDocument, type Subscribable } from '../../core'
+import {
+  ProjectTreeState,
+  createSubscribable,
+  type LoadedDocument,
+  type Subscribable,
+} from '../../core'
 import { documentAnalysisAllowed as eligible } from '../utils/large-file'
 import {
   DraftChangeKind,
@@ -12,7 +17,6 @@ import type {
   LanguageServerNavigationKind,
 } from '@singapore-editor/lsp/editor'
 import {
-  ProjectTreeState,
   type ProjectDocuments,
   type ProjectFileStore,
   type ProjectSourceFile,

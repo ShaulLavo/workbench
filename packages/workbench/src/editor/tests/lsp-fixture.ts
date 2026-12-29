@@ -1,6 +1,11 @@
-import { createSubscribable, type EditorDocumentAdapter, type LoadedDocument } from '../../core'
+import {
+  ProjectTreeState,
+  createSubscribable,
+  type EditorDocumentAdapter,
+  type LoadedDocument,
+} from '../../core'
 import { ProjectFiles } from '../lsp/files'
-import { ProjectTreeState, type ProjectSourceFile } from '../lsp/project-host'
+import type { ProjectSourceFile } from '../lsp/project-host'
 import { typeScriptProjectPolicy } from '../lsp/typescript'
 import { ProjectPaths } from '../lsp/paths'
 import {

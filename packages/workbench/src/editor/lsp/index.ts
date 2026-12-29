@@ -21,7 +21,6 @@ export {
 } from './diagnostic-peek'
 export { LanguageProject, type LanguageProjectOptions } from './project'
 export {
-  ProjectTreeState,
   type ProjectDocuments,
   type ProjectFileStore,
   type ProjectSourceFile,

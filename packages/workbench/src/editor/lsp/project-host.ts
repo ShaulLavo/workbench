@@ -1,13 +1,12 @@
-import type { EditorDocumentAdapter, LoadedDocument, LspLocation, Subscribable } from '../../core'
+import type {
+  EditorDocumentAdapter,
+  LoadedDocument,
+  LspLocation,
+  ProjectTreeState,
+  Subscribable,
+} from '../../core'
 import type { EditorBufferSession } from '@singapore-editor/core'
 import type { LanguageServerNavigationOptions } from '@singapore-editor/lsp/editor'
-
-export const ProjectTreeState = {
-  Reading: 'reading',
-  Current: 'current',
-  Incomplete: 'incomplete',
-} as const
-export type ProjectTreeState = (typeof ProjectTreeState)[keyof typeof ProjectTreeState]
 
 /** The folder publishes a change after reconciling its retained drafts with a new listing. */
 export interface ProjectDocuments {
