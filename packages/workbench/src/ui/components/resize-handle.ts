@@ -5,6 +5,7 @@ export type ResizeAction = number | 'min' | 'max' | 'toggle'
 
 const KEY_STEP_PX = 24
 const KEY_BIG_STEP_PX = 96
+const NO_BUTTONS = 0
 
 interface ResizeDrag {
   preview(delta: number): void
@@ -93,6 +94,20 @@ export function bindResizeHandle(handle: HTMLElement, axis: SplitAxis, input: Re
     active.frame ??= requestAnimationFrame(flush)
   }
 
+  function releaseDelta(gesture: Gesture, event?: PointerEvent): number {
+    if (event?.type === 'pointerup') return coordinate(event) - gesture.start
+    // Chromium can drop capture on a buttonless move before pointerup reaches another
+    // element. Keep the last drag position, ignoring motion after the release.
+    if (
+      event?.type === 'lostpointercapture' &&
+      event.pointerType === 'mouse' &&
+      event.buttons === NO_BUTTONS &&
+      handle.isConnected
+    )
+      return gesture.delta
+    return 0
+  }
+
   function finish(event?: PointerEvent): void {
     const gesture = active
     if (!gesture || (event && event.pointerId !== gesture.id)) return
@@ -101,7 +116,7 @@ export function bindResizeHandle(handle: HTMLElement, axis: SplitAxis, input: Re
     if (gesture.frame !== undefined) cancelAnimationFrame(gesture.frame)
     delete handle.dataset.dragging
     const { drag, previewed } = gesture
-    const delta = event?.type === 'pointerup' ? coordinate(event) - gesture.start : 0
+    const delta = releaseDelta(gesture, event)
     try {
       if (Math.abs(delta) >= DRAG_THRESHOLD_PX) return drag.commit(delta, previewed)
       if (previewed) drag.cancel()
