@@ -31,3 +31,5 @@ export {
 export type { ProjectFilePolicy, ProjectProjection, ProjectOverride } from './policy'
 export { typeScriptProjectPolicy } from './typescript'
 export { notifyProjectFileChanges, type ProjectFileChange } from './watched-files'
+export { Problems, type ProblemsProps } from './problems'
+export type { Problem, ProjectProgress, ProjectDiagnostics } from './diagnostics'

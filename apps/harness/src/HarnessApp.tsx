@@ -51,6 +51,7 @@ import { observeWorkbenchTheme, readTerminalTokenColors } from '@shaulavo/workbe
 import { FileTreeView } from '@shaulavo/workbench/tree'
 import type { Terminal } from 'ghostty-webgpu'
 import { ComposerIframeFixture } from './composer-iframe-fixture'
+import { ProblemsFixture } from './problems-fixture'
 import {
   createHarnessEditorBundle,
   createHarnessEditorLspProbe,
@@ -184,6 +185,7 @@ function readRootTerminalBg(): string {
 
 export function HarnessApp(props: HarnessAppProps) {
   if (composerIframeEnabled) return <ComposerIframeFixture />
+  if (harnessOptions.has('editor-problems')) return <ProblemsFixture />
   return <HarnessWorkspace {...props} />
 }
 

@@ -1012,6 +1012,7 @@ import {
   type DiagnosticPeekClientRect,
   type DiagnosticPeekPlacement,
   LanguageProject,
+  Problems,
   notifyProjectFileChanges,
   type WorkbenchLspBindings,
 } from "@shaulavo/workbench/editor/lsp";
@@ -1061,12 +1062,13 @@ export type AllConsumerTypes = [
   EditorSessionAttachment,
   DiagnosticPeekClientRect,
   DiagnosticPeekPlacement,
-  typeof LanguageProject,
-  typeof notifyProjectFileChanges,
   WorkbenchLspBindings,
 ];
 
 export const allConsumerValues = [
+  LanguageProject,
+  Problems,
+  notifyProjectFileChanges,
   WorkbenchShell,
   DesktopSplitGrid,
   MobilePaneShell,

@@ -43,6 +43,10 @@ For a DOM host, import `createSplitPane` from `@shaulavo/workbench/split`. Appen
 `setAxis` on the returned element to change direction. See [split panes](docs/split-panes.md)
 for keyboard controls and how to save editor group sizes.
 
+## Language features
+
+Share a [language project](docs/language-projects.md) across editor panes for rename, references, workspace edits with undo and a Problems list. Import it from `@shaulavo/workbench/editor/lsp` and supply a ready Singapore client. The host controls the connection and watches the folder.
+
 ## Preparing editor saves
 
 An editor host can supply `prepareSave(documentId, text)` on its document adapter. Return a promise of non-overlapping replacements with `from`, `to` and `text`. Offsets count UTF-16 code units and the end is exclusive. An empty list leaves the buffer unchanged. Reject the promise to stop the write and show the error on the draft.
