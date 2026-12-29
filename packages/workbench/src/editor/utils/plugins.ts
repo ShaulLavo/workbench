@@ -3,21 +3,24 @@ import {
   createDocumentLinkPlugin,
   createMergeConflictPlugin,
   createOccurrenceHighlightPlugin,
+  multiCursor,
   type EditorPlugin,
 } from '@singapore-editor/dom'
 import type { EditorSyntaxLanguageId } from '@singapore-editor/core'
-import { createEditorFindPlugin } from '@singapore-editor/find'
+import { find } from '@singapore-editor/find'
 import {
-  createFoldGutterPlugin,
-  createLineGutterPlugin,
+  folding,
+  lineNumbers,
   type FoldGutterIcon,
   type FoldGutterSvgIcon,
+  type FoldingOptions,
 } from '@singapore-editor/gutters'
 import {
   createHighlightingPlugin,
   type HighlightingService,
   type HighlightingThemeSource,
 } from '@singapore-editor/highlighting'
+import { createLexicalPlugin } from '@singapore-editor/lexical'
 import { STROKE_ICON_GLYPHS } from '../../icons/stroke-glyphs'
 import { cx } from '../../ui/utils/cx'
 
@@ -30,7 +33,7 @@ const foldChevron = {
 export interface WorkbenchEditorPluginOptions {
   readonly languageId?: EditorSyntaxLanguageId | null
   readonly analysisAllowed?: boolean
-  /** Collapses the fold gutter to 0px on narrow/phone viewports while preserving line numbers. */
+  /** Keeps line numbers and folding commands without mounting fold buttons. */
   readonly narrowViewport?: boolean
   /** Uses Singapore's built-in highlighting plugin when no custom `highlightingService` is supplied. */
   readonly useDefaultHighlighting?: boolean
@@ -45,70 +48,65 @@ export interface WorkbenchEditorPluginOptions {
   readonly extraPlugins?: readonly EditorPlugin[]
 }
 
-function buildSyntaxPlugins(
-  options: WorkbenchEditorPluginOptions,
-  analysisAllowed: boolean,
-): readonly EditorPlugin[] {
-  if (!analysisAllowed) return []
-  if (options.highlightingService) {
-    return [
-      createHighlightingPlugin({
+export function buildSyntaxPlugins(options: WorkbenchEditorPluginOptions): readonly EditorPlugin[] {
+  if (options.analysisAllowed === false) return []
+  const service = options.highlightingService
+  if (!service && !options.useDefaultHighlighting) return []
+  // Only a host-provided service has a resolver for imported theme IDs.
+  const worker = service
+    ? createHighlightingPlugin({
         name: 'workbench.syntax',
-        service: options.highlightingService,
+        service,
         theme: options.highlightingTheme,
-      }),
-    ]
+      })
+    : createHighlightingPlugin()
+  return [createLexicalPlugin({ mode: 'preview' }), worker]
+}
+
+export function workbenchFoldOptions({
+  narrowViewport,
+  foldIcons,
+}: WorkbenchEditorPluginOptions): FoldingOptions {
+  if (narrowViewport) return { gutter: false }
+  return {
+    width: 16,
+    icon: foldChevron,
+    buttonClassName: cx(
+      'wb-editor-fold-toggle',
+      foldIcons?.expandedIcon === undefined && 'wb-fold-default-expanded',
+      foldIcons?.collapsedIcon === undefined && 'wb-fold-default-collapsed',
+    ),
+    expandedIcon: foldIcons?.expandedIcon,
+    collapsedIcon: foldIcons?.collapsedIcon,
   }
-  if (options.useDefaultHighlighting) {
-    return [createHighlightingPlugin()]
-  }
-  return []
 }
 
 /**
- * Builds the baseline Singapore plugin stack.
- * Always mounts line gutter and find; collapses fold gutter on narrow viewports; disables
- * syntax/bracket/occurrence/merge-conflict analysis above large-file thresholds.
+ * Line numbers, multiple cursors and Find stay available for large files.
+ * Narrow viewports hide the fold gutter while keeping the keyboard commands.
  */
 export function createWorkbenchEditorPlugins(
   options: WorkbenchEditorPluginOptions = {},
 ): readonly EditorPlugin[] {
-  const analysisAllowed = options.analysisAllowed ?? true
-  const narrow = options.narrowViewport ?? false
-  const includeMergeConflict = options.includeMergeConflict ?? true
+  return composeEditorPlugins(options, buildSyntaxPlugins(options))
+}
 
-  const syntaxPlugins = buildSyntaxPlugins(options, analysisAllowed)
+export function composeEditorPlugins(
+  options: WorkbenchEditorPluginOptions,
+  syntax: readonly EditorPlugin[],
+): readonly EditorPlugin[] {
+  const plugins = syntax.concat(lineNumbers(), multiCursor(), find())
+  const extraPlugins = options.extraPlugins ?? []
+  if (options.analysisAllowed === false) return plugins.concat(extraPlugins)
 
-  const corePlugins: readonly EditorPlugin[] = [createLineGutterPlugin(), createEditorFindPlugin()]
-
-  const analysisPlugins: readonly EditorPlugin[] = analysisAllowed
-    ? [
-        createFoldGutterPlugin({
-          width: narrow ? 0 : 16,
-          icon: foldChevron,
-          buttonClassName: cx(
-            'wb-editor-fold-toggle',
-            options.foldIcons?.expandedIcon === undefined && 'wb-fold-default-expanded',
-            options.foldIcons?.collapsedIcon === undefined && 'wb-fold-default-collapsed',
-          ),
-          expandedIcon: options.foldIcons?.expandedIcon,
-          collapsedIcon: options.foldIcons?.collapsedIcon,
-        }),
-      ].concat(
-        includeMergeConflict
-          ? [createMergeConflictPlugin({ compare: options.compareMergeConflict })]
-          : [],
-        [
-          createBracketMatchPlugin({
-            style: { backgroundColor: 'var(--wb-row-selected)' },
-          }),
-          createOccurrenceHighlightPlugin({
-            style: { backgroundColor: 'var(--wb-row-hover)' },
-          }),
-          createDocumentLinkPlugin(),
-        ],
-      )
-    : []
-
-  return syntaxPlugins.concat(corePlugins, analysisPlugins, options.extraPlugins ?? [])
+  plugins.push(folding(workbenchFoldOptions(options)))
+  if (options.includeMergeConflict !== false) {
+    plugins.push(createMergeConflictPlugin({ compare: options.compareMergeConflict }))
+  }
+  return plugins.concat(
+    createBracketMatchPlugin({ style: { backgroundColor: 'var(--wb-row-selected)' } }),
+    createOccurrenceHighlightPlugin({ style: { backgroundColor: 'var(--wb-row-hover)' } }),
+    createDocumentLinkPlugin(),
+    extraPlugins,
+  )
 }

@@ -263,6 +263,9 @@ createRoot(document.getElementById("root")!).render(
       'main.tsx': `
 import { createRoot } from "react-dom/client";
 import { EditorTabBar, CodeEditor } from "@shaulavo/workbench/editor";
+import type { Editor } from "@singapore-editor/dom";
+import { find } from "@singapore-editor/find";
+let editor: Editor | null = null;
 const NO_CONFLICT = { getSnapshot: () => undefined, subscribe: () => () => {} };
 const adapter = {
   getConflict: () => NO_CONFLICT,
@@ -272,7 +275,8 @@ const adapter = {
 createRoot(document.getElementById("root")!).render(
   <div style={{ width: 520, height: 320, display: "flex", flexDirection: "column" }}>
     <EditorTabBar groupId="g1" tabs={[{ id: "t1", documentId: "a.ts", path: "src/a.ts", label: "a.ts" }]} selectedTabId="t1" onSelectTab={() => {}} onCloseTab={() => {}} />
-    <CodeEditor adapter={adapter} documentId="a.ts" path="src/a.ts" />
+    <button onClick={() => editor?.get(find)?.openReplace()}>Find and replace</button>
+    <CodeEditor adapter={adapter} documentId="a.ts" path="src/a.ts" onEditorReady={instance => { editor = instance }} />
   </div>,
 );
 `,
@@ -637,6 +641,8 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
     await surface.click()
     await editorPage.keyboard.type('/* packed input */')
     await bareEditor.getByText('packed input', { exact: false }).waitFor()
+    await editorPage.getByRole('button', { name: 'Find and replace' }).click()
+    await bareEditor.getByRole('textbox', { name: 'Replace', exact: true }).waitFor()
     const editorCssOk = await editorPage.evaluate(() => {
       const viewDisplay = getComputedStyle(document.querySelector('.wb-editor-view')!).display
       const cssText = Array.from(document.styleSheets)
@@ -745,10 +751,24 @@ async function verifyEngine(browser: Browser, engineName: string, baseUrl: strin
       )
     }
     await editorComposerPage.waitForSelector('.wb-composer [data-wb-mention-chip="src/App.tsx"]')
+    await editorComposerPage.getByLabel('Message').focus()
+    await editorComposerPage.keyboard.insertText('Edited')
+    await editorComposerPage
+      .getByTestId('wb-composer-surface')
+      .filter({ hasText: 'Edited' })
+      .waitFor()
 
     // 10. `./editor/diff`
     const editorDiffPage = await openFixture('entry-editor-diff')
     await editorDiffPage.waitForSelector('.wb-diff-view')
+    await editorDiffPage
+      .getByTestId('wb-diff-pane-old')
+      .filter({ hasText: 'const a = 1;' })
+      .waitFor()
+    await editorDiffPage
+      .getByTestId('wb-diff-pane-new')
+      .filter({ hasText: 'const a = 2;' })
+      .waitFor()
     const diffDisplay = await editorDiffPage.$eval(
       '.wb-diff-view',
       (el) => getComputedStyle(el).display,

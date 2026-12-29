@@ -136,6 +136,7 @@
     "@singapore-editor/find": "catalog:",
     "@singapore-editor/gutters": "catalog:",
     "@singapore-editor/highlighting": "catalog:",
+    "@singapore-editor/lexical": "catalog:",
     "@singapore-editor/lsp": "catalog:",
     "@singapore-editor/markdown": "catalog:",
     "@singapore-editor/react": "catalog:",
@@ -157,15 +158,16 @@
     "@dnd-kit/core": "6.3.1",
     "@dnd-kit/sortable": "10.0.0",
     "@dnd-kit/utilities": "3.2.2",
-    "@singapore-editor/core": "0.2.17",
-    "@singapore-editor/diff": "0.2.17",
-    "@singapore-editor/dom": "0.2.17",
-    "@singapore-editor/find": "0.2.17",
-    "@singapore-editor/gutters": "0.2.17",
-    "@singapore-editor/highlighting": "0.2.21",
-    "@singapore-editor/lsp": "0.2.15",
-    "@singapore-editor/markdown": "0.2.17",
-    "@singapore-editor/react": "0.2.17",
+    "@singapore-editor/core": "0.2.20",
+    "@singapore-editor/diff": "0.2.25",
+    "@singapore-editor/dom": "0.2.24",
+    "@singapore-editor/find": "0.2.24",
+    "@singapore-editor/gutters": "0.2.24",
+    "@singapore-editor/highlighting": "0.2.29",
+    "@singapore-editor/lexical": "0.1.3",
+    "@singapore-editor/lsp": "0.2.22",
+    "@singapore-editor/markdown": "0.2.25",
+    "@singapore-editor/react": "0.2.24",
     "ghostty-webgpu": "0.3.38",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
@@ -199,6 +201,9 @@
       "optional": true
     },
     "@singapore-editor/highlighting": {
+      "optional": true
+    },
+    "@singapore-editor/lexical": {
       "optional": true
     },
     "@singapore-editor/lsp": {

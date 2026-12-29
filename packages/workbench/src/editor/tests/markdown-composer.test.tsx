@@ -15,7 +15,6 @@ import {
 } from '@singapore-editor/dom'
 import {
   createHighlightingService,
-  type HighlightingService,
   type HighlightingThemeSource,
 } from '@singapore-editor/highlighting'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -33,6 +32,7 @@ function createTestPluginContext(
     },
     log: () => undefined,
     registerLogger: () => noDisposal,
+    registerViewportHighlighter: () => ({ ...noDisposal, invalidate: () => undefined }),
     registerHighlighter: () => noDisposal,
     registerSyntaxProvider: () => ({ ...noDisposal, registrationId: Symbol() }),
     getEffectiveSyntaxRegistration: () => null,
@@ -108,26 +108,20 @@ interface FakeEditorRecord {
   text: string
   cursor: { row: number; column: number }
   materializeCalls: number
-  setProviderCalls: number
   mountRefCalls: number
   unmountRefCalls: number
   mountRef: (element: HTMLElement | null) => void
-  provider: EditorInlineReplacementProvider | null
   plugins: readonly EditorPlugin[]
-  onChange?: (state: { cursor: { row: number; column: number }; selectionCount: number }) => void
+  onStateChange?: (state: {
+    cursor: { row: number; column: number }
+    selectionCount: number
+  }) => void
   snapshot: ReturnType<typeof createStringTextSnapshot>
   emitChange(): void
   setText(next: string, cursor?: { row: number; column: number }): void
-  readonly editor: {
-    setInlineReplacementProvider: (
-      provider: EditorInlineReplacementProvider | null,
-      options?: { readonly trigger?: string },
-    ) => void
-  }
 }
 
 const fakeEditors: FakeEditorRecord[] = []
-const controllerToRecord = new WeakMap<object, FakeEditorRecord>()
 
 function cursorAtEnd(text: string): { row: number; column: number } {
   const lines = text.split('\n')
@@ -142,10 +136,7 @@ vi.mock('@singapore-editor/react', () => ({
       readonly languageId?: string | null
     }
     readonly plugins?: readonly EditorPlugin[]
-    readonly onChange?: (state: {
-      cursor: { row: number; column: number }
-      selectionCount: number
-    }) => void
+    readonly onStateChange?: FakeEditorRecord['onStateChange']
   }) {
     let record = fakeEditors.find((entry) => entry.documentId === options.document.documentId)
     if (!record) {
@@ -156,7 +147,6 @@ vi.mock('@singapore-editor/react', () => ({
         text: initial,
         cursor: cursorAtEnd(initial),
         materializeCalls: 0,
-        setProviderCalls: 0,
         mountRefCalls: 0,
         unmountRefCalls: 0,
         mountRef(element: HTMLElement | null) {
@@ -166,12 +156,11 @@ vi.mock('@singapore-editor/react', () => ({
             created.unmountRefCalls += 1
           }
         },
-        provider: null,
         plugins: options.plugins ?? [],
-        onChange: options.onChange,
+        onStateChange: options.onStateChange,
         snapshot: createStringTextSnapshot(initial),
         emitChange() {
-          this.onChange?.({ cursor: this.cursor, selectionCount: 1 })
+          this.onStateChange?.({ cursor: this.cursor, selectionCount: 1 })
         },
         setText(next: string, cursor?: { row: number; column: number }) {
           this.text = next
@@ -179,24 +168,18 @@ vi.mock('@singapore-editor/react', () => ({
           this.cursor = cursor ?? cursorAtEnd(next)
           this.emitChange()
         },
-        editor: {
-          setInlineReplacementProvider(provider) {
-            created.setProviderCalls += 1
-            created.provider = provider
-          },
-        },
       }
       fakeEditors.push(created)
       record = created
     }
-    record.onChange = options.onChange
+    record.onStateChange = options.onStateChange
     record.plugins = options.plugins ?? []
 
-    const controller = {
+    return {
       ref: record.mountRef,
       getState: () => ({ cursor: record.cursor, selectionCount: 1 }),
       getTextSnapshot: () => record.snapshot,
-      materializeFullText: () => {
+      getText: () => {
         record.materializeCalls += 1
         return record.text
       },
@@ -222,15 +205,6 @@ vi.mock('@singapore-editor/react', () => ({
         },
       },
     }
-    controllerToRecord.set(controller, record)
-    return controller
-  },
-  useEditorSelector(
-    controller: object,
-    selector: (snapshot: { readonly editor: unknown }) => unknown,
-  ) {
-    const record = controllerToRecord.get(controller)
-    return selector({ editor: record?.editor ?? null })
   },
 }))
 
@@ -339,7 +313,6 @@ describe('MarkdownComposer Phase 1A contracts', () => {
       />,
     )
     const editorRec = fakeEditors[0]!
-    expect(editorRec.setProviderCalls).toBe(0)
     expect(editorRec.plugins.map((plugin) => plugin.name)).toEqual([
       'singapore.markdown',
       'workbench.composer-mentions',
@@ -474,7 +447,7 @@ describe('MarkdownComposer Phase 1A contracts', () => {
     expect(host).not.toBeNull()
   })
 
-  it('never calls materializeFullText during typing without onChange even when promptHistory is configured', () => {
+  it('skips full text reads while typing without onChange even with prompt history', () => {
     const host = mountBare(<MarkdownComposer defaultValue='' promptHistory={['previous prompt']} />)
     const editorRec = fakeEditors[0]!
     const surface = host.querySelector<HTMLDivElement>('.wb-composer-surface')!
@@ -487,24 +460,37 @@ describe('MarkdownComposer Phase 1A contracts', () => {
     expect(editorRec.materializeCalls).toBe(0)
   })
 
-  it('wires Markdown syntax highlighting (shared service or extraPlugins) and keeps canonical plugin identities stable across presentation switches', () => {
-    const backingService = createHighlightingService()
-    const syntaxProvider = backingService.syntaxProvider()
-    const highlighterProvider = {
-      name: 'stub-highlighter',
-      supports: () => true,
-      createSession: () => ({ update() {}, dispose() {} }),
+  it('browses older prompts and restores a multiline draft with its caret at the end', () => {
+    const draft = 'unfinished\nsecond line'
+    const host = mountBare(
+      <MarkdownComposer defaultValue={draft} promptHistory={['oldest', 'newest']} />,
+    )
+    const editor = fakeEditors[0]!
+    const surface = host.querySelector<HTMLDivElement>('.wb-composer-surface')!
+    const press = (key: string) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      act(() => void surface.dispatchEvent(event))
+      return event.defaultPrevented
     }
-    const disposeSpy = vi.fn()
-    const syntaxProviderSpy = vi.fn(() => syntaxProvider)
-    const highlighterProviderSpy = vi.fn(() => highlighterProvider)
-    const usesHighlighterSpy = vi.fn(() => true)
-    const sharedService = {
-      syntaxProvider: syntaxProviderSpy,
-      highlighterProvider: highlighterProviderSpy,
-      usesHighlighter: usesHighlighterSpy,
-      dispose: disposeSpy,
-    } as unknown as HighlightingService
+    expect(press('ArrowUp')).toBe(false)
+    expect(editor.materializeCalls).toBe(0)
+    editor.cursor = { row: 0, column: 0 }
+    expect(press('ArrowUp')).toBe(true)
+    expect(editor.text).toBe('newest')
+    editor.cursor = { row: 0, column: 0 }
+    expect(press('ArrowUp')).toBe(true)
+    expect(editor.text).toBe('oldest')
+    expect(press('ArrowDown')).toBe(true)
+    expect(editor.text).toBe('newest')
+    expect(press('ArrowDown')).toBe(true)
+    expect(editor.text).toBe(draft)
+    expect(editor.cursor).toEqual(cursorAtEnd(draft))
+    expect(press('ArrowDown')).toBe(false)
+    expect(editor.materializeCalls).toBe(1)
+  })
+
+  it('borrows a themed syntax provider and keeps the plugins across mode changes', async () => {
+    const sharedService = createHighlightingService()
     const sharedTheme: HighlightingThemeSource = {
       current: () => ({ format: 'vscode', id: 'composer-test' }),
     }
@@ -533,29 +519,18 @@ describe('MarkdownComposer Phase 1A contracts', () => {
       const markdownPlugin = editorRec.plugins[1]!
       const mentionPlugin = editorRec.plugins[2]!
 
-      // Activating the syntax plugin borrows the shared service and registers both structure + imported colors.
-      let registeredSyntax = 0
-      let registeredHighlighters = 0
-      const syntaxContext = createTestPluginContext({
-        registerSyntaxProvider: () => {
-          registeredSyntax += 1
-          return { dispose() {}, registrationId: Symbol() }
-        },
-        registerHighlighter: () => {
-          registeredHighlighters += 1
-          return { dispose() {} }
-        },
-      })
-      const activation = syntaxPlugin.activate(syntaxContext)
-      expect(syntaxProviderSpy).toHaveBeenCalledTimes(1)
-      expect(usesHighlighterSpy).toHaveBeenCalledWith(sharedTheme)
-      expect(highlighterProviderSpy).toHaveBeenCalledWith(sharedTheme)
-      expect(registeredSyntax).toBe(1)
-      expect(registeredHighlighters).toBe(1)
-      if (activation && 'dispose' in activation) {
-        activation.dispose()
-      }
-      expect(disposeSpy).not.toHaveBeenCalled()
+      const release = vi.fn()
+      const registerSyntaxProvider = vi.fn<EditorPluginContext['registerSyntaxProvider']>(() => ({
+        dispose: release,
+        registrationId: Symbol(),
+      }))
+      const activation = syntaxPlugin.activate(createTestPluginContext({ registerSyntaxProvider }))
+      if (activation && 'dispose' in activation) activation.dispose()
+      expect(registerSyntaxProvider).toHaveBeenCalledOnce()
+      const provider = sharedService.syntaxProvider(sharedTheme)
+      expect(registerSyntaxProvider.mock.calls[0]![0]).toBe(provider)
+      expect(release).toHaveBeenCalledOnce()
+      expect(sharedService.inspect().disposed).toBe(false)
 
       // Switching across reveal -> visual -> source keeps EVERY plugin identity stable (reconfigured in place).
       act(() => {
@@ -584,7 +559,7 @@ describe('MarkdownComposer Phase 1A contracts', () => {
       })
       expect(editorRec.plugins).toEqual([syntaxPlugin, markdownPlugin, mentionPlugin, customPlugin])
     } finally {
-      void backingService.dispose()
+      await sharedService.dispose()
     }
   })
 
@@ -748,8 +723,6 @@ describe('MarkdownComposer Phase 1A contracts', () => {
       />,
     )
     const editorRec = fakeEditors[0]!
-    expect(editorRec.setProviderCalls).toBe(0)
-    expect(editorRec.provider).toBeNull()
     expect(editorRec.plugins).toHaveLength(2)
 
     const surface = host.querySelector<HTMLDivElement>('.wb-composer-surface')!
