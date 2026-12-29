@@ -1,11 +1,11 @@
-import { LspRequestTimeoutError, type LspClient, type lsp } from '@singapore-editor/lsp'
+import { LspRequestTimeoutError, type lsp } from '@singapore-editor/lsp'
 import type { LspLocation } from '../../core'
+import { prepareOpenFiles, type ProjectClient } from './open-files'
 
 const Severity = { Error: 1, Warning: 2 } as const
 const FullReport = 'full'
 const DiagnosticMethod = 'textDocument/diagnostic'
 const batchSize = 12
-const Source = { Pending: 'pending', Ready: 'ready' } as const
 
 /** Project-relative location with one-based line and column. Messages are plain text. */
 export interface Problem extends LspLocation {
@@ -28,8 +28,6 @@ interface DiagnosticFiles {
   readonly skipped: number
 }
 
-type DiagnosticClient = Pick<LspClient, 'workspace' | 'request'>
-
 function problems(path: string, diagnostics: readonly lsp.Diagnostic[]): Problem[] {
   const items: Problem[] = []
   for (const item of diagnostics) {
@@ -48,31 +46,10 @@ function problems(path: string, diagnostics: readonly lsp.Diagnostic[]): Problem
   return items
 }
 
-// A closed caller can depend on a pending edit in any pane, even before its first snapshot.
-async function prepareOpenFiles(
-  { workspace }: DiagnosticClient,
-  signal: AbortSignal,
-  visible: readonly string[],
-) {
-  signal.throwIfAborted()
-  const sources = new Set(visible)
-  for (const { uri } of workspace.documents) sources.add(uri)
-  const reads = await Promise.all(
-    Array.from(sources, (uri) => {
-      const source = workspace.prepareDocumentRequest(uri, signal)
-      if (source.kind === Source.Pending) return source.ready
-      if (source.kind === Source.Ready) return source.read
-    }),
-  )
-  signal.throwIfAborted()
-  if (reads.some((read) => read && !read.isCurrent()))
-    throw new DOMException('An open file changed during the project check.', 'AbortError')
-}
-
 /** Pull diagnostics in source order after synchronizing open files and visible document URIs. */
 export async function checkProject(
   files: DiagnosticFiles,
-  client: DiagnosticClient,
+  client: ProjectClient,
   signal: AbortSignal,
   progress?: ProjectProgress,
   visible: readonly string[] = [],

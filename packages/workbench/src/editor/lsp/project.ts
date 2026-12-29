@@ -1,4 +1,3 @@
-import type { LspClient } from '@singapore-editor/lsp'
 import type {
   ApplyWorkspaceEditRequest,
   ApplyWorkspaceEditResult,
@@ -8,6 +7,8 @@ import { checkProject, type ProjectProgress } from './diagnostics'
 import { applyWorkspaceEdit, Status } from './edits'
 import { ProjectFiles } from './files'
 import { references } from './locations'
+import type { ProjectClient } from './open-files'
+import { semanticCapabilities, semanticRanges } from './semantic'
 import type { ProjectFilePolicy } from './policy'
 import type { LanguageProjectHost, ProjectFileStore } from './project-host'
 
@@ -32,7 +33,7 @@ export class LanguageProject<View> {
   readonly files: ProjectFiles
   private readonly host: LanguageProjectHost<View>
   private readonly policy: ProjectFilePolicy
-  private client?: Pick<LspClient, 'workspace' | 'request'>
+  private client?: ProjectClient
   private prompt?: RenamePrompt<View>
   private disposed = false
 
@@ -43,7 +44,7 @@ export class LanguageProject<View> {
   }
 
   /** Supply the ready client, or clear it on disconnection. The app owns its lifetime. */
-  setClient(client: Pick<LspClient, 'workspace' | 'request'> | undefined) {
+  setClient(client: ProjectClient | undefined) {
     if (this.disposed || this.client === client) return
     this.client = client
     this.prompt = undefined
@@ -54,7 +55,14 @@ export class LanguageProject<View> {
     const active = () => !this.disposed && view === this.host.activeView()
     return bindLanguagePlugin(
       plugin,
-      {
+      (sourceUri) => ({
+        capabilities: semanticCapabilities,
+        semanticTokens: semanticRanges({
+          connectedClient: () => this.client,
+          files: this.files,
+          visible: this.visibleUris,
+          sourceUri,
+        }),
         onOpenDefinition: (target, options) => {
           if (!active()) return true
           const location = this.files.navigation(target, options?.kind)
@@ -67,21 +75,25 @@ export class LanguageProject<View> {
           return true
         },
         onApplyWorkspaceEdit: (request) => this.apply(view, request),
-      },
+      }),
       (path) => this.files.liveUri(path),
     )
   }
 
-  async check(signal: AbortSignal, progress?: ProjectProgress) {
-    const client = this.client
-    if (!client) throw new Error('Open a source file to check this folder.')
+  private readonly visibleUris = () => {
     const visible: string[] = []
     for (const path of this.host.visiblePaths()) {
       const uri = this.files.liveUri(path)
       if (uri) visible.push(uri)
     }
+    return visible
+  }
+
+  async check(signal: AbortSignal, progress?: ProjectProgress) {
+    const client = this.client
+    if (!client) throw new Error('Open a source file to check this folder.')
     const generation = this.files.changed.getSnapshot()
-    const result = await checkProject(this.files, client, signal, progress, visible)
+    const result = await checkProject(this.files, client, signal, progress, this.visibleUris())
     if (generation !== this.files.changed.getSnapshot() || this.disposed)
       throw new DOMException('The project changed during the check.', 'AbortError')
     return result
@@ -146,8 +158,8 @@ export class LanguageProject<View> {
   }
 
   dispose() {
+    this.setClient(undefined)
     this.disposed = true
-    this.client = undefined
     this.prompt = undefined
     this.files.dispose()
   }

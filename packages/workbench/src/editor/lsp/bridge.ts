@@ -8,7 +8,12 @@ import { createPathAwareLspPlugin } from './document-path'
 
 export type WorkbenchLspBindings = Pick<
   LanguageServerAdapterPluginOptions,
-  'documentSync' | 'onOpenDefinition' | 'onOpenReferences' | 'onApplyWorkspaceEdit'
+  | 'capabilities'
+  | 'semanticTokens'
+  | 'documentSync'
+  | 'onOpenDefinition'
+  | 'onOpenReferences'
+  | 'onApplyWorkspaceEdit'
 >
 
 export interface WorkbenchLspPluginOptions {
@@ -22,7 +27,7 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
   const { adapter, plugin, documentSync } = options
   return bindLanguagePlugin(
     plugin,
-    {
+    () => ({
       documentSync,
       onOpenDefinition(target) {
         const path = adapter.uriToPath(target.uri)
@@ -32,7 +37,7 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
           { shouldFocusEditor: true, origin: 'keyboard' },
         )
       },
-    },
+    }),
     (path) => {
       if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path
       return adapter.pathToUri(path)
@@ -42,23 +47,28 @@ export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): La
 
 export function bindLanguagePlugin(
   plugin: WorkbenchLspPluginOptions['plugin'],
-  bindings: WorkbenchLspBindings,
+  createBindings: (sourceUri: (documentId: string) => string | null) => WorkbenchLspBindings,
   uriForPath: (path: string) => string | null,
 ): LanguageServerPlugin {
-  const { documentSync } = bindings
-  return createPathAwareLspPlugin((resolvePath) =>
-    plugin({
+  return createPathAwareLspPlugin((resolvePath) => {
+    const sourceUri = (id: string) => {
+      if (isDetachedDocumentId(id)) return null
+      return uriForPath(resolvePath?.(id) ?? id)
+    }
+    const bindings = createBindings(sourceUri)
+    const { documentSync } = bindings
+    return plugin({
       ...bindings,
       documentSync: {
         ...documentSync,
         uriForDocument(snapshot) {
           const { documentId } = snapshot
+          if (!documentSync?.uriForDocument)
+            return documentId === null ? null : sourceUri(documentId)
           if (documentId !== null && isDetachedDocumentId(documentId)) return null
-          if (documentSync?.uriForDocument) return documentSync.uriForDocument(snapshot)
-          if (documentId === null) return null
-          return uriForPath(resolvePath?.(documentId) ?? documentId)
+          return documentSync.uriForDocument(snapshot)
         },
       },
-    }),
-  )
+    })
+  })
 }
