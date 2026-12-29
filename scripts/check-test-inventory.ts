@@ -70,6 +70,10 @@ const REQUIRED_MIGRATED_SUITES: readonly {
     migratedPath: 'packages/workbench/src/editor/tests/lsp-problems-view.test.tsx',
   },
   {
+    legacyPath: 'tests/semantic.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-semantic.test.ts',
+  },
+  {
     legacyPath: 'packages/icons/src/tests/icons.test.tsx',
     migratedPath: 'packages/workbench/src/icons/tests/icons.test.tsx',
   },

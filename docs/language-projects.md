@@ -32,6 +32,8 @@ For a service that receives a copy of the folder, supply a `ProjectFileStore` as
 
 For Singapore's TypeScript service, pass `typeScriptProjectPolicy(isTypeScriptLspSourceFileName)` and the same `TypeScriptLspWorkspace` used by the plugin. The policy includes configuration files and dependency declarations. Synthetic stylesheet declarations stay in the service copy. Following their definitions opens the real CSS file.
 
+When the server supports semantic token ranges, the project requests colors for each visible viewport. Editing a dependency refreshes the other pane even when its text and scroll position stay unchanged. The client must expose its negotiated server capabilities to enable these requests.
+
 ## Commands and diagnostics
 
 Call `project.beginRename()` before dispatching Singapore's rename command. Dispatch only if it returns true. Workbench validates the returned text edits, commits the drafts together and keeps undo history in each changed buffer. Saving is separate.
