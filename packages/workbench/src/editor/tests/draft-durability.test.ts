@@ -1,0 +1,131 @@
+import { createEditorBufferSession } from '@singapore-editor/core'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { createSubscribable, type EditorDocumentAdapter, type LoadedDocument } from '../../core'
+import {
+  discardDocumentDraft,
+  getDirtyDocumentSnapshots,
+  isDraftEntryDirty,
+  persistDocumentDraft,
+  resolveDocumentConflict,
+  seedDocumentDraft,
+  subscribeDocumentDraft,
+  syncDocumentDraftFromDisk,
+} from '../utils/draft-store'
+
+const path = 'notes.txt'
+const warning = 'Checkpoint failed'
+const live = { text: 'mine', revision: 'mode-change', byteLength: 4 }
+const external = { text: 'theirs', revision: 'external', byteLength: 6 }
+
+function open(doc: LoadedDocument) {
+  const saveDocument = vi.fn<EditorDocumentAdapter['saveDocument']>(async () => ({
+    written: true,
+    nextRevision: 'durable',
+  }))
+  const adapter: EditorDocumentAdapter = {
+    getConflict: () => createSubscribable(undefined),
+    loadDocument: async () => external,
+    saveDocument,
+    onDurableSave: vi.fn(),
+  }
+  const stop = subscribeDocumentDraft(adapter, path, () => {})
+  onTestFinished(() => {
+    stop()
+    discardDocumentDraft(adapter, path)
+  })
+  const draft = seedDocumentDraft(adapter, path, doc)
+  return { adapter, draft, saveDocument }
+}
+
+async function writeVolatile() {
+  const state = open({ text: '', revision: 'start', byteLength: 0 })
+  createEditorBufferSession(state.draft.buffer).applyText(live.text)
+  state.saveDocument.mockResolvedValueOnce({
+    written: true,
+    nextRevision: 'volatile',
+    durable: false,
+    durabilityError: warning,
+  })
+  expect(await persistDocumentDraft(state.adapter, path)).toEqual({
+    status: 'saved',
+    durable: false,
+  })
+  return state
+}
+
+test('a mode change keeps the volatile save recoverable until a durable retry', async () => {
+  const { adapter, draft, saveDocument } = await writeVolatile()
+  expect(getDirtyDocumentSnapshots(adapter)).toHaveLength(1)
+  const result = syncDocumentDraftFromDisk(adapter, path, { ...live, readOnly: true })
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+    { text: 'mine', baseRevision: live.revision, unconfirmed: true, durabilityError: warning },
+  ])
+  expect(result).toBe('unchanged')
+  expect(isDraftEntryDirty(draft)).toBe(true)
+  expect(draft.error?.message).toBe(warning)
+  expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'skipped' })
+  expect(adapter.onDurableSave).not.toHaveBeenCalled()
+  syncDocumentDraftFromDisk(adapter, path, { ...live, revision: 'writable' })
+  expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'saved' })
+  expect(saveDocument).toHaveBeenLastCalledWith(path, live.text, 'writable')
+  expect(adapter.onDurableSave).toHaveBeenCalledOnce()
+  expect(draft.error).toBeUndefined()
+  expect(getDirtyDocumentSnapshots(adapter)).toEqual([])
+})
+
+test('reopening a volatile checkpoint restores the warning and follows the live revision', async () => {
+  const original = await writeVolatile()
+  const [checkpoint] = getDirtyDocumentSnapshots(original.adapter)
+  const { adapter, draft, saveDocument } = open({ ...live, recoveredDraft: checkpoint })
+  expect(draft.error?.message).toBe(warning)
+  expect(draft.revision).toBe(live.revision)
+  syncDocumentDraftFromDisk(adapter, path, { ...live, revision: 'newer' })
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+    { baseRevision: 'newer', durabilityError: warning },
+  ])
+  await persistDocumentDraft(adapter, path)
+  expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, live.text, 'newer')
+  expect(getDirtyDocumentSnapshots(adapter)).toEqual([])
+})
+
+test('a matching live base advances the retry revision without losing later edits', async () => {
+  const { adapter, draft, saveDocument } = await writeVolatile()
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(0)
+  view.applyText('more ')
+  expect(view.materializeFullText()).toBe('more mine')
+  expect(syncDocumentDraftFromDisk(adapter, path, live)).toBe('unchanged')
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+    { text: 'more mine', baseText: 'mine', baseRevision: live.revision, durabilityError: warning },
+  ])
+  await persistDocumentDraft(adapter, path)
+  expect(saveDocument).toHaveBeenLastCalledWith(path, 'more mine', live.revision)
+})
+
+test('a refused retry keeps the warning until the user takes the disk version', async () => {
+  const { adapter, draft, saveDocument } = await writeVolatile()
+  saveDocument.mockResolvedValueOnce({
+    written: false,
+    currentRevision: external.revision,
+    currentText: external.text,
+  })
+  expect(await persistDocumentDraft(adapter, path)).toMatchObject({ status: 'conflict' })
+  expect(draft.error?.message).toBe(warning)
+  expect(await resolveDocumentConflict(adapter, path, draft.conflict!, 'take-theirs')).toEqual({
+    status: 'reloaded',
+  })
+  expect(draft.error).toBeUndefined()
+  expect(getDirtyDocumentSnapshots(adapter)).toEqual([])
+})
+
+test('ordinary recovered edits can still become clean on a matching read', () => {
+  const { adapter, draft } = open({
+    text: '',
+    revision: 'start',
+    byteLength: 0,
+    recoveredDraft: { text: live.text, baseRevision: 'start' },
+  })
+  expect(draft.unconfirmed).toBe(true)
+  expect(syncDocumentDraftFromDisk(adapter, path, live)).toBe('marked-clean')
+  expect(getDirtyDocumentSnapshots(adapter)).toEqual([])
+})
