@@ -47,7 +47,7 @@ export class LanguageProject<View> {
     if (this.disposed || this.client === client) return
     this.client = client
     this.prompt = undefined
-    this.files.changed.set((n) => n + 1)
+    this.files.invalidate()
   }
 
   plugin(view: View, plugin: WorkbenchLspPluginOptions['plugin']) {

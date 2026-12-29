@@ -1,4 +1,4 @@
-import { createSubscribable, type LoadedDocument } from '../../core'
+import { createSubscribable, type LoadedDocument, type Subscribable } from '../../core'
 import { documentAnalysisAllowed as eligible } from '../utils/large-file'
 import { getDocumentDraft, isDraftEntryDirty, subscribeDraftStore } from '../utils/draft-store'
 import type {
@@ -83,7 +83,8 @@ export class ProjectFiles {
   private metadataTimer?: ReturnType<typeof setTimeout>
   private readonly pending = new Set<string>()
   private readonly release: (() => void)[]
-  readonly changed = createSubscribable(0)
+  private readonly generation = createSubscribable(0)
+  readonly changed: Subscribable<number> = this.generation
   private completed = 0
   get incomplete() {
     return (
@@ -127,6 +128,7 @@ export class ProjectFiles {
   private draftChanged(kind: string, path: string) {
     if (this.stopped || !this.includes(path)) return
     if (kind === editEvent) {
+      if (!this.workspace) return this.invalidate()
       this.pending.add(path)
       // Workbench changes language eligibility on the same buffer without a
       // detach. Only crossing that boundary needs a backing copy while typing.
@@ -137,7 +139,7 @@ export class ProjectFiles {
         clearTimeout(this.metadataTimer)
         this.metadataTimer = setTimeout(this.flushMetadata, fileRefreshMs)
       }
-      this.signal()
+      this.invalidate()
       return
     }
     if (getDocumentDraft(this.docs.adapter, path)) return
@@ -151,10 +153,10 @@ export class ProjectFiles {
     for (const path of this.pending) {
       if (!this.policy.isSource(path)) this.flush(path)
     }
-    this.signal()
+    this.invalidate()
   }
   start() {
-    if (!this.seeded) this.requestScan()
+    if (!this.seeded && !this.scan) this.requestScan()
     return this.first.promise
   }
   private requestScan = () => {
@@ -195,14 +197,14 @@ export class ProjectFiles {
     )
   }
 
-  private signal() {
-    this.changed.set((version) => version + 1)
+  invalidate() {
+    this.generation.set((version) => version + 1)
   }
 
   private refresh = () => {
     if (this.stopped) return
     this.scan++
-    this.signal()
+    this.invalidate()
     clearTimeout(this.timer)
     if (!this.reading) this.timer = setTimeout(this.requestScan, fileRefreshMs)
   }
@@ -226,13 +228,19 @@ export class ProjectFiles {
       start = performance.now()
     }
     if (ticket !== this.scan) return
+    // A disk-backed server forgets the live text at didClose. Its unversioned
+    // edits must be checked against disk, even when we still retain a draft.
+    if (this.workspace) this.overlayDrafts(next)
+    this.completed = ticket
+    this.replace(next)
+  }
+
+  private overlayDrafts(next: Index) {
     for (const path of this.docs.dirty.getSnapshot()) {
       if (!this.includes(path)) continue
       next.projection?.track(path)
       include(next, path, draftText(this.docs, path))
     }
-    this.completed = ticket
-    this.replace(next)
   }
 
   private replace(next: Index) {
@@ -241,8 +249,14 @@ export class ProjectFiles {
     clearTimeout(this.metadataTimer)
     this.metadataTimer = undefined
     this.pending.clear()
-    this.publish(previous)
-    this.signal()
+    if (this.workspace) this.publish(previous)
+    else this.ready()
+    this.invalidate()
+  }
+
+  private ready() {
+    this.seeded = true
+    this.first.resolve()
   }
 
   private publish(previous: ReadonlyMap<string, string>, draft?: DraftChange) {
@@ -271,8 +285,7 @@ export class ProjectFiles {
     }
     if (!this.seeded) {
       this.workspace?.setWorkspaceFiles(changed)
-      this.seeded = true
-      this.first.resolve()
+      this.ready()
       return
     }
     if (removed.length) this.workspace?.deleteWorkspaceFiles(removed)
@@ -283,11 +296,11 @@ export class ProjectFiles {
   // inferred project. Recheck Problems without rescanning the folder.
   attachmentChanged(path?: string) {
     if (this.stopped || !path) return
-    if (this.publishDraft(path) || this.policy.isSource(path)) this.signal()
+    if (this.publishDraft(path) || this.policy.isSource(path)) this.invalidate()
   }
 
   flush(path: string) {
-    if (!this.stopped && this.publishDraft(path)) this.signal()
+    if (!this.stopped && this.publishDraft(path)) this.invalidate()
   }
 
   // Singapore streams live changes. Refresh the backing copy at handoff,

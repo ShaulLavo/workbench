@@ -7,7 +7,7 @@ import type { WorkbenchLspBindings } from '../lsp/bridge'
 import { LanguageProject } from '../lsp/project'
 import { ProjectTreeState } from '../lsp/project-host'
 import { loadDocumentDraft } from '../utils/draft-store'
-import { fixture } from './lsp-fixture'
+import { projectDocuments } from './lsp-fixture'
 
 const main = 'main.lang'
 const other = 'calls.lang'
@@ -24,12 +24,11 @@ function client() {
   }
 }
 
-async function setup() {
-  const f = fixture([
+async function setup(mirror = false) {
+  const f = projectDocuments([
     [main, 'old'],
     [other, 'old()'],
   ])
-  f.files.dispose()
   const { docs } = f
   const error = vi.fn()
   docs.error = error
@@ -49,6 +48,7 @@ async function setup() {
   const project = new LanguageProject({
     host,
     root: '/src',
+    store: mirror ? f.worker : undefined,
     policy: { isSource: (path) => path.endsWith('.lang') },
   })
   await project.files.start()
@@ -170,9 +170,52 @@ test('only the active view can open definitions or reference previews', async ()
   ])
 })
 
-test('a replaced connection cannot publish a late project check', async () => {
+test('reconnecting the same client cannot publish a late project check', async () => {
   using f = await setup()
   const result = f.project.check(new AbortController().signal)
-  f.project.setClient(client())
+  f.project.setClient(undefined)
+  f.project.setClient(f.connection)
   await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+})
+
+async function closeDirtyCaller(f: Awaited<ReturnType<typeof setup>>) {
+  f.docs.retain(other)
+  const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(0)
+  view.applyText('x + ')
+  f.project.files.attachmentChanged(other)
+  expect(f.docs.exportText(other)).toBe('x + old()')
+}
+
+test('unversioned disk ranges cannot overwrite an unsaved prefix after the caller closes', async () => {
+  using f = await setup()
+  await closeDirtyCaller(f)
+  await f.project.files.load()
+  expect(f.project.files.indexed(other)).toBe('old()')
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toMatchObject({ status: 'failed' })
+  expect(f.host.showDrafts).not.toHaveBeenCalled()
+  expect(f.session.materializeFullText()).toBe('old')
+  expect(f.docs.exportText(other)).toBe('x + old()')
+  expect(f.disk.get(other)).toBe('old()')
+})
+
+test('a mirrored caller uses the shifted range of the unsaved text sent on handoff', async () => {
+  using f = await setup(true)
+  await closeDirtyCaller(f)
+  expect(f.worker.values.get('/src/' + other)).toBe('x + old()')
+  const shifted = { start: { line: 0, character: 4 }, end: { line: 0, character: 7 } }
+  const operations = f.request.plan.operations.map((op) => {
+    if (op.kind !== 'text-document' || op.uri === f.request.originUri) return op
+    return { ...op, edits: [{ range: shifted, newText: 'renamed' }] }
+  })
+  expect(f.project.beginRename()).toBe(true)
+  const result = await f.bindings.onApplyWorkspaceEdit!({
+    ...f.request,
+    plan: { ...f.request.plan, operations },
+  })
+  expect(result).toEqual({ status: 'applied' })
+  expect(f.docs.exportText(other)).toBe('x + renamed()')
+  expect(f.disk.get(other)).toBe('old()')
 })

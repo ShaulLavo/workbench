@@ -14,7 +14,7 @@ import {
 
 const paths = new ProjectPaths('/')
 export const documentUri = (path: string) => paths.uri(path)
-export const policy = typeScriptProjectPolicy((path) => /\.[cm]?[jt]sx?$/i.test(path))
+const policy = typeScriptProjectPolicy((path) => /\.[cm]?[jt]sx?$/i.test(path))
 
 function recording() {
   const values = new Map<string, string>()
@@ -34,7 +34,7 @@ function recording() {
   }
 }
 
-export function fixture(entries: [string, string][] = [['main.ts', 'export const n = 1']]) {
+export function projectDocuments(entries: Iterable<readonly [string, string]>) {
   const disk = new Map(entries)
   const workspace = {
     list: async () => Array.from(disk.keys()),
@@ -96,20 +96,29 @@ export function fixture(entries: [string, string][] = [['main.ts', 'export const
       }
     },
   }
-  const worker = recording()
-  const files = new ProjectFiles(docs, policy, '/', worker)
   return {
     workspace,
     docs,
-    worker,
-    files,
+    worker: recording(),
     disk,
     [Symbol.dispose]() {
-      files.dispose()
       for (const [path, release] of retained) {
         release()
         docs.discard(path)
       }
+    },
+  }
+}
+
+export function fixture(entries: [string, string][] = [['main.ts', 'export const n = 1']]) {
+  const source = projectDocuments(entries)
+  const files = new ProjectFiles(source.docs, policy, '/', source.worker)
+  return {
+    ...source,
+    files,
+    [Symbol.dispose]() {
+      files.dispose()
+      source[Symbol.dispose]()
     },
   }
 }
