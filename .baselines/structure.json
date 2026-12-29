@@ -134,6 +134,181 @@
       "key": "scattered-string-domain packages/workbench::touch",
       "allowance": 8,
       "reason": "Existing comparisons of \"touch\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "component-files apps/harness/src/HarnessApp.tsx",
+      "allowance": 4,
+      "reason": "The harness mounts the workspace alongside its layout adapter and theme probes."
+    },
+    {
+      "key": "component-files packages/workbench/src/core/react/index.ts",
+      "allowance": 4,
+      "reason": "The core React entry defines the subscription, input, viewport and theme hooks it exports."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/code-editor.tsx",
+      "allowance": 9,
+      "reason": "Editor surfaces still share snapshot hooks, attachment state and scroll calculations."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/composer/markdown-composer.tsx",
+      "allowance": 7,
+      "reason": "The composer owns keyboard targeting, trigger comparisons and dropped path parsing."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/diff/diff-editor-view.tsx",
+      "allowance": 2,
+      "reason": "The diff view defines its surface and layout builder together."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/editor-tab-bar.tsx",
+      "allowance": 6,
+      "reason": "Tab reveal, drag slot and keyboard focus calculations live with the tab bar."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/editor-workbench.tsx",
+      "allowance": 2,
+      "reason": "The editor workbench still defines the group lookup functions."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/groups/editor-group-layout.tsx",
+      "allowance": 2,
+      "reason": "The group layout contains the pane and its edge drop target."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/groups/use-open-drafts.ts",
+      "allowance": 1,
+      "reason": "The open drafts hook shares a file with document focus handling."
+    },
+    {
+      "key": "component-files packages/workbench/src/editor/lsp/diagnostic-peek.tsx",
+      "allowance": 3,
+      "reason": "The diagnostic popup includes placement helpers and the language server badge."
+    },
+    {
+      "key": "component-files packages/workbench/src/icons/react.tsx",
+      "allowance": 2,
+      "reason": "The icon entry defines the stroke and file type components alongside the main icon."
+    },
+    {
+      "key": "component-files packages/workbench/src/icons/sprite-manager.ts",
+      "allowance": 2,
+      "reason": "The sprite hook also creates and acquires the shared SVG sprite."
+    },
+    {
+      "key": "component-files packages/workbench/src/preview/preview-pane.tsx",
+      "allowance": 3,
+      "reason": "The preview view still owns frame lifecycle and external URL helpers."
+    },
+    {
+      "key": "component-files packages/workbench/src/terminal/terminal-accessory-bar.tsx",
+      "allowance": 1,
+      "reason": "The accessory bar defines its terminal focus helper at module scope."
+    },
+    {
+      "key": "component-files packages/workbench/src/terminal/terminal-panel.tsx",
+      "allowance": 7,
+      "reason": "The panel combines session retention with tab navigation and split selection."
+    },
+    {
+      "key": "component-files packages/workbench/src/terminal/terminal-view.tsx",
+      "allowance": 16,
+      "reason": "The terminal view includes stream handling, clipboard helpers and resource cleanup."
+    },
+    {
+      "key": "component-files packages/workbench/src/tree/react/file-tree-view.tsx",
+      "allowance": 12,
+      "reason": "The tree view still defines batch, rename, keyboard and lazy directory helpers."
+    },
+    {
+      "key": "component-files packages/workbench/src/tree/react/tree-row.tsx",
+      "allowance": 4,
+      "reason": "Tree row variants and rename controls share the row module."
+    },
+    {
+      "key": "component-files packages/workbench/src/tree/react/tree-viewport.tsx",
+      "allowance": 5,
+      "reason": "The tree viewport owns sticky ancestor state, key readers and ref assignment."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/bar-tab-strip.tsx",
+      "allowance": 2,
+      "reason": "The strip defines its tab component and overflow measurements in the same file."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/command-palette.tsx",
+      "allowance": 2,
+      "reason": "The palette still filters and collects its visible items at module scope."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/context-menu.tsx",
+      "allowance": 3,
+      "reason": "Point positioning and click handling share the context menu module."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/desktop-split-grid.tsx",
+      "allowance": 5,
+      "reason": "The desktop grid includes pane geometry and mounted tab selection helpers."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/inline-rename-input.tsx",
+      "allowance": 1,
+      "reason": "The rename input defines a shared event helper at module scope."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/mobile-pane-shell.tsx",
+      "allowance": 1,
+      "reason": "The mobile shell still defines the pane switcher bar."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/portal.tsx",
+      "allowance": 1,
+      "reason": "The portal provider and container hook share the same module."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/render-error-boundary.tsx",
+      "allowance": 1,
+      "reason": "The error boundary defines its reset key comparison at module scope."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/search-panel.tsx",
+      "allowance": 3,
+      "reason": "Search item construction and snippet and banner rendering share the panel module."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/split-panels.tsx",
+      "allowance": 1,
+      "reason": "The split view and its pane component share a file."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/splitter.tsx",
+      "allowance": 1,
+      "reason": "The splitter still defines keyboard geometry calculations at module scope."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/toast-host.tsx",
+      "allowance": 2,
+      "reason": "The toast host defines the store and tone icon lookup."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/tool-pane.tsx",
+      "allowance": 1,
+      "reason": "The tool pane and header still share a file."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/tooltip-layer.tsx",
+      "allowance": 2,
+      "reason": "The tooltip layer includes its target lookup and tooltip component."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/virtual-list.tsx",
+      "allowance": 2,
+      "reason": "The virtual list defines key readers and measurement conversion helpers."
+    },
+    {
+      "key": "component-files packages/workbench/src/ui/components/workbench-shell.tsx",
+      "allowance": 5,
+      "reason": "Document attribute ownership and restoration helpers live with the shell."
     }
   ]
 }
