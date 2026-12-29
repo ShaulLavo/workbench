@@ -194,7 +194,10 @@ export function VirtualList<T>({
       ) {
         return indices
       }
-      return indices.concat([activeIndex]).sort((a, b) => a - b)
+      // The concatenated array is private to this range calculation.
+      const activeRange = indices.concat([activeIndex])
+      activeRange.sort((a, b) => a - b)
+      return activeRange
     },
   })
 

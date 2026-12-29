@@ -514,10 +514,10 @@ function DelayedIndexedEditTree({
       {lateRecovery ? (
         <button
           type='button'
-          onClick={async () => {
+          onClick={() => {
             const first = model.requestIndexedResync(fixture.adapter)
-            await Promise.resolve()
-            await Promise.all([first, other.requestIndexedResync(fixture.adapter)])
+            const second = Promise.resolve().then(() => other.requestIndexedResync(fixture.adapter))
+            void Promise.all([first, second])
           }}
         >
           Refresh both indexed trees

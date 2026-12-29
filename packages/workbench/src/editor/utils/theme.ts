@@ -4,8 +4,10 @@ import { resolveColorScheme } from '../../tokens/index'
 /** Projects the host's Workbench tokens onto Singapore, preserving CSS color syntax. */
 export function buildWorkbenchEditorTheme(host: Element | null): EditorTheme {
   const style = host?.ownerDocument.defaultView?.getComputedStyle(host)
-  const read = (name: `--wb-${string}`): string =>
-    style?.getPropertyValue(name).trim() || `var(${name})`
+  const read = (name: `--wb-${string}`): string => {
+    const value = style?.getPropertyValue(name).trim()
+    return value?.length ? value : `var(${name})`
+  }
 
   const background = read('--wb-bg-well')
   const foreground = read('--wb-fg')

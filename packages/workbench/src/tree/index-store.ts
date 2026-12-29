@@ -372,7 +372,9 @@ function batchChildren(layer: MutableLayer, apply: (batch: MutableLayer) => void
   const edits = new Map<string, Map<string, DirEntry>>()
   apply({ ...layer, edits })
   for (const [parent, entries] of edits) {
-    layer.children.set(parent, Array.from(entries.values()).sort(compareDirEntries))
+    const sorted = Array.from(entries.values())
+    sorted.sort(compareDirEntries)
+    layer.children.set(parent, sorted)
   }
 }
 
@@ -664,13 +666,11 @@ export class FileTreeIndex {
 
   private ensureConfirmedMutable(): MutableLayer {
     this.confirmedSnapshotCache = null
-    if (!this.confirmedOverlay) {
-      this.confirmedOverlay = cloneLayer(
-        this.base.childrenByDir,
-        this.base.kindByPath,
-        this.base.loadedDirectoryPaths,
-      )
-    }
+    this.confirmedOverlay ??= cloneLayer(
+      this.base.childrenByDir,
+      this.base.kindByPath,
+      this.base.loadedDirectoryPaths,
+    )
     return this.confirmedOverlay
   }
 
@@ -920,7 +920,8 @@ export class FileTreeIndex {
       deletePathsUnder(this.retainedDirs, oldPath)
     }
 
-    const sorted = Array.from(nextKindByName.values()).sort(compareDirEntries)
+    const sorted = Array.from(nextKindByName.values())
+    sorted.sort(compareDirEntries)
     this.lazyStates.set(normalized, { status: 'loaded', entries: sorted })
     this.retainedDirs.add(normalized)
     layer.children.set(normalized, sorted)

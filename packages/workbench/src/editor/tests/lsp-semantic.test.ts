@@ -29,7 +29,9 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 afterEach(() => {
-  for (const release of cleanups.splice(0).reverse()) release()
+  const pending = cleanups.splice(0)
+  pending.reverse()
+  for (const release of pending) release()
   vi.useRealTimers()
 })
 

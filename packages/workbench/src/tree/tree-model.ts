@@ -182,7 +182,9 @@ function childrenForFilter(
   for (const entry of primary) {
     if (entry.kind === 'directory' && !seen.has(entry.name)) merged.push(entry)
   }
-  return merged.length === extra.length ? extra : merged.sort(compareDirEntries)
+  if (merged.length === extra.length) return extra
+  merged.sort(compareDirEntries)
+  return merged
 }
 
 function computeFilterSets(
@@ -613,9 +615,8 @@ function containsPath(roots: ReadonlySet<string>, path: string): boolean {
 }
 
 function rollbackPathOperations(edits: readonly TreeMutationItem[]): LazyInvalidationOperation[] {
-  const moves = mutationPathOperations(edits)
-    .filter((op) => op.kind === 'move')
-    .reverse()
+  const moves = mutationPathOperations(edits).filter((op) => op.kind === 'move')
+  moves.reverse()
   const operations = moves.map(({ from, to }): LazyInvalidationOperation => ({
     kind: 'move',
     from: to,
@@ -789,20 +790,18 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
 
   getSnapshot = (): FileTreeStateSnapshot => {
     if (this.snapshot) return this.snapshot
-    if (!this.projection) {
-      this.projection = buildTreeProjection(
-        this.index,
-        this.expanded,
-        this.draft,
-        {
-          compactFolders: this.compactFolders,
-          filter: this.filter,
-          git: this.git,
-        },
-        this.activeFilterIndex(),
-        this.source?.indexedRecovery?.error,
-      )
-    }
+    this.projection ??= buildTreeProjection(
+      this.index,
+      this.expanded,
+      this.draft,
+      {
+        compactFolders: this.compactFolders,
+        filter: this.filter,
+        git: this.git,
+      },
+      this.activeFilterIndex(),
+      this.source?.indexedRecovery?.error,
+    )
     this.snapshot = {
       projection: this.projection,
       rows: this.projection.rows,
@@ -971,7 +970,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   ): void {
     const next = new Set(paths)
     const identical = setsEqual(next, this.selected)
-    const nextFocused = options?.focusedPath !== undefined ? options.focusedPath : this.focusedPath
+    const nextFocused = options?.focusedPath ?? this.focusedPath
     const nextModality = options?.modality ?? this.focusModality
     if (identical && nextFocused === this.focusedPath && nextModality === this.focusModality) return
     this.selected = next

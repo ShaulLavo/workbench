@@ -64,8 +64,8 @@ function targets(
 type Target = ReturnType<typeof targets>[number]
 
 function writable(draft: DocumentDraftEntry | undefined): draft is DocumentDraftEntry {
+  if (!draft?.hasBuffer) return false
   return (
-    !!draft?.hasBuffer &&
     draft.revision !== undefined &&
     !draft.discarded &&
     !draft.readOnly &&

@@ -214,7 +214,10 @@ export function FileTreeViewport({
       for (const idx of parkedIndices) {
         if (idx >= 0 && idx < rows.length) merged.add(idx)
       }
-      return Array.from(merged).sort((a, b) => a - b)
+      // This range owns the array, so scrolling needs no second copy.
+      const indices = Array.from(merged)
+      indices.sort((a, b) => a - b)
+      return indices
     },
   })
 

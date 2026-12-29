@@ -84,10 +84,11 @@ function dependencyGraph(root: string): readonly InstalledPackage[] {
 }
 
 function packageFiles(pkg: InstalledPackage, pattern: RegExp): string[] {
-  return readdirSync(pkg.root, { withFileTypes: true })
+  const names = readdirSync(pkg.root, { withFileTypes: true })
     .filter((entry) => entry.isFile() && pattern.test(entry.name))
     .map((entry) => entry.name)
-    .sort()
+  names.sort()
+  return names
 }
 
 function normalizeNotice(text: string): string {

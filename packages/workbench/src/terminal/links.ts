@@ -259,7 +259,7 @@ export interface RegisterTerminalFileLinksOptions {
 
 /** Registers a Ghostty link provider that verifies workspace file paths before opening them. */
 export function registerTerminalFileLinks(
-  terminal: Terminal,
+  terminal: Pick<Terminal, 'registerLinkProvider'>,
   options: RegisterTerminalFileLinksOptions,
 ): LinkProviderRegistration {
   let clickSeq = 0
@@ -295,9 +295,7 @@ export function registerTerminalFileLinks(
       return matches.map((match) => ({
         range: match.range,
         text: match.text,
-        activate: () => {
-          void activateLink(match)
-        },
+        activate: () => activateLink(match),
       }))
     },
   })

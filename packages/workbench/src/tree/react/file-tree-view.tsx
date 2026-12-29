@@ -116,7 +116,7 @@ async function runTreeBatch({
     active.delete(controller)
   }
   const committed = result.status === 'completed' ? edits : edits.slice(0, result.count)
-  return model.finishOptimistic(operationId, committed, Boolean(adapter?.indexed || adapter?.lazy))
+  return model.finishOptimistic(operationId, committed, Boolean(adapter?.indexed ?? adapter?.lazy))
     ? result
     : undefined
 }
@@ -705,7 +705,7 @@ function WorkspaceFileTreeView({
     operationId: TreeEditOptions['operationId'],
     edits: readonly OptimisticTreeMutation[],
   ): boolean {
-    return model.finishOptimistic(operationId, edits, Boolean(adapter?.indexed || adapter?.lazy))
+    return model.finishOptimistic(operationId, edits, Boolean(adapter?.indexed ?? adapter?.lazy))
   }
 
   async function commitCreate(
@@ -1292,7 +1292,10 @@ function WorkspaceFileTreeView({
     for (const idx of candidates) {
       if (idx >= 0) unique.add(idx)
     }
-    return Array.from(unique).sort((a, b) => a - b)
+    // Sort the new array in place on every range change.
+    const parked = Array.from(unique)
+    parked.sort((a, b) => a - b)
+    return parked
   }, [projection, activeIndex, tabStopIndex, dragOwner])
 
   const menuRow = contextMenu.row

@@ -131,7 +131,7 @@ export class LanguageProject<View> {
     const { files, host, prompt } = this
     if (this.disposed || request.source !== Rename) return { status: Status.Cancelled }
     const current = () =>
-      !!prompt &&
+      prompt !== undefined &&
       this.prompt === prompt &&
       prompt.view === view &&
       host.activeView() === view &&

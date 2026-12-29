@@ -16,7 +16,9 @@ test('the project uses the editor cutoff, retains declarations and ignores depen
     ['package.json', '{}'],
   ])
   await f.files.load()
-  expect(f.files.sources().sort()).toEqual(['src/signal.ts', 'src/test.jsx'])
+  const sources = f.files.sources()
+  sources.sort()
+  expect(sources).toEqual(['src/signal.ts', 'src/test.jsx'])
   expect(f.files.skipped).toBe(1)
   expect(f.files.indexed('src/big.ts')).toBeUndefined()
   expect(f.worker.values.get('/node_modules/dep/index.d.ts')).toContain('export const')
