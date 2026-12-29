@@ -109,7 +109,10 @@ class ViteStyles implements ProjectProjection {
     if (this.previous?.config === config && this.previous.manifest === manifest)
       return this.previous.overrides
     const copy = workerConfig(config, manifest)
-    if (copy === undefined) return noStyles
+    if (copy === undefined) {
+      this.previous = { config, manifest, overrides: noStyles }
+      return noStyles
+    }
     const overrides = new Map<string, ProjectOverride>()
     if (copy !== config) overrides.set(rootConfig, { text: copy })
     for (const [path, definitionPath] of this.candidates)

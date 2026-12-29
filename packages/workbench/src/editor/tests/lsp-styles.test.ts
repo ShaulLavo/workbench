@@ -78,6 +78,29 @@ test('a Vite stylesheet follows creation, removal, restoration and real types', 
   expect(f.worker.values.get('/' + styleTypes)).toBe('export {}')
 })
 
+test('source handoff reuses an unchanged stylesheet opt-out', async () => {
+  const optOut = '{"compilerOptions":{"allowArbitraryExtensions":false}}'
+  const source = 'src/main.ts'
+  using f = fixture([
+    [config, optOut],
+    ['package.json', vite],
+    [style, ''],
+    [source, 'export const value = 1'],
+  ])
+  await f.files.start()
+  f.docs.retain(source)
+  const draft = (await loadDocumentDraft(f.docs.adapter, source))!
+  const editor = createEditorBufferSession(draft.buffer)
+  using parse = vi.spyOn(JSON, 'parse')
+  editor.setSelection(0)
+  editor.applyText('// edit\n')
+  f.files.attachmentChanged(source)
+  expect(f.worker.values.get('/' + source)).toContain('// edit')
+  expect(f.worker.values.has('/' + styleTypes)).toBe(false)
+  expect(parse).not.toHaveBeenCalledWith(vite)
+  expect(parse).not.toHaveBeenCalledWith(optOut)
+})
+
 test('only a root Vite dependency enables CSS, including unsaved manifest edits', async () => {
   const path = 'package.json'
   using f = fixture([
