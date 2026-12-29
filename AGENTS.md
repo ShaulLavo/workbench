@@ -25,6 +25,14 @@
 - Combine arrays with `.concat(...)`, map iterables with `Array.from(iter, fn)`, use `.toSorted()`/`.toReversed()` on borrowed arrays, widen read-only params to `readonly`.
 - Components must be React Compiler clean (`bun run compiler:census`) and `<StrictMode>` idempotent while working identically without `<StrictMode>`.
 
+## Component and hook files
+
+- Give each component its own file. A list can share a file with its row, tab or option. A private helper component of at most 15 lines can stay with its parent.
+- Give each hook its own file, separate from components and other hooks.
+- Move other top-level functions to a nearby `utils.ts` or `utils/`. Local functions, props types and small constants can stay.
+- A feature might have `components/`, `hooks/`, `utils.ts`, `consts.ts`, `types.ts`, `tests/` and an entry file with any name. Use only what the feature needs.
+- Apply these rules to new code. When you substantially change a file listed in the baseline, split it in the same PR and shrink the baseline. A one-line fix can stand alone. Preserve behavior, public exports and performance. Check the tree, tab strip and editor for regressions when you split them.
+
 ## Verification map
 
 - Run `bun run check` (alias for `bun run gates`) for full build, typecheck, `standards` gates (`source`, `suppressions`, `oxlint`, `structure`, `knip`, `dupes`, `oxfmt`, `actionlint`, `doctor`), license check, React Compiler census, test inventory, and script tests.
