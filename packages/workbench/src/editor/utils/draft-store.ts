@@ -59,8 +59,14 @@ export interface CommitRenameResult {
   readonly displaced: readonly { readonly from: DocumentId; readonly to: DocumentId }[]
 }
 
+export const DraftChangeKind = {
+  Edit: 'edit',
+  State: 'state',
+  Reload: 'reload',
+} as const
+
 export type DraftStoreChangeEvent = {
-  readonly kind: 'edit' | 'state'
+  readonly kind: (typeof DraftChangeKind)[keyof typeof DraftChangeKind]
   readonly documentId: DocumentId
 }
 
@@ -176,7 +182,7 @@ function notifyListenerSet(listeners: ReadonlySet<() => void>): void {
 function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
   const listeners = store.listenersByDoc.get(documentId)
   if (listeners) notifyListenerSet(listeners)
-  emitStoreEvent(store, { kind: 'state', documentId })
+  emitStoreEvent(store, { kind: DraftChangeKind.State, documentId })
 }
 
 function normalizeLockPath(path: string): string {
@@ -629,7 +635,7 @@ function subscribeBuffer(store: AdapterDraftStore, entry: DocumentDraftEntry): (
       event.change.textSnapshot,
       event.change.edits,
     )
-    emitStoreEvent(store, { kind: 'edit', documentId: entry.documentId })
+    emitStoreEvent(store, { kind: DraftChangeKind.Edit, documentId: entry.documentId })
     notifyDoc(store, entry.documentId)
   })
 }
@@ -1221,6 +1227,7 @@ export function persistDocumentDraft(
 }
 
 async function takeDiskVersion(
+  store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
   conflict: DocumentConflict,
@@ -1240,6 +1247,9 @@ async function takeDiskVersion(
   }
   replaceBufferFromDisk(entry, disk)
   entry.conflict = undefined
+  // Disk replacement suppresses the buffer edit event. Subscribers still need
+  // to retire any cached copy of the discarded draft.
+  emitStoreEvent(store, { kind: DraftChangeKind.Reload, documentId: entry.documentId })
   adapter.onDocumentReloaded?.(entry.documentId)
   return { status: 'reloaded' }
 }
@@ -1277,7 +1287,7 @@ export function resolveDocumentConflict(
           entry.hasBuffer,
       })
     }
-    return takeDiskVersion(adapter, entry, conflict, bufferRevision)
+    return takeDiskVersion(store, adapter, entry, conflict, bufferRevision)
   })
 }
 

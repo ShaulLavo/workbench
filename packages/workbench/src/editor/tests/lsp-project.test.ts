@@ -6,7 +6,7 @@ import type { ApplyWorkspaceEditRequest } from '@singapore-editor/lsp/editor'
 import type { WorkbenchLspBindings } from '../lsp/bridge'
 import { LanguageProject } from '../lsp/project'
 import { ProjectTreeState } from '../lsp/project-host'
-import { loadDocumentDraft } from '../utils/draft-store'
+import { loadDocumentDraft, resolveDocumentConflict } from '../utils/draft-store'
 import { projectDocuments } from './lsp-fixture'
 
 const main = 'main.lang'
@@ -218,4 +218,32 @@ test('a mirrored caller uses the shifted range of the unsaved text sent on hando
   expect(result).toEqual({ status: 'applied' })
   expect(f.docs.exportText(other)).toBe('x + renamed()')
   expect(f.disk.get(other)).toBe('old()')
+})
+
+test('taking the disk version before detach restores a caller to the next rename', async () => {
+  using f = await setup(true)
+  f.docs.retain(other)
+  const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(0, 5)
+  view.applyText('different()')
+  f.disk.set(other, 'old(1)')
+  await f.docs.sync()
+  await f.project.files.load()
+  expect(f.worker.values.get('/src/' + other)).toBe('different()')
+  const result = await resolveDocumentConflict(
+    f.docs.adapter,
+    other,
+    draft.conflict!,
+    'take-theirs',
+  )
+  expect(result.status).toBe('reloaded')
+  f.project.files.attachmentChanged(other)
+  expect(f.project.beginRename()).toBe(false)
+  await f.project.files.load()
+  expect(f.worker.values.get('/src/' + other)).toBe('old(1)')
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toEqual({ status: 'applied' })
+  expect(f.docs.exportText(other)).toBe('renamed(1)')
+  expect(f.disk.get(other)).toBe('old(1)')
 })

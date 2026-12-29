@@ -1,6 +1,12 @@
 import { createSubscribable, type LoadedDocument, type Subscribable } from '../../core'
 import { documentAnalysisAllowed as eligible } from '../utils/large-file'
-import { getDocumentDraft, isDraftEntryDirty, subscribeDraftStore } from '../utils/draft-store'
+import {
+  DraftChangeKind,
+  getDocumentDraft,
+  isDraftEntryDirty,
+  subscribeDraftStore,
+  type DraftStoreChangeEvent,
+} from '../utils/draft-store'
 import type {
   LanguageServerDefinitionTarget,
   LanguageServerNavigationKind,
@@ -16,16 +22,15 @@ import type { ProjectFilePolicy, ProjectOverride } from './policy'
 
 const scanSliceMs = 8
 const fileRefreshMs = 80
-const editEvent = 'edit'
 const definition = 'definition'
 const noOverrides: ReadonlyMap<string, ProjectOverride> = new Map()
 
-function sourceText(file: LoadedDocument) {
-  if (eligible(file.byteLength)) return file.text
+function sourceText(file: LoadedDocument, limit: number | undefined) {
+  if (eligible(file.byteLength, limit)) return file.text
   // Disk length includes a possible BOM and CRLF. Only ambiguous sizes need
   // another UTF-8 measurement against Workbench's normalized buffer limit.
-  if (!eligible(file.text.length)) return
-  if (eligible(new TextEncoder().encode(file.text).byteLength)) return file.text
+  if (!eligible(file.text.length, limit)) return
+  if (eligible(new TextEncoder().encode(file.text).byteLength, limit)) return file.text
 }
 
 function emptyIndex(policy: ProjectFilePolicy) {
@@ -50,7 +55,7 @@ function include(next: Index, path: string, text: string | undefined) {
 
 function draftText(docs: ProjectDocuments, path: string) {
   const entry = getDocumentDraft(docs.adapter, path)
-  if (!entry?.hasBuffer || !eligible(entry.byteLength)) return
+  if (!entry?.hasBuffer || !eligible(entry.byteLength, docs.adapter.maxAnalysisBytes)) return
   if (entry.missing && !isDraftEntryDirty(entry)) return
   return entry.buffer.materializeFullText()
 }
@@ -121,19 +126,29 @@ export class ProjectFiles {
     return this.paths.uri(path)
   }
 
-  includes(path: string) {
+  liveUri(path: string) {
+    if (!this.includes(path) || !this.policy.isSource(path)) return null
+    return this.uri(path)
+  }
+
+  private includes(path: string) {
     return isProjectPath(path) && (this.policy.include?.(path) ?? this.policy.isSource(path))
   }
 
-  private draftChanged(kind: string, path: string) {
+  private draftChanged(kind: DraftStoreChangeEvent['kind'], path: string) {
     if (this.stopped || !this.includes(path)) return
-    if (kind === editEvent) {
+    if (kind === DraftChangeKind.Reload) return this.refresh()
+    if (kind === DraftChangeKind.Edit) {
       if (!this.workspace) return this.invalidate()
       this.pending.add(path)
       // Workbench changes language eligibility on the same buffer without a
       // detach. Only crossing that boundary needs a backing copy while typing.
       const entry = getDocumentDraft(this.docs.adapter, path)
-      if (this.seeded && entry && eligible(entry.byteLength) !== this.index.text.has(path))
+      if (
+        this.seeded &&
+        entry &&
+        eligible(entry.byteLength, this.docs.adapter.maxAnalysisBytes) !== this.index.text.has(path)
+      )
         return this.flush(path)
       if (!this.policy.isSource(path)) {
         clearTimeout(this.metadataTimer)
@@ -222,7 +237,7 @@ export class ProjectFiles {
       if (ticket !== this.scan) return
       const file = await this.docs.workspace.read(path).catch(() => undefined)
       if (!file) next.unreadable = true
-      include(next, path, file && sourceText(file))
+      include(next, path, file && sourceText(file, this.docs.adapter.maxAnalysisBytes))
       if (performance.now() - start < scanSliceMs) continue
       await new Promise<void>((resolve) => setTimeout(resolve))
       start = performance.now()

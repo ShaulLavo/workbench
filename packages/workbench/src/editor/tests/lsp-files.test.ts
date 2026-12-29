@@ -248,3 +248,33 @@ test('normalized text can still fit the analysis cutoff when the disk copy was l
   await f.files.start()
   expect(f.files.indexed('main.ts')).toBe('normalized')
 })
+
+test('metadata goes to the backing store but never gets a live source URI', async () => {
+  using f = fixture([
+    ['tsconfig.json', '{}'],
+    ['source.ts', 'export {}'],
+  ])
+  await f.files.start()
+  expect(f.worker.values.get('/tsconfig.json')).toBe('{}')
+  expect(f.files.liveUri('tsconfig.json')).toBeNull()
+  expect(f.files.liveUri('source.ts')).toBe('file:///source.ts')
+})
+
+test('the adapter analysis limit applies to disk reads and both directions of a draft edit', async () => {
+  using f = fixture([
+    ['small.ts', 'one'],
+    ['large.ts', 'four'],
+  ])
+  Object.assign(f.docs.adapter, { maxAnalysisBytes: 3 })
+  await f.files.start()
+  expect(f.files.sources()).toEqual(['small.ts'])
+  f.docs.retain('small.ts')
+  const draft = (await loadDocumentDraft(f.docs.adapter, 'small.ts'))!
+  const view = createEditorBufferSession(draft.buffer)
+  view.applyText('x')
+  expect(f.files.sources()).toEqual([])
+  await f.files.load()
+  expect(f.files.sources()).toEqual([])
+  view.undo()
+  expect(f.files.sources()).toEqual(['small.ts'])
+})

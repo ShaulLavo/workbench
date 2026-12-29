@@ -68,7 +68,7 @@ export class LanguageProject<View> {
         },
         onApplyWorkspaceEdit: (request) => this.apply(view, request),
       },
-      (path) => (this.files.includes(path) ? this.files.uri(path) : null),
+      (path) => this.files.liveUri(path),
     )
   }
 
@@ -77,7 +77,8 @@ export class LanguageProject<View> {
     if (!client) throw new Error('Open a source file to check this folder.')
     const visible: string[] = []
     for (const path of this.host.visiblePaths()) {
-      if (this.files.includes(path)) visible.push(this.files.uri(path))
+      const uri = this.files.liveUri(path)
+      if (uri) visible.push(uri)
     }
     const generation = this.files.changed.getSnapshot()
     const result = await checkProject(this.files, client, signal, progress, visible)
