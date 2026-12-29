@@ -1,4 +1,38 @@
 import { expect, test } from '@playwright/test'
+import { openHarness } from './harness'
+
+test('releasing a moving mouse beside the editor divider keeps the last drag position', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Send a buttonless mouse move before mouseup through CDP')
+  const errors = await openHarness(page, '/')
+  const handle = page.getByRole('separator', { name: 'Resize preview' })
+  const grid = page.locator('[data-wb-split-grid]')
+  const start = (await handle.boundingBox())!
+  const x = start.x + start.width / 2
+  const y = start.y + start.height / 2
+  const distance = 108
+  const position = async () => (await handle.boundingBox())!.x
+  const session = await page.context().newCDPSession(page)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x - distance, y, { steps: 5 })
+  await expect.poll(position).toBeCloseTo(start.x - distance, 0)
+
+  // Chromium on macOS can release capture before sending pointerup to a different target.
+  await session.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    buttons: 0,
+    x: x - distance - 20,
+    y,
+  })
+  await page.mouse.up()
+  await session.detach()
+  await expect(grid).not.toHaveAttribute('data-wb-dragging', 'true')
+  await expect.poll(position).toBeCloseTo(start.x - distance, 0)
+  expect(errors).toEqual([])
+})
 
 test('a sandboxed preview releases the pointer and a detached split cancels the drag', async ({
   page,
