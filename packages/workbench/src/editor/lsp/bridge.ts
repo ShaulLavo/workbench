@@ -1,117 +1,64 @@
-import {
-  isDetachedDocumentId,
-  type ActivationFocusDecision,
-  type LspHostAdapter,
-} from '../../core/index'
-import type { LspManagedTransport } from '@singapore-editor/lsp'
-import {
-  createLanguageServerAdapterPlugin,
-  type LanguageServerAdapterPluginOptions,
-  type LanguageServerConnectionContext,
-  type LanguageServerDocumentSyncOptions,
-  type LanguageServerPlugin,
-  type LspConnectionProvider,
-  type LspReconnectOptions,
+import { isDetachedDocumentId, type LspHostAdapter } from '../../core'
+import type {
+  LanguageServerAdapterPluginOptions,
+  LanguageServerDocumentSyncOptions,
+  LanguageServerPlugin,
 } from '@singapore-editor/lsp/editor'
 import { createPathAwareLspPlugin } from './document-path'
 
-/**
- * Typed Singapore LSP adapter extending `@shaulavo/workbench-core`'s backend-neutral
- * `LspHostAdapter` with Singapore's `LspManagedTransport` factory.
- */
-export interface SingaporeLspAdapter extends LspHostAdapter {
-  createTransport(languageId: string, rootUri: string): LspManagedTransport | null
-}
+export type WorkbenchLspBindings = Pick<
+  LanguageServerAdapterPluginOptions,
+  'documentSync' | 'onOpenDefinition' | 'onOpenReferences' | 'onApplyWorkspaceEdit'
+>
 
 export interface WorkbenchLspPluginOptions {
-  readonly adapter: SingaporeLspAdapter
-  readonly languageId: string
-  readonly rootUri: string
-  readonly name?: string
-  readonly reconnect?: LspReconnectOptions
-  readonly connectionProvider?: LspConnectionProvider
+  readonly adapter: LspHostAdapter
   readonly documentSync?: LanguageServerDocumentSyncOptions
-  readonly onConnected?: (context: LanguageServerConnectionContext) => void
-  readonly onDiagnostics?: LanguageServerAdapterPluginOptions['onDiagnostics']
-  readonly onDidNavigateDiagnostic?: LanguageServerAdapterPluginOptions['onDidNavigateDiagnostic']
-  readonly onStatusChange?: LanguageServerAdapterPluginOptions['onStatusChange']
+  /** Configure the Singapore plugin in the app. Constructing a plugin does not open a connection. */
+  readonly plugin: (bindings: WorkbenchLspBindings) => LanguageServerPlugin
 }
 
-/**
- * Bridges a `SingaporeLspAdapter` onto `@singapore-editor/lsp/editor`'s adapter plugin,
- * forwarding connection pooling, reconnect backoff, document sync, connection callbacks, and
- * definition navigation through `adapter.openLocation` with explicit focus policy.
- */
 export function createWorkbenchLspPlugin(options: WorkbenchLspPluginOptions): LanguageServerPlugin {
-  const { adapter, languageId, rootUri } = options
-  const config: LanguageServerAdapterPluginOptions = {
-    name: options.name ?? `workbench.lsp.${languageId}`,
-    rootUri,
-    createTransport: () => {
-      const transport = adapter.createTransport(languageId, rootUri)
-      if (!transport) {
-        throw new Error(`No LSP transport available for ${languageId}`)
-      }
-      return transport
+  const { adapter, plugin, documentSync } = options
+  return bindLanguagePlugin(
+    plugin,
+    {
+      documentSync,
+      onOpenDefinition(target) {
+        const path = adapter.uriToPath(target.uri)
+        if (!path) return false
+        return adapter.openLocation(
+          { path, line: target.range.start.line + 1, column: target.range.start.character + 1 },
+          { shouldFocusEditor: true, origin: 'keyboard' },
+        )
+      },
     },
-    reconnect: options.reconnect,
-    connectionProvider: options.connectionProvider,
-    onConnected: (context) => {
-      adapter.onConnected?.(languageId)
-      options.onConnected?.(context)
+    (path) => {
+      if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path
+      return adapter.pathToUri(path)
     },
-    onStatusChange: options.onStatusChange,
-    onDiagnostics: options.onDiagnostics,
-    onDidNavigateDiagnostic: options.onDidNavigateDiagnostic,
-    onOpenDefinition: (target) => {
-      const targetPath = adapter.uriToPath(target.uri)
-      if (!targetPath) return false
-      const focus: ActivationFocusDecision = {
-        shouldFocusEditor: true,
-        origin: 'keyboard',
-      }
-      return adapter.openLocation(
-        {
-          path: targetPath,
-          line: target.range.start.line + 1,
-          column: target.range.start.character + 1,
-        },
-        focus,
-      )
-    },
-  }
-  const documentSync = options.documentSync
-  if (documentSync?.uriForDocument) {
-    return createLanguageServerAdapterPlugin({
-      ...config,
+  )
+}
+
+export function bindLanguagePlugin(
+  plugin: WorkbenchLspPluginOptions['plugin'],
+  bindings: WorkbenchLspBindings,
+  uriForPath: (path: string) => string | null,
+): LanguageServerPlugin {
+  const { documentSync } = bindings
+  return createPathAwareLspPlugin((resolvePath) =>
+    plugin({
+      ...bindings,
       documentSync: {
         ...documentSync,
-        // Called through `documentSync` so a method override keeps its receiver.
-        uriForDocument: (snapshot) =>
-          isDetachedDocument(snapshot.documentId)
-            ? null
-            : (documentSync.uriForDocument?.(snapshot) ?? null),
-      },
-    })
-  }
-
-  return createPathAwareLspPlugin((resolvePath) =>
-    createLanguageServerAdapterPlugin({
-      ...config,
-      documentSync: {
-        ...options.documentSync,
-        uriForDocument: ({ documentId }) => {
-          if (documentId === null || isDetachedDocumentId(documentId)) return null
-          const path = resolvePath?.(documentId) ?? documentId
-          if (URL.canParse(path) && adapter.uriToPath(path) !== null) return path
-          return adapter.pathToUri(path)
+        uriForDocument(snapshot) {
+          const { documentId } = snapshot
+          if (documentId !== null && isDetachedDocumentId(documentId)) return null
+          if (documentSync?.uriForDocument) return documentSync.uriForDocument(snapshot)
+          if (documentId === null) return null
+          return uriForPath(resolvePath?.(documentId) ?? documentId)
         },
       },
     }),
   )
-}
-
-/** Detached drafts have no file on disk, so language servers never see them. */
-function isDetachedDocument(documentId: string | null): boolean {
-  return documentId !== null && isDetachedDocumentId(documentId)
 }

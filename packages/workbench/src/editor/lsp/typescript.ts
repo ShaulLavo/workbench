@@ -98,9 +98,8 @@ class ViteStyles implements ProjectProjection {
   }
 
   project(text: ReadonlyMap<string, string>): ReadonlyMap<string, ProjectOverride> {
-    // Either sibling can appear first. Keep the previously published map intact.
+    // Either sibling can appear first. Resolve collisions after collecting both names.
     if (this.candidates && this.conflicts.size) {
-      this.candidates = new Map(this.candidates)
       for (const path of this.conflicts) this.candidates.delete(path)
       this.conflicts.clear()
     }

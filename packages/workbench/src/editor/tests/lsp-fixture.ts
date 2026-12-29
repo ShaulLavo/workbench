@@ -68,7 +68,7 @@ export function fixture(entries: [string, string][] = [['main.ts', 'export const
     treeState: createSubscribable<ProjectTreeState>(ProjectTreeState.Current),
     switching: createSubscribable(false),
     changed: createSubscribable(0),
-    error(cause: unknown) {
+    error(cause: unknown): void {
       throw cause
     },
     retain(path: string) {

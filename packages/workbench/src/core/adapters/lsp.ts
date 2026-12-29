@@ -14,16 +14,12 @@ export interface LspServerStatus {
   readonly warningCount: number
 }
 
-/**
- * Backend-neutral LSP host contract in `@shaulavo/workbench-core` (zero Singapore dependency).
- * Typed Singapore transport creation lives in `@shaulavo/workbench-editor/lsp`.
- */
+/** The app owns its connection and decides where to open a target. */
 export interface LspHostAdapter {
   /** Server state for status UI; hosts without one leave it out. */
   readonly status?: Subscribable<LspServerStatus>
   pathToUri(path: string): string
   uriToPath(uri: string): string | null
   openLocation(location: LspLocation, focus: ActivationFocusDecision): boolean
-  onConnected?(languageId: string): void
   dispose?(): void
 }

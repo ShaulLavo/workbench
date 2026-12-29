@@ -125,7 +125,7 @@ export class ProjectFiles {
   }
 
   private draftChanged(kind: string, path: string) {
-    if (!this.includes(path)) return
+    if (this.stopped || !this.includes(path)) return
     if (kind === editEvent) {
       this.pending.add(path)
       // Workbench changes language eligibility on the same buffer without a
@@ -154,7 +154,7 @@ export class ProjectFiles {
     this.signal()
   }
   start() {
-    this.requestScan()
+    if (!this.seeded) this.requestScan()
     return this.first.promise
   }
   private requestScan = () => {
@@ -182,9 +182,9 @@ export class ProjectFiles {
     if (this.addressable(path))
       return { path, line: range.start.line + 1, column: range.start.character + 1 }
     if (kind !== definition) return
-    const style = this.overrides.get(path)?.definitionPath
-    if (style && this.docs.paths.getSnapshot().includes(style))
-      return { path: style, line: 1, column: 1 }
+    const original = this.overrides.get(path)?.definitionPath
+    if (original && this.docs.paths.getSnapshot().includes(original))
+      return { path: original, line: 1, column: 1 }
   }
   get skipped() {
     return this.index.skipped.size
