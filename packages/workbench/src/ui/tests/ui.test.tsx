@@ -504,8 +504,11 @@ describe('@shaulavo/workbench-ui', () => {
         />,
       )
       const handle = host.querySelector('[role="separator"]')
-      const dispatch = (type: string, clientX: number) =>
-        handle?.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }))
+      const dispatch = (type: string, clientX: number) => {
+        const buttons = type === 'pointercancel' ? 0 : 1
+        const pointer = { bubbles: true, pointerType: 'mouse', pointerId: 1, buttons, clientX }
+        handle?.dispatchEvent(new PointerEvent(type, pointer))
+      }
       await act(async () => {
         dispatch('pointerdown', 240)
         dispatch('pointermove', 320)
