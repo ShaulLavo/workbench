@@ -3,8 +3,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 /**
- * Locks the 8-package -> single-package unit test migration so no pre-consolidation suite
- * is silently dropped by Vitest globs or path edits.
+ * Keep consolidated suites and shared language tests in Vitest discovery.
  */
 const REQUIRED_MIGRATED_SUITES: readonly {
   readonly legacyPath: string
@@ -41,6 +40,38 @@ const REQUIRED_MIGRATED_SUITES: readonly {
   {
     legacyPath: 'packages/editor/src/tests/editor.test.tsx',
     migratedPath: 'packages/workbench/src/editor/tests/editor.test.tsx',
+  },
+  {
+    legacyPath: 'tests/language.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-files.test.ts',
+  },
+  {
+    legacyPath: 'tests/language.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-styles.test.ts',
+  },
+  {
+    legacyPath: 'tests/language.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-project.test.ts',
+  },
+  {
+    legacyPath: 'tests/language-edits.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-edits.test.ts',
+  },
+  {
+    legacyPath: 'tests/language-edits.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-edits-sequence.test.ts',
+  },
+  {
+    legacyPath: 'tests/project-check.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-problems.test.ts',
+  },
+  {
+    legacyPath: 'tests/project-check.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-problems-view.test.tsx',
+  },
+  {
+    legacyPath: 'tests/semantic.test.ts',
+    migratedPath: 'packages/workbench/src/editor/tests/lsp-semantic.test.ts',
   },
   {
     legacyPath: 'packages/icons/src/tests/icons.test.tsx',

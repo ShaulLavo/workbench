@@ -1,29 +1,23 @@
-import type { LanguageServerAdapterPluginOptions } from '@singapore-editor/lsp/editor'
+import { createWorkbenchLspPlugin, type WorkbenchLspBindings } from '../lsp/bridge'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { displacedDocumentId, type LspHostAdapter } from '../../core/index'
 
-const captured: LanguageServerAdapterPluginOptions[] = []
-
-vi.mock('@singapore-editor/lsp/editor', () => ({
-  createLanguageServerAdapterPlugin: (options: LanguageServerAdapterPluginOptions) => {
-    captured.push(options)
-    return { name: options.name }
-  },
-}))
-
-const { createWorkbenchLspPlugin } = await import('../lsp/bridge')
+const captured: WorkbenchLspBindings[] = []
+function plugin(options: WorkbenchLspBindings) {
+  captured.push(options)
+  return { name: 'fixture', activate: () => [] }
+}
 
 // No `status`: hosts without status UI leave it out.
-const adapter: LspHostAdapter & { createTransport(): null } = {
+const adapter: LspHostAdapter = {
   pathToUri: (path) => `file:///workspace/${path}`,
   uriToPath: (uri) =>
     uri.startsWith('file:///workspace/') ? uri.slice('file:///workspace/'.length) : null,
   openLocation: () => true,
-  createTransport: () => null,
 }
 
 type UriForDocument = NonNullable<
-  NonNullable<LanguageServerAdapterPluginOptions['documentSync']>['uriForDocument']
+  NonNullable<WorkbenchLspBindings['documentSync']>['uriForDocument']
 >
 
 function uriFor(documentId: string | null): string | null {
@@ -36,7 +30,7 @@ beforeEach(() => {
 })
 
 test('the default document sync gives detached drafts no URI', () => {
-  createWorkbenchLspPlugin({ adapter, languageId: 'typescript', rootUri: 'file:///workspace' })
+  createWorkbenchLspPlugin({ adapter, plugin })
   expect(uriFor('src/a.ts')).toBe('file:///workspace/src/a.ts')
   expect(uriFor(displacedDocumentId(1, 'src/a.ts'))).toBeNull()
   expect(uriFor(null)).toBeNull()
@@ -48,8 +42,7 @@ test('a custom uriForDocument never sees detached drafts', () => {
   )
   createWorkbenchLspPlugin({
     adapter,
-    languageId: 'typescript',
-    rootUri: 'file:///workspace',
+    plugin,
     documentSync: { uriForDocument: custom as unknown as UriForDocument },
   })
   expect(uriFor('src/a.ts')).toBe('custom:src/a.ts')
@@ -69,11 +62,8 @@ test('a custom uriForDocument still names anonymous buffers and keeps its receiv
   }
   createWorkbenchLspPlugin({
     adapter,
-    languageId: 'typescript',
-    rootUri: 'file:///workspace',
-    documentSync: documentSync as unknown as NonNullable<
-      LanguageServerAdapterPluginOptions['documentSync']
-    >,
+    plugin,
+    documentSync: documentSync as unknown as NonNullable<WorkbenchLspBindings['documentSync']>,
   })
   expect(uriFor(null)).toBe('memory://host/untitled')
   expect(uriFor('src/a.ts')).toBe('memory://host/src/a.ts')

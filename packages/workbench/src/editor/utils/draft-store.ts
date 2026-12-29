@@ -59,8 +59,15 @@ export interface CommitRenameResult {
   readonly displaced: readonly { readonly from: DocumentId; readonly to: DocumentId }[]
 }
 
+export const DraftChangeKind = {
+  Edit: 'edit',
+  State: 'state',
+  Reload: 'reload',
+  Recover: 'recover',
+} as const
+
 export type DraftStoreChangeEvent = {
-  readonly kind: 'edit' | 'state'
+  readonly kind: (typeof DraftChangeKind)[keyof typeof DraftChangeKind]
   readonly documentId: DocumentId
 }
 
@@ -173,10 +180,14 @@ function notifyListenerSet(listeners: ReadonlySet<() => void>): void {
   }
 }
 
-function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
+function notifyDoc(
+  store: AdapterDraftStore,
+  documentId: DocumentId,
+  kind: DraftStoreChangeEvent['kind'] = DraftChangeKind.State,
+): void {
   const listeners = store.listenersByDoc.get(documentId)
   if (listeners) notifyListenerSet(listeners)
-  emitStoreEvent(store, { kind: 'state', documentId })
+  emitStoreEvent(store, { kind, documentId })
 }
 
 function normalizeLockPath(path: string): string {
@@ -243,6 +254,12 @@ async function runTrackedOp<T>(
     store.inFlightOps.delete(op)
     resolve()
   }
+}
+
+export function isDocumentOnDisk(
+  doc: LoadedDocument | undefined,
+): doc is LoadedDocument & { revision: string } {
+  return doc?.revision !== undefined && !doc.missing
 }
 
 export function isDraftEntryDirty(entry: DocumentDraftEntry): boolean {
@@ -462,7 +479,7 @@ export function syncDocumentDraftFromDisk(
 ): SyncDiskResult {
   const store = adapterDraftStores.get(adapter)
   if (!store) return 'skipped'
-  const isMissing = !disk || Boolean(disk.missing) || disk.revision === undefined
+  const isMissing = !isDocumentOnDisk(disk)
   const entry = store.entries.get(documentId)
   if (!entry) {
     const detached = store.detached.get(documentId)
@@ -629,7 +646,7 @@ function subscribeBuffer(store: AdapterDraftStore, entry: DocumentDraftEntry): (
       event.change.textSnapshot,
       event.change.edits,
     )
-    emitStoreEvent(store, { kind: 'edit', documentId: entry.documentId })
+    emitStoreEvent(store, { kind: DraftChangeKind.Edit, documentId: entry.documentId })
     notifyDoc(store, entry.documentId)
   })
 }
@@ -689,7 +706,7 @@ function createDocumentDraft(
   doc: LoadedDocument | undefined,
 ): DocumentDraftEntry {
   const recovered = doc?.recoveredDraft
-  const isMissingOnDisk = !doc || Boolean(doc.missing) || doc.revision === undefined
+  const isMissingOnDisk = !isDocumentOnDisk(doc)
   const hasBuffer = Boolean(recovered) || !isMissingOnDisk
   const initialText = recovered ? recovered.text : (doc?.text ?? '')
   const buffer = createEditorTextBuffer(initialText)
@@ -731,6 +748,16 @@ function createDocumentDraft(
   return entry
 }
 
+function registerDraft(store: AdapterDraftStore, entry: DocumentDraftEntry) {
+  store.entries.set(entry.documentId, entry)
+  notifyDoc(
+    store,
+    entry.documentId,
+    entry.unconfirmed ? DraftChangeKind.Recover : DraftChangeKind.State,
+  )
+  return entry
+}
+
 export function seedDocumentDraft(
   adapter: EditorDocumentAdapter,
   documentId: DocumentId,
@@ -741,9 +768,7 @@ export function seedDocumentDraft(
   if (existing) return existing
   const entry = createDocumentDraft(store, documentId, doc)
   bindEntryConflictWatcher(store, adapter, entry)
-  store.entries.set(documentId, entry)
-  notifyDoc(store, documentId)
-  return entry
+  return registerDraft(store, entry)
 }
 
 function reuseDetachedDraft(
@@ -753,7 +778,7 @@ function reuseDetachedDraft(
 ): DocumentDraftEntry {
   const detached = store.detached.get(documentId)
   store.detached.delete(documentId)
-  const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined
+  const isMissing = !isDocumentOnDisk(doc)
   if (detached && !doc?.recoveredDraft && isMissing && detached.hasBuffer) {
     detached.documentId = documentId
     detached.conflict = undefined
@@ -807,9 +832,7 @@ async function readDocumentDraft(
   entry.stopWatching = stopWatching
   loading.stopWatching = undefined
   if (pendingConflict) updateDraftConflict(entry, pendingConflict)
-  store.entries.set(documentId, entry)
-  notifyDoc(store, documentId)
-  return entry
+  return registerDraft(store, entry)
 }
 
 export function loadDocumentDraft(
@@ -861,7 +884,7 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
   entry.replacingFromDisk = true
   try {
     const snapshot = entry.buffer.getSnapshot()
-    const isMissing = !doc || Boolean(doc.missing) || doc.revision === undefined
+    const isMissing = !isDocumentOnDisk(doc)
     const text = isMissing ? '' : doc.text
     const hasTextToReplace = snapshot.length > 0 || text.length > 0
     const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint()
@@ -1221,6 +1244,7 @@ export function persistDocumentDraft(
 }
 
 async function takeDiskVersion(
+  store: AdapterDraftStore,
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
   conflict: DocumentConflict,
@@ -1240,6 +1264,9 @@ async function takeDiskVersion(
   }
   replaceBufferFromDisk(entry, disk)
   entry.conflict = undefined
+  // Disk replacement suppresses the buffer edit event. Subscribers still need
+  // to retire any cached copy of the discarded draft.
+  emitStoreEvent(store, { kind: DraftChangeKind.Reload, documentId: entry.documentId })
   adapter.onDocumentReloaded?.(entry.documentId)
   return { status: 'reloaded' }
 }
@@ -1277,7 +1304,7 @@ export function resolveDocumentConflict(
           entry.hasBuffer,
       })
     }
-    return takeDiskVersion(adapter, entry, conflict, bufferRevision)
+    return takeDiskVersion(store, adapter, entry, conflict, bufferRevision)
   })
 }
 

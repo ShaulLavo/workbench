@@ -319,7 +319,10 @@ function verifyDistExternalImports(pkgRoot: string): void {
       ],
     ],
     ['editor/groups/index.js', ['react', '@dnd-kit/core', '@dnd-kit/sortable']],
-    ['editor/lsp/index.js', ['react']],
+    [
+      'editor/lsp/index.js',
+      ['react', '@singapore-editor/lsp', '@singapore-editor/core', '@singapore-editor/textbuffer'],
+    ],
     [
       'editor/composer/index.js',
       ['react', '@singapore-editor/highlighting', '@singapore-editor/markdown'],
@@ -1008,7 +1011,10 @@ import {
   LspStatusBadge,
   type DiagnosticPeekClientRect,
   type DiagnosticPeekPlacement,
-  type SingaporeLspAdapter,
+  LanguageProject,
+  Problems,
+  notifyProjectFileChanges,
+  type WorkbenchLspBindings,
 } from "@shaulavo/workbench/editor/lsp";
 import { MarkdownComposer } from "@shaulavo/workbench/editor/composer";
 import { DiffEditorView } from "@shaulavo/workbench/editor/diff";
@@ -1056,10 +1062,13 @@ export type AllConsumerTypes = [
   EditorSessionAttachment,
   DiagnosticPeekClientRect,
   DiagnosticPeekPlacement,
-  SingaporeLspAdapter,
+  WorkbenchLspBindings,
 ];
 
 export const allConsumerValues = [
+  LanguageProject,
+  Problems,
+  notifyProjectFileChanges,
   WorkbenchShell,
   DesktopSplitGrid,
   MobilePaneShell,

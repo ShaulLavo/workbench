@@ -21,6 +21,7 @@ import {
   createHighlightingService,
   type HighlightingThemeSource,
 } from '@singapore-editor/highlighting'
+import { createLanguageServerAdapterPlugin } from '@singapore-editor/lsp/editor'
 import type { LspManagedTransport } from '@singapore-editor/lsp'
 
 export const HARNESS_IMPORTED_THEME: HighlightingThemeSource = {
@@ -132,18 +133,23 @@ export function createHarnessEditorLspProbe(adapter: LspHostAdapter, useUriOverr
   }
 
   const plugin = createWorkbenchLspPlugin({
-    adapter: { ...adapter, createTransport: () => transport },
-    languageId: 'typescript',
-    rootUri: 'file:///workspace/',
+    adapter,
+    plugin: (bindings) =>
+      createLanguageServerAdapterPlugin({
+        ...bindings,
+        name: 'harness.lsp',
+        rootUri: 'file:///workspace/',
+        createTransport: () => transport,
+        onDiagnostics: (summary) => {
+          if (summary.counts.error > 0) diagnostics.set(summary.uri)
+        },
+      }),
     documentSync: useUriOverride
       ? {
           uriForDocument: ({ documentId }) =>
             documentId === 'src/App.tsx' ? 'file:///overrides/App.tsx' : null,
         }
       : undefined,
-    onDiagnostics: (summary) => {
-      if (summary.counts.error > 0) diagnostics.set(summary.uri)
-    },
   })
 
   return {
