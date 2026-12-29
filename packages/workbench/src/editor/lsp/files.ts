@@ -9,6 +9,7 @@ import {
   DraftChangeKind,
   getDocumentDraft,
   isDraftEntryDirty,
+  isDocumentOnDisk,
   subscribeDraftStore,
   type DraftStoreChangeEvent,
 } from '../utils/draft-store'
@@ -142,6 +143,11 @@ export class ProjectFiles {
   private draftChanged(kind: DraftStoreChangeEvent['kind'], path: string) {
     if (this.stopped || !this.includes(path)) return
     if (kind === DraftChangeKind.Reload) return this.refresh()
+    if (kind === DraftChangeKind.Recover) {
+      if (!this.workspace || !this.seeded) return this.invalidate()
+      this.pending.add(path)
+      return this.flush(path)
+    }
     if (kind === DraftChangeKind.Edit) {
       if (!this.workspace) return this.invalidate()
       this.pending.add(path)
@@ -240,8 +246,13 @@ export class ProjectFiles {
       if (!(this.policy.include?.(path) ?? this.policy.isSource(path))) continue
       if (ticket !== this.scan) return
       const file = await this.docs.workspace.read(path).catch(() => undefined)
-      if (!file) next.unreadable = true
-      include(next, path, file && sourceText(file, this.docs.adapter.maxAnalysisBytes))
+      const present = isDocumentOnDisk(file)
+      if (!present) next.unreadable = true
+      include(
+        next,
+        path,
+        present ? sourceText(file, this.docs.adapter.maxAnalysisBytes) : undefined,
+      )
       if (performance.now() - start < scanSliceMs) continue
       await new Promise<void>((resolve) => setTimeout(resolve))
       start = performance.now()

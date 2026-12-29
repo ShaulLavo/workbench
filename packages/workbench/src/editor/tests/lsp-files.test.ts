@@ -278,3 +278,39 @@ test('the adapter analysis limit applies to disk reads and both directions of a 
   view.undo()
   expect(f.files.sources()).toEqual(['small.ts'])
 })
+
+test('a recovered draft loaded after startup reaches the backing store without typing', async () => {
+  using f = fixture()
+  await f.files.start()
+  const path = 'main.ts'
+  const disk = (await f.workspace.read(path))!
+  const text = '// unsaved prefix\n' + disk.text
+  f.workspace.read = async () => ({
+    ...disk,
+    recoveredDraft: { text, baseRevision: disk.revision },
+  })
+  f.docs.retain(path)
+  await loadDocumentDraft(f.docs.adapter, path)
+  f.files.attachmentChanged(path)
+  f.files.attachmentChanged(path)
+  expect(f.worker.values.get('/' + path)).toBe(text)
+  expect(f.files.indexed(path)).toBe(text)
+})
+
+test.each([{ missing: true, revision: 'old' }, { revision: undefined }])(
+  'a missing listed source leaves the project incomplete until refresh %o',
+  async (absent) => {
+    using f = fixture()
+    await f.files.start()
+    const read = f.workspace.read
+    f.workspace.read = async () => ({ text: '', byteLength: 0, ...absent })
+    await f.files.load()
+    expect(f.files.incomplete).toBe(true)
+    expect(f.files.sources()).toEqual([])
+    expect(f.worker.values.has('/main.ts')).toBe(false)
+    f.workspace.read = read
+    await f.files.load()
+    expect(f.files.incomplete).toBe(false)
+    expect(f.files.sources()).toEqual(['main.ts'])
+  },
+)
