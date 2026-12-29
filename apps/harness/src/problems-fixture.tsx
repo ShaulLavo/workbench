@@ -1,23 +1,6 @@
 import { useRef, useState } from 'react'
-import { createSubscribable } from '@shaulavo/workbench/core'
-import { Problems, type ProblemsProps } from '@shaulavo/workbench/editor/lsp'
-
-function fixtureProject(): ProblemsProps['project'] {
-  const files = { changed: createSubscribable(0), incomplete: false, reconciling: false }
-  return {
-    files,
-    async check() {
-      const items = Array.from({ length: 200 }, (_, i) => ({
-        path: 'lib.ts',
-        line: i + 1,
-        column: 5,
-        message: 'Unknown name',
-        warning: false,
-      }))
-      return { items, files: 1, skipped: 0 }
-    },
-  }
-}
+import { Problems } from '@shaulavo/workbench/editor/lsp'
+import { fixtureProject } from './utils/problems'
 
 export function ProblemsFixture() {
   const [project] = useState(fixtureProject)
