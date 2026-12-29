@@ -19,6 +19,7 @@ test('releasing a moving mouse beside the editor divider keeps the last drag pos
   await page.mouse.down()
   await page.mouse.move(x - distance, y, { steps: 5 })
   await expect.poll(position).toBeCloseTo(start.x - distance, 0)
+  await expect(grid).toHaveAttribute('data-wb-dragging', 'true')
 
   // Chromium on macOS can release capture before sending pointerup to a different target.
   await session.send('Input.dispatchMouseEvent', {
@@ -27,9 +28,9 @@ test('releasing a moving mouse beside the editor divider keeps the last drag pos
     x: x - distance - 20,
     y,
   })
+  await expect(grid).not.toHaveAttribute('data-wb-dragging', 'true')
   await page.mouse.up()
   await session.detach()
-  await expect(grid).not.toHaveAttribute('data-wb-dragging', 'true')
   await expect.poll(position).toBeCloseTo(start.x - distance, 0)
   expect(errors).toEqual([])
 })
