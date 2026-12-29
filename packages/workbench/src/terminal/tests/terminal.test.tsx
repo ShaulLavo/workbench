@@ -471,14 +471,13 @@ describe('@shaulavo/workbench-terminal', () => {
       0,
     )
     expect(links).toHaveLength(1)
-    links?.[0]?.activate(new MouseEvent('click'))
+    const activation = links?.[0]?.activate(new MouseEvent('click'))
 
     // Dispose before resolver finishes -> openFileLink must NOT be called.
     reg.dispose()
     expect(innerDispose).toHaveBeenCalledTimes(1)
     pathDeferred.resolve('src/App.tsx')
-    await Promise.resolve()
-    await Promise.resolve()
+    await activation
     expect(openFileLink).not.toHaveBeenCalled()
   })
 

@@ -8,12 +8,10 @@ let sharedRuntimePromise: Promise<GhosttyRuntime> | null = null
  * Clears the cached promise if startup fails so a subsequent mount can retry.
  */
 export function getSharedGhosttyRuntime(): Promise<GhosttyRuntime> {
-  if (!sharedRuntimePromise) {
-    sharedRuntimePromise = GhosttyRuntime.create().catch((error: unknown) => {
-      sharedRuntimePromise = null
-      throw error
-    })
-  }
+  sharedRuntimePromise ??= GhosttyRuntime.create().catch((error: unknown) => {
+    sharedRuntimePromise = null
+    throw error
+  })
   return sharedRuntimePromise
 }
 

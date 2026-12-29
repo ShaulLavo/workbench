@@ -299,7 +299,7 @@ function isSafeExternalUri(uri: string): boolean {
 }
 
 async function waitForDocumentFonts(): Promise<void> {
-  if (typeof document === 'undefined' || !document.fonts?.ready) return
+  if (typeof document === 'undefined' || !document.fonts) return
   try {
     await document.fonts.ready
   } catch {
@@ -383,7 +383,8 @@ function cancelPendingParser(
 }
 
 function resolveAccessibilityLabel(label: string | undefined): string {
-  return label?.trim() || 'Terminal input'
+  const text = label?.trim()
+  return text?.length ? text : 'Terminal input'
 }
 
 /** Dispatches one `TerminalStreamEvent` onto a terminal + `ReplayGate`, keeping reconnects alive. */

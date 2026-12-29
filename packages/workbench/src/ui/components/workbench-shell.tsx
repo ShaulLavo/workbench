@@ -172,10 +172,8 @@ export function WorkbenchShell({
   useEffect(() => {
     if (!syncDocumentAttributes || !scopeNode) return
     const doc = scopeNode.ownerDocument
-    if (!ownerSymbolRef.current) {
-      ownerSymbolRef.current = Symbol('wb-shell-doc-attrs')
-    }
-    const owner = ownerSymbolRef.current
+    const owner = ownerSymbolRef.current ?? Symbol('wb-shell-doc-attrs')
+    ownerSymbolRef.current = owner
     const claimed = claimDocumentAttrOwner(doc, owner)
     ownsDocAttrsRef.current = claimed
     if (!claimed) return

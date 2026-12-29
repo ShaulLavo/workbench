@@ -63,7 +63,8 @@ function resolveViewportFontSize(
 
 function readFontFamily(host: Element): string {
   const style = host.ownerDocument.defaultView?.getComputedStyle(host)
-  return style?.getPropertyValue('--wb-font-mono').trim() || DEFAULT_MONO_FONT
+  const family = style?.getPropertyValue('--wb-font-mono').trim()
+  return family?.length ? family : DEFAULT_MONO_FONT
 }
 
 /** Focused terminals show a solid block cursor; unfocused terminals always show a static outline. */

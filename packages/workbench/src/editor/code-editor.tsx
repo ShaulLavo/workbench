@@ -705,7 +705,8 @@ function AdapterCodeEditor({
   }, [buffer])
 
   const analysisAllowed = draft ? draft.analysisAllowed : true
-  const resolvedLanguageId = draft?.languageId || languageIdForPath(path ?? documentId)
+  const languageId = draft?.languageId
+  const resolvedLanguageId = languageId?.length ? languageId : languageIdForPath(path ?? documentId)
 
   const attachment = useMemo<EditorSessionAttachment | null>(() => {
     if (!paneSession) return null

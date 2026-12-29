@@ -345,7 +345,9 @@ describe('@shaulavo/workbench-tree React view', () => {
         setValue?.call(field, to)
         field?.dispatchEvent(new Event('input', { bubbles: true }))
       })
-      act(() => field?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+      act(() => {
+        field?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
     }
 
     rename('first.ts', 'new-first.ts')
