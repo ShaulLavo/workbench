@@ -39,6 +39,7 @@ export function buildWorkbenchEditorTheme(host: Element | null): EditorTheme {
       string: read('--wb-syn-string'),
       number,
       function: read('--wb-syn-function'),
+      namespace: type,
       type,
       typeDefinition: type,
       typeParameter: type,

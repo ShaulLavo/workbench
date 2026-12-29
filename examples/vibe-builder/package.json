@@ -18,6 +18,7 @@
     "@singapore-editor/find": "catalog:",
     "@singapore-editor/gutters": "catalog:",
     "@singapore-editor/highlighting": "catalog:",
+    "@singapore-editor/lexical": "catalog:",
     "@singapore-editor/markdown": "catalog:",
     "@singapore-editor/react": "catalog:",
     "ghostty-webgpu": "catalog:",
