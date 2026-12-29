@@ -215,8 +215,8 @@ function sameDraftViewSnapshot(
 ): boolean {
   if (prev === next) return true
   if (!prev || !next) return false
+  if (prev.buffer !== next.buffer) return false
   return (
-    prev.buffer === next.buffer &&
     prev.languageId === next.languageId &&
     prev.readOnly === next.readOnly &&
     prev.analysisAllowed === next.analysisAllowed &&

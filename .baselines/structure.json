@@ -9,6 +9,131 @@
       "key": "wide-component packages/workbench/src/tree/react/file-tree-view.tsx#WorkspaceFileTreeView",
       "allowance": 21,
       "reason": "Pre-existing file-tree view coordinating selection, rename, upload, drag/drop, and keyboard state; shrink as sub-hooks are extracted."
+    },
+    {
+      "key": "scattered-string-domain .::error",
+      "allowance": 3,
+      "reason": "Existing comparisons of \"error\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::ArrowDown",
+      "allowance": 5,
+      "reason": "Existing comparisons of \"ArrowDown\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::ArrowLeft",
+      "allowance": 5,
+      "reason": "Existing comparisons of \"ArrowLeft\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::ArrowRight",
+      "allowance": 6,
+      "reason": "Existing comparisons of \"ArrowRight\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::ArrowUp",
+      "allowance": 4,
+      "reason": "Existing comparisons of \"ArrowUp\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::Delete",
+      "allowance": 3,
+      "reason": "Existing comparisons of \"Delete\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::End",
+      "allowance": 7,
+      "reason": "Existing comparisons of \"End\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::Enter",
+      "allowance": 8,
+      "reason": "Existing comparisons of \"Enter\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::Escape",
+      "allowance": 7,
+      "reason": "Existing comparisons of \"Escape\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::Home",
+      "allowance": 7,
+      "reason": "Existing comparisons of \"Home\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::collapsed",
+      "allowance": 5,
+      "reason": "Existing comparisons of \"collapsed\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::error",
+      "allowance": 20,
+      "reason": "Existing comparisons of \"error\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::explorer",
+      "allowance": 7,
+      "reason": "Existing comparisons of \"explorer\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::hidden",
+      "allowance": 6,
+      "reason": "Existing comparisons of \"hidden\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::idle",
+      "allowance": 6,
+      "reason": "Existing comparisons of \"idle\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::loading",
+      "allowance": 8,
+      "reason": "Existing comparisons of \"loading\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::missing",
+      "allowance": 2,
+      "reason": "Existing comparisons of \"missing\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::mouse",
+      "allowance": 4,
+      "reason": "Existing comparisons of \"mouse\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::open",
+      "allowance": 5,
+      "reason": "Existing comparisons of \"open\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::pen",
+      "allowance": 3,
+      "reason": "Existing comparisons of \"pen\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::preview",
+      "allowance": 7,
+      "reason": "Existing comparisons of \"preview\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::slash",
+      "allowance": 4,
+      "reason": "Existing comparisons of \"slash\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::terminal",
+      "allowance": 6,
+      "reason": "Existing comparisons of \"terminal\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::toggle",
+      "allowance": 5,
+      "reason": "Existing comparisons of \"toggle\" across modules predate the shared string-domain check."
+    },
+    {
+      "key": "scattered-string-domain packages/workbench::touch",
+      "allowance": 8,
+      "reason": "Existing comparisons of \"touch\" across modules predate the shared string-domain check."
     }
   ]
 }

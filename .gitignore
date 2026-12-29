@@ -8,3 +8,7 @@ release-candidate/
 .tmp/
 .env
 .env.local
+
+# Generated from standards.json by the standards gates.
+/.oxlintrc.json
+/.oxfmtrc.json
