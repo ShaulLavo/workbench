@@ -16,12 +16,7 @@ import {
   type WorkbenchPaneId,
 } from '../../core/index'
 import { DesktopSplitGrid } from '../../ui/index'
-import {
-  Terminal,
-  type GhosttyRuntime,
-  type LinkProvider,
-  type TerminalTheme,
-} from 'ghostty-webgpu'
+import { Terminal, type GhosttyRuntime, TerminalSession, type TerminalTheme } from 'ghostty-webgpu'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachConfiguredTerminalHotkeys } from '../terminal-view'
 import {
@@ -41,6 +36,11 @@ import {
 } from '../index'
 import { createSubscribable } from '../../core/subscribable'
 import { cleanupMounted, mount, rerender, rerenderBare, unmountMounted } from '../../tests/mount'
+
+function resolveWorkspaceLink(session: TerminalSession<Event>) {
+  const line = Array.from('src/App.tsx:10:2', (text) => ({ text }))
+  return session.resolveLink({ column: 0, row: 0, line })
+}
 
 function dispatchCopyKey(target: HTMLElement, useMeta = false): KeyboardEvent {
   const event = new KeyboardEvent('keydown', {
@@ -441,44 +441,46 @@ describe('@shaulavo/workbench-terminal', () => {
     expect(pasteB).not.toHaveBeenCalled()
   })
 
-  it('cancels pending workspace file-link opens when the link provider is disposed', async () => {
-    const providerHolder: { current: LinkProvider | null } = { current: null }
-    const innerDispose = vi.fn()
-    const fakeTerminal = {
-      registerLinkProvider(provider: LinkProvider) {
-        providerHolder.current = provider
-        return { token: Symbol('test-link-provider'), dispose: innerDispose }
-      },
-    } as unknown as Terminal
-
+  it('cancels pending workspace file-link opens when the link provider is disposed', async ({
+    onTestFinished,
+  }) => {
+    const session = await TerminalSession.create<Event>()
+    onTestFinished(() => session.dispose())
     const pathDeferred = Promise.withResolvers<string | null>()
+    const resolveFileLink = vi.fn(() => pathDeferred.promise)
     const openFileLink = vi.fn()
-    const reg = registerTerminalFileLinks(fakeTerminal, {
-      resolveFileLink: () => pathDeferred.promise,
-      openFileLink,
-    })
+    const reg = registerTerminalFileLinks(session, { resolveFileLink, openFileLink })
+    const resolution = await resolveWorkspaceLink(session)
+    const { hit } = resolution
+    if (hit?.source !== 'provider') throw new Error('Expected a workspace file link')
+    const activation = hit.activate(new MouseEvent('click'))
+    expect(resolveFileLink).toHaveBeenCalledWith('src/App.tsx')
+    expect(activation).toBeInstanceOf(Promise)
 
-    const text = 'src/App.tsx:10:2'
-    const links = await providerHolder.current?.provideLinks(
-      {
-        lineIndex: 0,
-        text,
-        startCellByTextBoundary: Array.from({ length: text.length + 1 }, (_, i) => i),
-        endCellByTextBoundary: Array.from({ length: text.length + 1 }, (_, i) =>
-          Math.max(0, i - 1),
-        ),
-      } as unknown as Parameters<LinkProvider['provideLinks']>[0],
-      0,
-    )
-    expect(links).toHaveLength(1)
-    const activation = links?.[0]?.activate(new MouseEvent('click'))
-
-    // Dispose before resolver finishes -> openFileLink must NOT be called.
     reg.dispose()
-    expect(innerDispose).toHaveBeenCalledTimes(1)
+    expect(session.isLinkCurrent(resolution)).toBe(false)
     pathDeferred.resolve('src/App.tsx')
     await activation
     expect(openFileLink).not.toHaveBeenCalled()
+  })
+
+  it('reports failed workspace file-link activation through Ghostty', async ({
+    onTestFinished,
+  }) => {
+    const session = await TerminalSession.create<Event>()
+    onTestFinished(() => session.dispose())
+    const onError = vi.fn()
+    session.on('error', onError)
+    const failure = new Error('Editor unavailable')
+    registerTerminalFileLinks(session, {
+      resolveFileLink: async (path) => path,
+      openFileLink: () => {
+        throw failure
+      },
+    })
+    const resolution = await resolveWorkspaceLink(session)
+    expect(await session.activateLink(resolution, new MouseEvent('click'))).toBe(false)
+    expect(onError).toHaveBeenCalledWith({ operation: 'link.activate', cause: failure })
   })
 
   it('opens TerminalPanel inline rename via keyboard F2 on a focused tab and via Rename button', () => {
