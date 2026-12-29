@@ -484,3 +484,29 @@ test("focusPane skips a closed pane and reaches a collapsed terminal's selected 
   await tabStaysInHeader()
   expect(errors).toEqual([])
 })
+
+test('a late split attachment leaves terminal rename focused', async ({ page }, testInfo) => {
+  await page.goto('/?terminal-lifecycle=deferred')
+  if (isTouchProject(testInfo)) await page.getByTestId('mobile-pane-terminal').tap()
+  const logs = page.getByRole('tab', { name: 'dev server' })
+  await logs.click()
+  await expect(page.locator('[data-wb-terminal][data-session-id="logs-2"]')).toHaveAttribute(
+    'data-ready',
+    'true',
+  )
+  await page.getByTestId('wb-term-split').click()
+  const bash = page.locator('[data-wb-terminal][data-session-id="bash-1"]')
+  await expect(bash).toHaveAttribute('data-ready', 'false')
+  await logs.press('F2')
+  const input = page.getByTestId('wb-term-rename-input-logs-2')
+  await expect(input).toBeFocused()
+  await input.fill('pending name')
+
+  // Finish the attachment without moving focus to the fixture button.
+  await page.getByRole('button', { name: 'Release attachment' }).dispatchEvent('click')
+  await expect(bash).toHaveAttribute('data-ready', 'true')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('pending name')
+  await input.press('Escape')
+  await expect(logs).toBeFocused()
+})

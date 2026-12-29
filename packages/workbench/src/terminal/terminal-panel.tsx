@@ -461,12 +461,17 @@ export function TerminalPanel({
     pendingTabFocusRef.current = { targetId: pending.targetId, lastFocusedButton: targetButton }
   }, [tabFocusTick, primarySession?.id, secondarySession?.id, activeId, splitId, splitPair])
 
+  function startRename(sessionId: string): void {
+    pendingTabFocusRef.current = null
+    clearPendingTerminalFocus()
+    setRenamingId(sessionId)
+  }
+
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, sessionId: string): void {
     const index = orderedTabs.findIndex((session) => session.id === sessionId)
     if (event.key === 'F2') {
       event.preventDefault()
-      pendingTabFocusRef.current = null
-      setRenamingId(sessionId)
+      startRename(sessionId)
       return
     }
     if (event.key === 'Delete') {
@@ -533,7 +538,7 @@ export function TerminalPanel({
         data-in-split={splitRole ? 'true' : undefined}
         data-testid={`wb-term-tab-${session.id}`}
         onActivate={() => selectAndFocusSession(session.id)}
-        onDoubleClickLabel={() => setRenamingId(session.id)}
+        onDoubleClickLabel={() => startRename(session.id)}
         onTabKeyDown={(event) => handleTabKeyDown(event, session.id)}
         onClose={() => {
           void adapter.closeSession(session.id)
@@ -735,7 +740,7 @@ export function TerminalPanel({
             data-testid='wb-term-rename'
             disabled={!focusedSession}
             onClick={() => {
-              if (focusedSession) setRenamingId(focusedSession.id)
+              if (focusedSession) startRename(focusedSession.id)
             }}
           >
             <svg
