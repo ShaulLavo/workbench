@@ -82,7 +82,7 @@
     },
     "packages/workbench": {
       "name": "@shaulavo/workbench",
-      "version": "0.1.34",
+      "version": "0.1.35",
       "dependencies": {
         "@shaulavo/hotkeys": "catalog:",
       },
