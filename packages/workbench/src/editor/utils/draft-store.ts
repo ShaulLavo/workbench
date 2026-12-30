@@ -22,7 +22,8 @@ import {
 
 type RefusedWrite = Extract<WriteOutcome, { readonly written: false }>
 type ConflictChoice = 'keep-mine' | 'take-theirs'
-type DraftOperation = 'save' | ConflictChoice
+const saveOperation = 'save'
+type DraftOperation = typeof saveOperation | ConflictChoice
 
 const skippedResult = Object.freeze({ status: 'skipped' as const })
 
@@ -45,6 +46,8 @@ export interface DirtyDocumentSnapshot {
   readonly bufferRevision: number
   readonly missing: boolean
   readonly unconfirmed: boolean
+  /** Restore this warning through recoveredDraft even when live storage has matching text. */
+  readonly durabilityError?: string
   readonly conflictWithDisk: boolean
 }
 
@@ -100,6 +103,7 @@ export interface DocumentDraftEntry {
   missing: boolean
   needsReconciliation: boolean
   unconfirmed: boolean
+  durabilityWarning: DraftOperationError | undefined
   conflict: DocumentConflict | undefined
   error: DraftOperationError | undefined
   resolvingConflict: boolean
@@ -468,9 +472,9 @@ function promoteDetachedMissingDraft(
 
 /**
  * Reconciles an open draft with the latest disk state observed outside the editor (for example,
- * a shell write or deletion). Clean drafts reload silently; dirty drafts whose text already
- * matches disk become clean; dirty drafts with differing disk text enter conflict; removed files
- * are marked `missing` while preserving their live buffer so explicit Save can recreate them.
+ * a shell write or deletion). Clean drafts reload silently. Matching text marks a dirty draft
+ * clean unless a live write still needs a durable save. In that case the retry revision advances
+ * and the draft stays dirty. Removed files retain their buffer for explicit recreation.
  */
 export function syncDocumentDraftFromDisk(
   adapter: EditorDocumentAdapter,
@@ -488,10 +492,21 @@ export function syncDocumentDraftFromDisk(
   }
   if (entry.pendingOperations > 0 || entry.resolvingConflict) return 'skipped'
 
+  if (
+    isMissing &&
+    entry.missing &&
+    !entry.needsReconciliation &&
+    entry.conflict === undefined &&
+    entry.revision === undefined
+  ) {
+    return 'unchanged'
+  }
+  if (entry.needsReconciliation) {
+    entry.needsReconciliation = false
+    entry.error = entry.durabilityWarning
+  }
+
   if (isMissing) {
-    if (entry.missing && entry.conflict === undefined && entry.revision === undefined) {
-      return 'unchanged'
-    }
     entry.missing = true
     entry.revision = undefined
     entry.diskBaselineText = undefined
@@ -518,19 +533,25 @@ export function syncDocumentDraftFromDisk(
     return 'reloaded'
   }
 
-  if (entry.hasBuffer && entry.buffer.materializeFullText() === normalizeLineEndings(disk.text)) {
+  const matchesVolatileBase = entry.durabilityWarning && entry.diskBaselineText === disk.text
+  if (
+    matchesVolatileBase ||
+    (entry.hasBuffer && entry.buffer.materializeFullText() === normalizeLineEndings(disk.text))
+  ) {
     entry.revision = disk.revision
     entry.diskBaselineText = disk.text
     entry.languageId = disk.languageId
     entry.readOnly = disk.readOnly
     entry.missing = false
-    entry.needsReconciliation = false
     entry.conflict = undefined
-    entry.unconfirmed = false
-    entry.error = undefined
-    entry.buffer.markClean()
+    const warning = entry.durabilityWarning
+    entry.error = warning
+    if (!warning) {
+      entry.unconfirmed = false
+      entry.buffer.markClean()
+    }
     notifyDoc(store, entry.documentId)
-    return 'marked-clean'
+    return warning ? 'unchanged' : 'marked-clean'
   }
 
   entry.languageId = disk.languageId
@@ -562,6 +583,7 @@ export function getDirtyDocumentSnapshots(
       bufferRevision: entry.buffer.getRevision(),
       missing: entry.missing,
       unconfirmed: entry.unconfirmed,
+      durabilityError: entry.durabilityWarning?.message,
       conflictWithDisk: entry.conflict !== undefined,
     })
   }
@@ -706,6 +728,10 @@ function createDocumentDraft(
   doc: LoadedDocument | undefined,
 ): DocumentDraftEntry {
   const recovered = doc?.recoveredDraft
+  const durabilityWarning: DraftOperationError | undefined =
+    recovered?.durabilityError === undefined
+      ? undefined
+      : { operation: saveOperation, message: recovered.durabilityError }
   const isMissingOnDisk = !isDocumentOnDisk(doc)
   const hasBuffer = Boolean(recovered) || !isMissingOnDisk
   const initialText = recovered ? recovered.text : (doc?.text ?? '')
@@ -734,8 +760,9 @@ function createDocumentDraft(
     missing: isMissingOnDisk,
     needsReconciliation: false,
     unconfirmed: Boolean(recovered),
+    durabilityWarning,
     conflict: initialConflict,
-    error: undefined,
+    error: durabilityWarning,
     resolvingConflict: false,
     replacingFromDisk: false,
     discarded: false,
@@ -898,6 +925,8 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.needsReconciliation = false
     entry.hasBuffer = !isMissing
     entry.unconfirmed = false
+    entry.durabilityWarning = undefined
+    entry.error = undefined
     entry.buffer.markClean(emptyDiskCheckpoint)
     if (hasTextToReplace) {
       entry.buffer.clearHistory()
@@ -917,13 +946,13 @@ function enqueueOperation(
   const result = entry.queue.then(async (): Promise<DraftOperationResult> => {
     if (entry.discarded) return skippedResult
     const previousError = entry.error
-    if (!entry.needsReconciliation) entry.error = undefined
+    if (!entry.needsReconciliation) entry.error = entry.durabilityWarning
     try {
       const outcome = await run()
       if (entry.discarded) return skippedResult
       if (
         outcome.status === skippedResult.status &&
-        entry.error === undefined &&
+        entry.error === entry.durabilityWarning &&
         previousError !== undefined
       ) {
         entry.error = previousError
@@ -938,7 +967,7 @@ function enqueueOperation(
       return { status: 'failed' }
     } finally {
       entry.pendingOperations -= 1
-      if (operation !== 'save') entry.resolvingConflict = false
+      if (operation !== saveOperation) entry.resolvingConflict = false
       if (!entry.discarded) {
         notifyDoc(store, entry.documentId)
         pruneClosedDraft(store, entry.documentId)
@@ -975,8 +1004,15 @@ function evictOrDisplaceOccupant(
 ): DocumentId | undefined {
   store.entries.delete(targetId)
   if (isDraftEntryDirty(occupant) && occupant.hasBuffer) {
-    store.displacedSeq += 1
-    const detachedId = displacedDocumentId(store.displacedSeq, targetId)
+    let detachedId: DocumentId
+    do {
+      store.displacedSeq += 1
+      detachedId = displacedDocumentId(store.displacedSeq, targetId)
+    } while (
+      store.entries.has(detachedId) ||
+      store.detached.has(detachedId) ||
+      store.loads.has(detachedId)
+    )
     occupant.documentId = detachedId
     occupant.missing = true
     occupant.needsReconciliation = false
@@ -1066,10 +1102,11 @@ function applySaveOutcome(
   if (outcome.durable === false) {
     entry.unconfirmed = true
     entry.inFlightSaveRevision = undefined
-    entry.error = {
-      operation: 'save',
+    entry.durabilityWarning = {
+      operation: saveOperation,
       message: outcome.durabilityError ?? 'Save could not be persisted durably',
     }
+    entry.error = entry.durabilityWarning
     if (nextDocumentId) promoteEntryDocumentId(store, adapter, entry, nextDocumentId)
     return nextDocumentId
       ? { status: 'saved', durable: false, documentId: entry.documentId }
@@ -1077,6 +1114,7 @@ function applySaveOutcome(
   }
 
   entry.unconfirmed = false
+  entry.durabilityWarning = undefined
   entry.error = undefined
   entry.inFlightSaveRevision = undefined
   entry.buffer.markClean(checkpoint)
@@ -1232,7 +1270,7 @@ export function persistDocumentDraft(
   }
   const prepareRevision =
     adapter.prepareSave && !options?.skipPreparation ? entry.buffer.getRevision() : undefined
-  return enqueueOperation(store, entry, 'save', async () => {
+  return enqueueOperation(store, entry, saveOperation, async () => {
     if (!isAllowed()) return skippedResult
     return persistSnapshot(store, adapter, entry, {
       prepareRevision,
@@ -1317,7 +1355,7 @@ function applyReconciledMoveState(
     entry.revision = state.revision
     entry.missing = false
     entry.needsReconciliation = false
-    entry.error = undefined
+    entry.error = entry.durabilityWarning
     if (entry.conflict?.diskRevision === state.revision) entry.conflict = undefined
     return
   }
@@ -1341,7 +1379,7 @@ function applyReconciledMoveState(
   }
   entry.revision = undefined
   entry.needsReconciliation = true
-  entry.error = { operation: 'save', message: state.message }
+  entry.error = { operation: saveOperation, message: state.message }
 }
 
 function displaceRenameOccupant(

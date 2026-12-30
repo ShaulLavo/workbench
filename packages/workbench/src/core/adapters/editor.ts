@@ -35,6 +35,8 @@ export interface RecoveredDocumentDraft {
   readonly baseRevision: string | undefined
   readonly baseText?: string
   readonly conflictWithDisk?: boolean
+  /** Pass through the snapshot warning when a live write still needs a durable save. */
+  readonly durabilityError?: string
 }
 
 export interface LoadedDocument {
@@ -127,8 +129,9 @@ export interface EditorDocumentAdapter {
   prepareSave?(documentId: DocumentId, text: string): Promise<readonly DocumentSaveEdit[]>
   /**
    * Atomically compare and persist the text. An undefined expected revision matches an absent file.
-   * Return the new revision only after persistence succeeds. If persistence fails, reject without
-   * changing the stored text or revision. On a mismatch, return the current text and revision.
+   * If only live storage succeeded, return its new revision with durable: false and a warning
+   * in durabilityError. Reject without changing the text or revision if the write failed.
+   * On a mismatch, return the current text and revision.
    */
   saveDocument(
     documentId: DocumentId,
