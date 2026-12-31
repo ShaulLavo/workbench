@@ -60,6 +60,64 @@ async function displace(adapter: EditorDocumentAdapter, text: string) {
   return displaced[0]!.to
 }
 
+async function closeSourcePane(adapter: EditorDocumentAdapter) {
+  const track = trackOpenDocumentDrafts(adapter)
+  track(new Set([source]))
+  onTestFinished(() => track(new Set()))
+  const closePane = subscribeDocumentDraft(adapter, source, () => {})
+  seedDocumentDraft(adapter, source, empty)
+  closePane()
+  await Promise.resolve()
+  expect(getDocumentDraft(adapter, source)).toBeUndefined()
+}
+
+test.each([
+  ['an unopened', async () => {}],
+  ['a background', closeSourcePane],
+] as const)('moving %s file displaces a dirty target before autosave', async (_, prepare) => {
+  const adapter = workspace()
+  await prepare(adapter)
+  const draft = seedDocumentDraft(adapter, target, empty)
+  createEditorBufferSession(draft.buffer).applyText('mine')
+  const changed = vi.fn()
+  onTestFinished(subscribeDocumentDraft(adapter, target, changed))
+
+  const { displaced } = await move(adapter)
+  expect(displaced).toHaveLength(1)
+  const id = displaced[0]!.to
+  expect(changed).toHaveBeenCalledOnce()
+  expect(getDocumentDraft(adapter, id)).toBe(draft)
+  expect(getDocumentDraft(adapter, target)).toBeUndefined()
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+    { documentId: id, text: 'mine', missing: true, unconfirmed: true },
+  ])
+  syncDocumentDraftFromDisk(adapter, target, empty)
+  expect(await persistDocumentDraft(adapter, target, { autosave: true })).toEqual({
+    status: 'skipped',
+  })
+  expect(adapter.saveDocument).not.toHaveBeenCalled()
+
+  adapter.loadDocument.mockResolvedValueOnce(empty)
+  const replacement = await loadDocumentDraft(adapter, target)
+  expect(replacement?.buffer.materializeFullText()).toBe('')
+})
+
+test('an autosave queued behind an unopened file move cannot write over the moved file', async () => {
+  const adapter = workspace()
+  const draft = seedDocumentDraft(adapter, target, empty)
+  createEditorBufferSession(draft.buffer).applyText('mine')
+  const lock = await lockDocumentPaths(adapter, [source, target])
+  const save = persistDocumentDraft(adapter, target, { autosave: true })
+  const { displaced } = lock.commitRename(source, target)
+  lock.release()
+
+  expect(await save).toEqual({ status: 'skipped' })
+  expect(adapter.saveDocument).not.toHaveBeenCalled()
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+    { documentId: displaced[0]?.to, text: 'mine' },
+  ])
+})
+
 test('a second move preserves the recovered draft and checkpoints both displaced texts', async () => {
   const previous = workspace()
   const firstId = await displace(previous, 'first')

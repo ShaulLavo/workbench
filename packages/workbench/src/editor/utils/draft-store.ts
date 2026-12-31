@@ -1393,9 +1393,11 @@ function displaceRenameOccupant(
   const occupant = store.entries.get(newId)
   if (!occupant || movingSourceIds.has(newId)) return
   const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, newId)
-  if (!displacedId) return
-  displaced.push({ from: newId, to: displacedId })
-  touched.add(displacedId)
+  if (displacedId) {
+    displaced.push({ from: newId, to: displacedId })
+    touched.add(displacedId)
+  }
+  touched.add(newId)
 }
 
 function commitStoreRename(
@@ -1438,6 +1440,9 @@ function commitStoreRename(
   for (const item of movedDetached) {
     store.detached.delete(item.oldId)
   }
+
+  // A source without a live draft still replaces the file at the destination.
+  displaceRenameOccupant(store, adapter, to, movingSourceIds, displaced, touched)
 
   for (const item of movedEntries) {
     displaceRenameOccupant(store, adapter, item.newId, movingSourceIds, displaced, touched)
