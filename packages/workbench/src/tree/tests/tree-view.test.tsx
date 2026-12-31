@@ -19,15 +19,20 @@ import { createTestFileSystemAdapter } from './fixtures'
 let heightSpy: ReturnType<typeof vi.spyOn> | null = null
 let widthSpy: ReturnType<typeof vi.spyOn> | null = null
 
-async function mouseDrop(source: HTMLElement, target: HTMLElement): Promise<void> {
+async function mouseDrop(
+  source: HTMLElement,
+  target: HTMLElement,
+  expectedPaths: readonly string[],
+): Promise<void> {
   const dataTransfer = new DataTransfer()
   const event = (type: string) =>
     Object.assign(new Event(type, { bubbles: true }), { dataTransfer })
   await act(async () => {
-    source.dispatchEvent(event('dragstart'))
+    source.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }))
+    source.closest('[draggable="true"]')!.dispatchEvent(event('dragstart'))
     target.dispatchEvent(event('drop'))
   })
-  expect(dataTransfer.getData('application/x-wb-tree-paths')).toBe('["alpha.txt"]')
+  expect(dataTransfer.getData('application/x-wb-tree-paths')).toBe(JSON.stringify(expectedPaths))
 }
 
 async function touchDrop(source: HTMLElement, target: HTMLElement): Promise<void> {
@@ -1153,6 +1158,60 @@ describe('@shaulavo/workbench-tree React view', () => {
     }
   })
 
+  it.each(['right-click', 'Shift+F10'])('renames the compact ancestor via %s', async (action) => {
+    const model = new FileTreeModel({
+      paths: ['src/deep/file.txt', 'other.txt'],
+      initialExpanded: ['src', 'src/deep'],
+    })
+    model.setSelectedPaths(['src', 'other.txt'], { focusedPath: 'src' })
+    const host = mount(<FileTreeView model={model} />)
+    const segment = host.querySelector<HTMLElement>('[data-wb-drop-segment="src"]')!
+    const row = host.querySelector<HTMLElement>('[data-path="src/deep"]')!
+    const event =
+      action === 'right-click'
+        ? new MouseEvent('contextmenu', { bubbles: true })
+        : new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true })
+    await act(async () => {
+      row.focus()
+      const target = action === 'right-click' ? segment : row
+      target.dispatchEvent(event)
+    })
+    act(() => {
+      host.querySelector<HTMLElement>('[data-testid="wb-tree-ctx-rename"]')!.click()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'src' })
+    expect(model.getSelectedPaths()).toEqual(['src', 'other.txt'])
+    expect(model.getSnapshot().focusedPath).toBe('src')
+  })
+
+  it('targets the compact segment under the pointer for delegated menus', () => {
+    const model = new FileTreeModel({
+      paths: ['src/deep/file.txt'],
+      initialExpanded: ['src'],
+      git: {
+        statusByPath: new Map([['src/deep', 'ignored']]),
+        directoriesWithChanges: new Set(),
+        ignoredDirectories: new Set(['src/deep']),
+      },
+    })
+    model.select('src/deep')
+    const onRequestContextMenu = vi.fn()
+    const host = mount(<FileTreeView model={model} onRequestContextMenu={onRequestContextMenu} />)
+    const segment = host.querySelector<HTMLElement>('[data-wb-drop-segment="src"]')!
+    act(() => {
+      segment.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    })
+    expect(onRequestContextMenu).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: 'src', name: 'src', expanded: true }),
+      { x: 0, y: 0 },
+    )
+    expect(onRequestContextMenu.mock.calls[0]?.[0]?.gitStatus).toBeUndefined()
+    expect(model.getSelectedPaths()).toEqual(['src'])
+  })
+
   it('restores row focus when built-in context menu closes with Escape while keeping Rename input focused', async () => {
     const model = new FileTreeModel({
       paths: ['CLAUDE.md', 'src/index.ts'],
@@ -1424,12 +1483,47 @@ describe('@shaulavo/workbench-tree React view', () => {
     expect(model.getSelectedPaths()).toEqual(['alpha.txt', 'beta.txt'])
     expect(model.getSnapshot().projection.rowIndexByPath.has('beta.txt')).toBe(false)
 
-    await drop(source, target)
+    await drop(source, target, ['alpha.txt'])
     expect(canDrag).toHaveBeenCalledWith(['alpha.txt'])
     expect(canDrop).toHaveBeenCalledWith(['alpha.txt'], 'alpha-dest')
     expect(onMove).toHaveBeenCalledExactlyOnceWith([
       { from: 'alpha.txt', to: 'alpha-dest/alpha.txt' },
     ])
+  })
+
+  it.each([
+    ['mouse', mouseDrop],
+    ['touch', touchDrop],
+  ] as const)('uses the compact segment as a %s drag source and destination', async (_, drop) => {
+    const model = new FileTreeModel({
+      paths: ['src/deep/file.txt', 'dest/', 'other.txt', 'closed/hidden.txt'],
+      initialExpanded: ['src', 'src/deep'],
+    })
+    const selection = ['src', 'other.txt', 'closed/hidden.txt']
+    model.setSelectedPaths(selection)
+    const onMove = vi.fn()
+    const canDrag = vi.fn(() => true)
+    const canDrop = vi.fn(() => true)
+    const host = mount(
+      <FileTreeView model={model} onMove={onMove} canDrag={canDrag} canDrop={canDrop} />,
+    )
+    const src = host.querySelector<HTMLElement>('[data-wb-drop-segment="src"]')!
+    const deep = host.querySelector<HTMLElement>('[data-wb-drop-segment="src/deep"]')!
+    const dest = host.querySelector<HTMLElement>('[data-path="dest"]')!
+    const file = host.querySelector<HTMLElement>('[data-path="src/deep/file.txt"]')!
+
+    await drop(src, dest, ['src', 'other.txt'])
+    expect(canDrag).toHaveBeenCalledWith(['src', 'other.txt'])
+    expect(canDrop).toHaveBeenCalledWith(['src', 'other.txt'], 'dest')
+    expect(onMove).toHaveBeenCalledExactlyOnceWith([
+      { from: 'src', to: 'dest/src' },
+      { from: 'other.txt', to: 'dest/other.txt' },
+    ])
+    await drop(deep, dest, ['src/deep'])
+    expect(onMove).toHaveBeenLastCalledWith([{ from: 'src/deep', to: 'dest/deep' }])
+    await drop(file, src, ['src/deep/file.txt'])
+    expect(onMove).toHaveBeenLastCalledWith([{ from: 'src/deep/file.txt', to: 'src/file.txt' }])
+    expect(model.getSelectedPaths()).toEqual(selection)
   })
 
   it('preflights multi-select move collisions before moving any item and restores initialScrollTop after lazy rows load', async () => {
@@ -1718,6 +1812,44 @@ describe('@shaulavo/workbench-tree React view', () => {
       await Promise.resolve()
     })
     expect(nestedScroller.scrollTop).toBe(0)
+  })
+
+  it('does not reopen a rename on a replacement after a lazy listing removed the file', async () => {
+    const dirs = createLazyDirectorySlots()
+    const file = { name: 'a.txt', kind: 'file' } as const
+    const other = { name: 'b.txt', kind: 'file' } as const
+    dirs.set('', { status: 'loaded', entries: [file, other] })
+    const adapter = createTestFileSystemAdapter({
+      workspaceId: 'lazy-replacement',
+      lazy: {
+        getDirectoryState: dirs.getDirectoryState,
+        loadDirectory: async () => {},
+        subscribeInvalidation: () => () => {},
+      },
+    })
+    const model = new FileTreeModel()
+    const host = mount(
+      <>
+        <button>Elsewhere</button>
+        <FileTreeView model={model} adapter={adapter} />
+      </>,
+    )
+    const row = () => host.querySelector<HTMLElement>('[data-testid="wb-tree-row-a.txt"]')
+    const input = () => host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')
+    act(() => row()?.click())
+    await act(async () => {
+      row()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    expect(input()).not.toBeNull()
+    expect(document.activeElement).toBe(input())
+    act(() => dirs.set('', { status: 'loaded', entries: [other] }))
+    expect(row()).toBeNull()
+    const button = host.querySelector('button')
+    button?.focus()
+    act(() => dirs.set('', { status: 'loaded', entries: [file, other] }))
+    expect(input()).toBeNull()
+    expect(row()?.getAttribute('aria-selected')).toBe('false')
+    expect(document.activeElement).toBe(button)
   })
 
   it('loads unopened lazy ancestors before starting rename on a filtered result', async () => {
