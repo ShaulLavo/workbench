@@ -169,3 +169,37 @@ test.each([
     expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, 'theirs!', external.revision)
   },
 )
+
+test.each([true, false])(
+  'Keep mine follows the latest read-only flag (%s) after Take theirs finds another revision',
+  async (readOnly) => {
+    const { adapter, draft, saveDocument } = open(live)
+    createEditorBufferSession(draft.buffer).applyText('!')
+    const first = { ...external, readOnly: !readOnly, languageId: 'plaintext' }
+    expect(syncDocumentDraftFromDisk(adapter, path, first)).toBe('conflict')
+    const latest = { ...external, revision: 'newer', readOnly, languageId: 'markdown' }
+    adapter.loadDocument = async () => latest
+    const result = await resolveDocumentConflict(adapter, path, draft.conflict!, 'take-theirs')
+    expect(result.status).toBe('conflict')
+    expect(draft.conflict?.diskRevision).toBe('newer')
+    expect(draft.languageId).toBe('markdown')
+    expect(draft.readOnly).toBe(readOnly)
+    const retry = await resolveDocumentConflict(adapter, path, draft.conflict!, 'keep-mine')
+    expect(retry.status).toBe(readOnly ? 'skipped' : 'saved')
+    expect(saveDocument).toHaveBeenCalledTimes(readOnly ? 0 : 1)
+  },
+)
+
+test('an absent file can be recreated when its adapter lifts the read-only restriction', async () => {
+  const { adapter, draft, saveDocument } = open({ ...live, readOnly: true })
+  const missing = { text: '', revision: undefined, byteLength: 0, missing: true }
+  syncDocumentDraftFromDisk(adapter, path, { ...missing, readOnly: true })
+  expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'skipped' })
+  syncDocumentDraftFromDisk(adapter, path, { ...missing, readOnly: false })
+  expect(draft.readOnly).toBe(false)
+  expect(await persistDocumentDraft(adapter, path, { autosave: true })).toEqual({
+    status: 'skipped',
+  })
+  expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'saved' })
+  expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, live.text, undefined)
+})
