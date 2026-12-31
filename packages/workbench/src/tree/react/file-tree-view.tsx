@@ -54,6 +54,7 @@ import {
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
+import { useTreeFocus } from './use-tree-focus'
 import { useTreeDraft } from './use-tree-draft'
 import { rowForAction, segmentPathAt, visibleDragSources } from './utils'
 
@@ -453,10 +454,13 @@ function WorkspaceFileTreeView({
     return true
   }
 
+  const { onFocus, onBlur, expectRename, forgetRename } = useTreeFocus(model, scrollerRef)
+
   const { beginCreate, beginRename } = useTreeDraft(
     model,
     adapter,
     boundRef,
+    scrollerRef,
     isCurrentlyWritable,
     readOnly,
     onError,
@@ -633,7 +637,6 @@ function WorkspaceFileTreeView({
     } satisfies OptimisticTreeMutation
     const operationId = model.beginOptimistic([edit])
     model.select(fullPath, 'replace', 'keyboard')
-    requestRowFocus(fullPath)
     try {
       if (kind === 'directory') await adapter?.createDirectory(fullPath, { operationId })
       if (kind === 'file') await adapter?.createFile(fullPath, '', { operationId })
@@ -670,16 +673,13 @@ function WorkspaceFileTreeView({
   async function commitRename(fromPath: string, nextName: string): Promise<void> {
     const toPath = joinPath(parentOf(fromPath), nextName)
     model.setDraft(undefined)
-    if (!isCurrentlyWritable() || toPath === fromPath) {
-      requestRowFocus(fromPath)
-      return
-    }
+    if (!isCurrentlyWritable() || toPath === fromPath) return
     if (onRename) {
+      expectRename(fromPath, toPath)
       try {
         await onRename(fromPath, toPath)
-        requestRowFocus(toPath)
       } catch (error) {
-        requestRowFocus(fromPath)
+        forgetRename(fromPath, toPath)
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
       }
       return
@@ -690,15 +690,11 @@ function WorkspaceFileTreeView({
       kind: 'move',
       moves: [{ from: fromPath, to: toPath, entryKind }],
     } satisfies OptimisticTreeMutation
+    expectRename(fromPath, toPath)
     model.select(fromPath, 'replace', 'keyboard')
     const outcome = await moveEntries(edit.moves, [edit])
-    if (!outcome) return
-    if (outcome.status === 'completed') {
-      if (model.getSnapshot().focusedPath === toPath) requestRowFocus(toPath)
-      return
-    }
-    if (model.getSnapshot().focusedPath === fromPath) requestRowFocus(fromPath)
-    if (outcome.status === 'failed')
+    forgetRename(fromPath, toPath)
+    if (outcome?.status === 'failed')
       onError?.(`Unable to rename ${baseName(fromPath)}`, outcome.error)
   }
 
@@ -1256,6 +1252,8 @@ function WorkspaceFileTreeView({
       data-wb-tree=''
       className={className ? `wb-tree ${className}` : 'wb-tree'}
       style={style}
+      onFocus={onFocus}
+      onBlur={onBlur}
     >
       {filterVisible ? (
         <div className='wb-tree-filter-bar'>
@@ -1432,10 +1430,7 @@ function WorkspaceFileTreeView({
                 openMenuFor(targetRow, { x: event.clientX, y: event.clientY })
               }}
               onCommitRename={(from, next) => void commitRename(from, next)}
-              onCancelDraft={() => {
-                model.setDraft(undefined)
-                requestRowFocus(row.path)
-              }}
+              onCancelDraft={() => model.setDraft(undefined)}
               onHoverPrefetch={(path) => adapter?.prefetch?.(path)}
               onRowDragStart={handleRowDragStart}
               onRowDragOver={handleRowDragOver}

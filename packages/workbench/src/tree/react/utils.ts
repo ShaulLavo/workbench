@@ -49,6 +49,7 @@ export function openTreeDraft(model: FileTreeModel, draft: TreeDraft): void {
   if (draft.mode === DraftMode.rename) {
     model.expandAllAncestors(draft.path)
     if (!model.getSnapshot().projection.rowIndexByPath.has(draft.path)) return
+    model.setFocusedPath(draft.path, model.getSnapshot().focusModality)
   }
   model.setDraft(draft)
 }
@@ -58,6 +59,7 @@ export async function prepareLazyDraft(
   bound: BoundFileTreeAdapter,
   draft: TreeDraft,
   active: () => boolean,
+  open: () => void,
 ): Promise<void> {
   const creating = draft.mode === DraftMode.create
   const dirs = [''].concat(ancestorsOf(creating ? draft.parent : draft.path))
@@ -80,5 +82,5 @@ export async function prepareLazyDraft(
   if (creating && (!dirs.every(ready) || model.index.getKind(draft.parent) !== DIRECTORY)) {
     throw new Error('The folder changed before creation')
   }
-  openTreeDraft(model, draft)
+  open()
 }
