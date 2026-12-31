@@ -254,22 +254,27 @@ test('normalized text can still fit the analysis cutoff when the disk copy was l
 test('the mirror receives normalized text up to the UTF-8 analysis limit', async () => {
   using f = fixture([
     ['fits.ts', '界\r\n'],
+    ['separator.ts', '界\u2028'],
     ['large.ts', '界!\r\n'],
   ])
   Object.assign(f.docs.adapter, { maxAnalysisBytes: 4 })
   await f.files.start()
   expect(f.files.indexed('fits.ts')).toBe('界\n')
   expect(f.worker.values.get('/fits.ts')).toBe('界\n')
+  expect(f.worker.values.get('/separator.ts')).toBe('界\n')
   expect(f.files.skipped).toBe(1)
   expect(f.worker.values.has('/large.ts')).toBe(false)
 })
 
 test('metadata goes to the backing store but never gets a live source URI', async () => {
+  const manifest = JSON.stringify({ description: 'first\u2028second' })
   using f = fixture([
     ['tsconfig.json', '{}'],
+    ['package.json', manifest],
     ['source.ts', 'export {}'],
   ])
   await f.files.start()
+  expect(f.worker.values.get('/package.json')).toBe(manifest)
   expect(f.worker.values.get('/tsconfig.json')).toBe('{}')
   expect(f.files.liveUri('tsconfig.json')).toBeNull()
   expect(f.files.liveUri('source.ts')).toBe('file:///source.ts')

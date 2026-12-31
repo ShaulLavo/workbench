@@ -1,3 +1,4 @@
+import { normalizeLineEndings } from '@singapore-editor/core'
 import {
   ProjectTreeState,
   createSubscribable,
@@ -30,11 +31,11 @@ const fileRefreshMs = 80
 const definition = 'definition'
 const noOverrides: ReadonlyMap<string, ProjectOverride> = new Map()
 
-function sourceText(file: LoadedDocument, limit: number | undefined) {
+function sourceText(file: LoadedDocument, limit: number | undefined, mirroredSource: boolean) {
   // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
   if (!eligible(Math.ceil(file.text.length / 2), limit)) return
-  // Disk-backed servers can count Unicode separators as ordinary characters.
-  const text = file.text.replaceAll('\r\n', '\n')
+  // Disk servers can count separators as characters. In JSON metadata they can be string data.
+  const text = mirroredSource ? normalizeLineEndings(file.text) : file.text.replaceAll('\r\n', '\n')
   if (eligible(file.byteLength, limit)) return text
   if (!eligible(text.length, limit)) return
   if (eligible(new TextEncoder().encode(text).byteLength, limit)) return text
@@ -247,13 +248,14 @@ export class ProjectFiles {
       next.projection?.track(path)
       if (!(this.policy.include?.(path) ?? this.policy.isSource(path))) continue
       if (ticket !== this.scan) return
+      const mirroredSource = this.workspace !== undefined && this.policy.isSource(path)
       const file = await this.docs.workspace.read(path).catch(() => undefined)
       const present = isDocumentOnDisk(file)
       if (!present) next.unreadable = true
       include(
         next,
         path,
-        present ? sourceText(file, this.docs.adapter.maxAnalysisBytes) : undefined,
+        present ? sourceText(file, this.docs.adapter.maxAnalysisBytes, mirroredSource) : undefined,
       )
       if (performance.now() - start < scanSliceMs) continue
       await new Promise<void>((resolve) => setTimeout(resolve))
