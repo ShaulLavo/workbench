@@ -414,6 +414,48 @@ describe('@shaulavo/workbench-tree React view', () => {
     },
   )
 
+  it.each([
+    ['a', 'a/b', 'n/b', 'move'],
+    ['a', 'a/b', 'n', 'replacement'],
+    ['a/b', 'a/b', 'a/n', 'segment'],
+    ['a', 'a/b/f.txt', 'n/b', 'child'],
+    ['a', 'a/b/f.txt', 'a/b/f.txt', 'refused'],
+  ] as const)(
+    'keeps focus with a rename of %s after returning to %s (target %s, %s)',
+    async (from, focused, targetRow, action) => {
+      const model = new FileTreeModel({ paths: ['a/b/f.txt'], initialExpanded: ['a', 'a/b'] })
+      const ref = createRef<FileTreeViewHandle>()
+      const reply = Promise.withResolvers<void>()
+      const host = mount(<FileTreeView model={model} ref={ref} onRename={() => reply.promise} />)
+      act(() => ref.current!.startRename(from))
+      const input = fillTreeName(host, 'n')
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const attr = action === 'segment' ? 'data-wb-drop-segment' : 'data-path'
+      const current = host.querySelector<HTMLElement>(`[${attr}="${focused}"]`)!
+      act(() => current.focus())
+      if (action === 'refused') {
+        await act(async () => reply.reject(new Error('refused')))
+        expect(document.activeElement).toBe(current)
+        return
+      }
+      await act(async () => reply.resolve())
+      expect(document.activeElement).toBe(current)
+      act(() => {
+        if (action === 'replacement')
+          return model.replacePreparedInput(prepareFileTreeInput(['n/b/f.txt']))
+        model.applyPatch({
+          kind: 'move',
+          baseRevision: 0,
+          nextRevision: 1,
+          moves: [{ from, to: from === 'a' ? 'n' : 'a/n', entryKind: 'directory' }],
+        })
+      })
+      expect(document.activeElement?.getAttribute('data-path')).toBe(targetRow)
+    },
+  )
+
   it.each([false, true])(
     'restores focus when the renamed folder contains the focused path (acknowledged first: %s)',
     async (early) => {
@@ -500,19 +542,27 @@ describe('@shaulavo/workbench-tree React view', () => {
     },
   )
 
-  it('keeps filter focus after a delegated rename is refused', async () => {
-    const model = new FileTreeModel({ paths: ['a.txt'] })
-    const first = Promise.withResolvers<void>()
-    const host = mount(<FileTreeView model={model} onRename={() => first.promise} />)
-    const input = editTreeName(host, 'a.txt', 'b.txt')
-    act(() => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    })
-    const filter = host.querySelector<HTMLInputElement>('[aria-label="Filter files"]')!
-    act(() => filter.focus())
-    await act(async () => first.reject(new Error('refused')))
-    expect(document.activeElement === filter).toBe(true)
-  })
+  it.each(['original', 'filter', 'another row'] as const)(
+    'keeps %s focus after a delegated rename is refused',
+    async (focus) => {
+      const model = new FileTreeModel({ paths: ['a.txt', 'c.txt'] })
+      const first = Promise.withResolvers<void>()
+      const host = mount(<FileTreeView model={model} onRename={() => first.promise} />)
+      const input = editTreeName(host, 'a.txt', 'b.txt')
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const expected = {
+        original: '[data-path="a.txt"]',
+        filter: '[aria-label="Filter files"]',
+        'another row': '[data-path="c.txt"]',
+      }[focus]
+      const target = host.querySelector<HTMLElement>(expected)!
+      if (focus !== 'original') act(() => target.focus())
+      await act(async () => first.reject(new Error('refused')))
+      expect(document.activeElement === target).toBe(true)
+    },
+  )
 
   it("settles only its own mutation when a shared model's view remounts", async () => {
     const first = Promise.withResolvers<TreeEditResult>()

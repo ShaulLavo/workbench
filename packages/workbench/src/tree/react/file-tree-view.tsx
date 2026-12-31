@@ -52,17 +52,10 @@ import {
   type TreeEntryRow,
   type TreeNavigationKey,
 } from '../tree-model'
-import {
-  ancestorsOf,
-  baseName,
-  isSameOrInside,
-  isTreePath,
-  joinPath,
-  normalizeTreePath,
-  parentOf,
-} from '../paths'
+import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
+import { trackRenameFocus } from './rename-focus'
 import { visibleDragSources } from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
@@ -784,9 +777,7 @@ function WorkspaceFileTreeView({
       return
     }
     if (onRename) {
-      const scroller = scrollerRef.current
-      const previousFocus = scroller?.ownerDocument.activeElement
-      const previousPath = model.getSnapshot().focusedPath
+      const canRestore = trackRenameFocus(model, scrollerRef.current, fromPath)
       let target = toPath
       try {
         await onRename(fromPath, toPath)
@@ -794,18 +785,7 @@ function WorkspaceFileTreeView({
         target = fromPath
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
       }
-      // The host may acknowledge before publishing the row. Recheck at focus time too:
-      // moving focus blurs and submits a newer edit.
-      const canFocus = () => {
-        const { draft, focusedPath } = model.getSnapshot()
-        if (draft || !scroller) return false
-        const { activeElement, body } = scroller.ownerDocument
-        if (activeElement?.matches('[data-wb-tree-row]') && scroller.contains(activeElement))
-          return activeElement.getAttribute('data-path') === fromPath
-        if (activeElement !== body && activeElement !== previousFocus) return false
-        // Moving a folder also rebases its focused descendant.
-        return !focusedPath || focusedPath === previousPath || isSameOrInside(focusedPath, target)
-      }
+      const canFocus = () => canRestore(target)
       if (canFocus()) requestRowFocus(target, { canFocus })
       return
     }
@@ -1491,6 +1471,8 @@ function WorkspaceFileTreeView({
             : NO_SIBLINGS
           const rowSelected = isTreeRowSelected(row, state.selected)
           const rowFocused = isTreeRowFocused(row, state.focusedPath)
+          const focus =
+            focusRequest && isTreeRowFocused(row, focusRequest.path) ? focusRequest : null
           const rowSelectionEdge = rowSelected
             ? computeRowSelectionEdge(projection.rows, index, state.selected)
             : undefined
@@ -1509,14 +1491,8 @@ function WorkspaceFileTreeView({
               active={activePath === row.path}
               loading={loadingPaths?.has(row.path) ?? false}
               decoration={renderRowDecoration?.(row)}
-              focusSeq={
-                focusRequest &&
-                (focusRequest.path === row.path ||
-                  (row.segments?.some((seg) => seg.path === focusRequest.path) ?? false))
-                  ? focusRequest.seq
-                  : undefined
-              }
-              canFocus={focusRequest?.canFocus}
+              focusSeq={focus?.seq}
+              canFocus={focus?.canFocus}
               onFocusHandled={handleFocusHandled}
               onRowElementChange={onRowElementChange}
               onRowFocus={(focusedEntry) => {
