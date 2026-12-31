@@ -28,6 +28,27 @@ test('the project uses the editor cutoff, retains declarations and ignores depen
   expect(f.files.path('file:///src/signal.ts')).toBe('src/signal.ts')
 })
 
+test.each([
+  ['{"old": 1}', 0, 2],
+  ['{\n  "old": 1\n}', 1, 3],
+] as const)(
+  'references in mirrored JSON keep editor columns for %s',
+  async (text, line, character) => {
+    const path = 'data.json'
+    using f = fixture([[path, '\uFEFF' + text]])
+    await f.files.load()
+    const mirrored = f.worker.values.get('/' + path)!
+    const column = mirrored.split('\n')[line]!.indexOf('old')
+    const range = { start: { line, character: column }, end: { line, character: column + 3 } }
+    const target = { path, uri: documentUri(path), range }
+    const hit = { line: line + 1, column: character + 1, match: 'old' }
+    expect.soft(references(f.docs, f.files, [target])).toMatchObject([hit])
+    f.docs.retain(path)
+    await loadDocumentDraft(f.docs.adapter, path)
+    expect(references(f.docs, f.files, [target])).toMatchObject([hit])
+  },
+)
+
 test('typing sends no second full document until handoff and references use live UTF-16 positions', async () => {
   using f = fixture()
   await f.files.load()
