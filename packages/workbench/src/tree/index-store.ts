@@ -580,6 +580,15 @@ function pruneCollapsedSubtrees(layer: MutableLayer, retainedDirs: ReadonlySet<s
   }
 }
 
+// Only current listings can confirm absence. Weak keys let a standalone index drop old listings.
+const changedListings = new WeakMap<FileTreeIndex, WeakSet<DirectoryLoadState>>()
+
+export function takeChangedListings(index: FileTreeIndex): WeakSet<DirectoryLoadState> | undefined {
+  const listings = changedListings.get(index)
+  if (listings) changedListings.delete(index)
+  return listings
+}
+
 /**
  * Clean-room MIT tree index keeping confirmed state strictly separated from pending optimistic
  * overlays so concurrent confirmed patches survive optimistic rollbacks without loss.
@@ -772,6 +781,7 @@ export class FileTreeIndex {
     this.confirmedOverlay = null
     this.confirmedSnapshotCache = null
     this.retainedDirs.clear()
+    changedListings.delete(this)
     this.rebuildOptimisticOverlay()
   }
 
@@ -909,11 +919,14 @@ export class FileTreeIndex {
       nextKindByName.set(entry.name, entry)
     }
 
+    // A reset can evict a collapsed directory's children before its next listing arrives.
+    let checkPaths = previous.length === 0 && !this.retainedDirs.has(normalized)
     for (const old of previous) {
       const nextKind = nextKindByName.get(old.name)?.kind
       const removedOrDemoted =
         nextKind === undefined || (old.kind === 'directory' && nextKind !== 'directory')
       if (!removedOrDemoted) continue
+      checkPaths = true
       const oldPath = joinPath(normalized, old.name)
       deleteSubtreeInLayer(layer, oldPath)
       this.deleteLazyStatesUnder(oldPath)
@@ -922,7 +935,13 @@ export class FileTreeIndex {
 
     const sorted = Array.from(nextKindByName.values())
     sorted.sort(compareDirEntries)
-    this.lazyStates.set(normalized, { status: 'loaded', entries: sorted })
+    const loaded: DirectoryLoadState = { status: 'loaded', entries: sorted }
+    this.lazyStates.set(normalized, loaded)
+    if (checkPaths) {
+      const listings = changedListings.get(this) ?? new WeakSet<DirectoryLoadState>()
+      listings.add(loaded)
+      changedListings.set(this, listings)
+    }
     this.retainedDirs.add(normalized)
     layer.children.set(normalized, sorted)
     layer.loaded.add(normalized)

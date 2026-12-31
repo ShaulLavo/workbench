@@ -1814,6 +1814,44 @@ describe('@shaulavo/workbench-tree React view', () => {
     expect(nestedScroller.scrollTop).toBe(0)
   })
 
+  it('does not reopen a rename on a replacement after a lazy listing removed the file', async () => {
+    const dirs = createLazyDirectorySlots()
+    const file = { name: 'a.txt', kind: 'file' } as const
+    const other = { name: 'b.txt', kind: 'file' } as const
+    dirs.set('', { status: 'loaded', entries: [file, other] })
+    const adapter = createTestFileSystemAdapter({
+      workspaceId: 'lazy-replacement',
+      lazy: {
+        getDirectoryState: dirs.getDirectoryState,
+        loadDirectory: async () => {},
+        subscribeInvalidation: () => () => {},
+      },
+    })
+    const model = new FileTreeModel()
+    const host = mount(
+      <>
+        <button>Elsewhere</button>
+        <FileTreeView model={model} adapter={adapter} />
+      </>,
+    )
+    const row = () => host.querySelector<HTMLElement>('[data-testid="wb-tree-row-a.txt"]')
+    const input = () => host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')
+    act(() => row()?.click())
+    await act(async () => {
+      row()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    expect(input()).not.toBeNull()
+    expect(document.activeElement).toBe(input())
+    act(() => dirs.set('', { status: 'loaded', entries: [other] }))
+    expect(row()).toBeNull()
+    const button = host.querySelector('button')
+    button?.focus()
+    act(() => dirs.set('', { status: 'loaded', entries: [file, other] }))
+    expect(input()).toBeNull()
+    expect(row()?.getAttribute('aria-selected')).toBe('false')
+    expect(document.activeElement).toBe(button)
+  })
+
   it('loads unopened lazy ancestors before starting rename on a filtered result', async () => {
     const dirs = createLazyDirectorySlots()
     const loadedDirs: string[] = []
