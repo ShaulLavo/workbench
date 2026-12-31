@@ -44,7 +44,7 @@ export function references(
     if (!path) continue
     let snapshot = snapshots.get(path)
     if (snapshot === undefined) {
-      snapshot = referenceSnapshot(docs, path, files.indexed(path)!, workspace?.getDocument(uri))
+      snapshot = referenceSnapshot(docs, path, files, workspace?.getDocument(uri))
       snapshots.set(path, snapshot)
     }
     if (!snapshot) continue
@@ -57,23 +57,20 @@ export function references(
 function referenceSnapshot(
   docs: ProjectDocuments,
   path: string,
-  indexed: string,
+  files: ProjectFiles,
   live: LspDocument | null | undefined,
 ) {
   const entry = getDocumentDraft(docs.adapter, path)
-  if (!entry?.hasBuffer) return live ? null : createStringTextSnapshot(indexed)
-  const snapshot = entry.buffer.getTextSnapshot()
   if (live) {
+    if (!entry?.hasBuffer) return null
     const { revision, segment } = entry.buffer.getDocumentSyncPoint()
     if (live.sourceRevision !== revision || live.sourceSegment !== segment) return null
-    return snapshot
+    return entry.buffer.getTextSnapshot()
   }
-  // A retained draft can outlive didClose. Only the indexed text reached the server.
-  // The editor strips one leading byte order mark when it loads a file.
-  const text =
-    indexed.length === snapshot.length + 1 && indexed.startsWith('\uFEFF')
-      ? indexed.slice(1)
-      : indexed
+  const text = files.referenceText(path)!
+  if (!entry?.hasBuffer) return createStringTextSnapshot(text)
+  // A retained draft can outlive didClose. Only show it if it still matches the server.
+  const snapshot = entry.buffer.getTextSnapshot()
   if (snapshot.length !== text.length || snapshot.materializeFullText() !== text) return null
   return snapshot
 }

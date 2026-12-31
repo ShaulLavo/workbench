@@ -4,6 +4,7 @@ import {
   type LoadedDocument,
   type Subscribable,
 } from '../../core'
+import { hasByteOrderMark } from '@singapore-editor/textbuffer'
 import { documentAnalysisAllowed as eligible } from '../utils/large-file'
 import {
   DraftChangeKind,
@@ -30,9 +31,13 @@ const fileRefreshMs = 80
 const definition = 'definition'
 const noOverrides: ReadonlyMap<string, ProjectOverride> = new Map()
 
+function withoutByteOrderMark(text: string) {
+  return hasByteOrderMark(text) ? text.slice(1) : text
+}
+
 function sourceText(file: LoadedDocument, limit: number | undefined, mirroredSource: boolean) {
   // Match the editor's first column in the mirror. Disk servers read their own source.
-  const source = mirroredSource && file.text.startsWith('\uFEFF') ? file.text.slice(1) : file.text
+  const source = mirroredSource ? withoutByteOrderMark(file.text) : file.text
   // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
   if (!eligible(Math.ceil(source.length / 2), limit)) return
   // Unicode separators may be literal data. Only the mirror controls how lone CR is read.
@@ -196,6 +201,14 @@ export class ProjectFiles {
   }
 
   indexed = (path: string) => this.index.text.get(path)
+
+  // Disk previews use editor columns. Keep the full index for unversioned edits.
+  referenceText(path: string) {
+    const text = this.indexed(path)
+    if (this.workspace || text === undefined) return text
+    return withoutByteOrderMark(text)
+  }
+
   private addressable(path: string) {
     return this.index.text.has(path) && !this.overrides.has(path)
   }

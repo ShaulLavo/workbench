@@ -553,18 +553,47 @@ test.each([false, true])(
   },
 )
 
-test('first-line mirror references agree with the editor after stripping a byte order mark', async () => {
-  const caller = 'import { old } from "./main"\nold()\n'
-  using f = await setup(true, '\uFEFF' + caller)
-  const mirrored = f.worker.values.get('/src/' + other)!
+test.each([
+  { mirror: false, marks: 1 },
+  { mirror: true, marks: 1 },
+  { mirror: false, marks: 2 },
+  { mirror: true, marks: 2 },
+])('first-line references skip exactly one byte order mark %o', async ({ mirror, marks }) => {
+  const caller = '\uFEFF'.repeat(marks) + 'import { old } from "./main"\nold()\n'
+  using f = await setup(mirror, caller)
+  const text = caller.slice(1)
+  if (mirror) expect(f.worker.values.get('/src/' + other)).toBe(text)
+  const character = text.indexOf('old')
+  const hits = [
+    declaration,
+    {
+      ...declaration,
+      path: other,
+      column: character + 1,
+      before: 'import { ',
+      after: ' } from "./main"',
+    },
+  ]
+  expect(f.docs.exportText(other)).toBeUndefined()
+  expect(openReferences(f, character)).toBe(true)
+  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith(hits)
+
   f.docs.retain(other)
   await loadDocumentDraft(f.docs.adapter, other)
-  expect(openReferences(f, mirrored.indexOf('old'))).toBe(true)
-  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([
-    declaration,
-    { ...declaration, path: other, column: 10, before: 'import { ', after: ' } from "./main"' },
-  ])
-  expect(mirrored).toBe(caller)
+  expect(openReferences(f, character)).toBe(true)
+  expect(f.host.showReferences).toHaveBeenLastCalledWith(hits)
+})
+
+test('a reference preview does not relax the disk check for an unversioned rename', async () => {
+  const caller = '\uFEFFold()'
+  using f = await setup(false, caller)
+  expect(openReferences(f)).toBe(true)
+  expect(f.project.files.indexed(other)).toBe(caller)
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toMatchObject({ status: 'failed' })
+  expect(f.session.materializeFullText()).toBe('old')
+  expect(f.docs.snapshots()).toEqual([])
+  expect(f.disk.get(other)).toBe(caller)
 })
 
 test('references drop a closed disk range even when the replacement has the same length', async () => {
