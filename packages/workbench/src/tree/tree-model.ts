@@ -1033,7 +1033,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     while (child) {
       const parent = parentOf(child)
       if (listings.has(this.index.getDirectoryLoadState(parent))) {
-        return this.index.getConfirmedKind(child) !== 'directory'
+        return (this.index.getKind(child) ?? this.index.getConfirmedKind(child)) !== 'directory'
       }
       child = parent
     }

@@ -300,6 +300,57 @@ describe('@shaulavo/workbench-tree engine', () => {
     bound.dispose()
   })
 
+  it.each(['filter', 'reset'])(
+    'preserves the selected child of a pending move destination across a %s refresh',
+    async (refresh) => {
+      const fixture = createLazyFilterInvalidationFixture(['closed/deep.ts', 'open.ts'])
+      const model = new FileTreeModel()
+      const bound = bindFileSystemAdapter(model, fixture.adapter)
+      if (refresh === 'filter') {
+        model.setFilter('deep')
+        await vi.waitFor(() => expect(model.getEntryKind('closed/deep.ts')).toBe('file'))
+      } else {
+        model.index.setLazyDirectoryState('closed', {
+          status: 'loaded',
+          entries: [{ name: 'deep.ts', kind: 'file' }],
+        })
+        model.notifyIndexChange()
+      }
+      const move = { from: 'closed', to: 'lib', entryKind: 'directory' } as const
+      const edits = [{ kind: 'move', moves: [move] }] as const
+      const operationId = model.beginOptimistic(edits)
+      const child = 'lib/deep.ts'
+      if (refresh === 'reset') model.setExpanded(move.to, true)
+      expect(model.getEntryKind(child)).toBe('file')
+      model.select(child)
+
+      fixture.setRootState({ status: 'loaded', entries: [{ name: move.from, kind: 'directory' }] })
+      if (refresh === 'reset') {
+        fixture.emitInvalidation({ reset: true, directories: [], operations: [] })
+      }
+      await bound.ensureDirectoryLoaded('', { force: true })
+      expect(model.index.getKind(move.to)).toBe('directory')
+      expect(model.index.getConfirmedKind(move.to)).toBeUndefined()
+      expect(model.index.hasPath(child)).toBe(false)
+      expect(model.getSelectedPaths()).toEqual([child])
+      expect(model.getSnapshot().focusedPath).toBe(child)
+
+      fixture.setWorkspaceFiles([child])
+      fixture.setRootState({ status: 'loaded', entries: [{ name: move.to, kind: 'directory' }] })
+      fixture.emitInvalidation({
+        reset: false,
+        directories: [''],
+        operations: [{ kind: 'move', from: move.from, to: move.to }],
+        operationId,
+      })
+      await bound.ensureDirectoryLoaded('')
+      model.finishOptimistic(operationId, edits, true)
+      expect(model.getSelectedPaths()).toEqual([child])
+      expect(model.getSnapshot().focusedPath).toBe(child)
+      bound.dispose()
+    },
+  )
+
   it('keeps a collapsed selection through a lazy reset until its own listing confirms absence', () => {
     const model = new FileTreeModel({ paths: ['closed/old.ts', 'other.ts'] })
     model.select('closed/old.ts')
