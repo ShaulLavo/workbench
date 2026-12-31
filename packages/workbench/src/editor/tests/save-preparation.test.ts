@@ -114,7 +114,7 @@ test('preparation sees the post-lock name and revision', async () => {
   const queued = persistDocumentDraft(adapter, path)
   lock.commitRename(path, next, new Map([[next, { kind: 'unchanged', revision: 'renamed' }]]))
   lock.release()
-  expect(await queued).toEqual({ status: 'saved' })
+  expect(await queued).toEqual({ status: 'saved', documentId: next })
   expect(prepareSave).toHaveBeenCalledExactlyOnceWith(next, 'mine')
   expect(saveDocument).toHaveBeenCalledExactlyOnceWith(next, 'MINE', 'renamed')
 })

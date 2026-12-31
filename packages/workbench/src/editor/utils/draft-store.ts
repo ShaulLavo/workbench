@@ -32,7 +32,11 @@ export type DraftOperationResult =
   | { readonly status: 'saved'; readonly durable?: false; readonly documentId?: DocumentId }
   | typeof skippedResult
   | { readonly status: 'reloaded' | 'failed' }
-  | { readonly status: 'conflict'; readonly outcome: RefusedWrite }
+  | {
+      readonly status: 'conflict'
+      readonly outcome: RefusedWrite
+      readonly documentId?: DocumentId
+    }
 
 export interface DraftOperationError {
   readonly operation: DraftOperation
@@ -1129,6 +1133,7 @@ function applySaveOutcome(
 }
 
 interface SaveConditions {
+  readonly requestedId: DocumentId
   readonly bufferRevision: number
   readonly skipPreparation?: boolean
   readonly session?: EditorBufferSession | null
@@ -1209,7 +1214,7 @@ async function writeTrackedSnapshot(
   entry.inFlightSaveRevision = savedBufferRevision
   try {
     const outcome = await adapter.saveDocument(targetId, text, expectedRevision)
-    return applySaveOutcome(
+    const result = applySaveOutcome(
       store,
       adapter,
       entry,
@@ -1220,6 +1225,12 @@ async function writeTrackedSnapshot(
       expectedRevision,
       conflict,
     )
+    if (targetId === conditions.requestedId) return result
+    // Report the path used under the lock, unless the adapter promoted the draft.
+    if (result.status === 'conflict' || (result.status === 'saved' && result.durable !== false)) {
+      return { documentId: targetId, ...result }
+    }
+    return result
   } finally {
     entry.inFlightSaveRevision = undefined
   }
@@ -1267,6 +1278,7 @@ export function persistDocumentDraft(
   return enqueueOperation(store, entry, saveOperation, async () => {
     if (!isAllowed()) return skippedResult
     return persistSnapshot(store, adapter, entry, {
+      requestedId: documentId,
       bufferRevision,
       skipPreparation: options?.skipPreparation,
       session: options?.session,
@@ -1337,6 +1349,7 @@ export function resolveDocumentConflict(
     if (entry.conflict !== conflict) return skippedResult
     if (choice === 'keep-mine') {
       return persistSnapshot(store, adapter, entry, {
+        requestedId: documentId,
         bufferRevision,
         session,
         expectedRevision: () => conflict.diskRevision,
