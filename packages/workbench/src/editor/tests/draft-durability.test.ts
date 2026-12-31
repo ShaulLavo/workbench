@@ -129,3 +129,43 @@ test('ordinary recovered edits can still become clean on a matching read', () =>
   expect(syncDocumentDraftFromDisk(adapter, path, live)).toBe('marked-clean')
   expect(getDirtyDocumentSnapshots(adapter)).toEqual([])
 })
+
+test.each([
+  { operation: 'refresh', event: 'edit' },
+  { operation: 'take-theirs', event: 'edit' },
+  { operation: 'take-theirs', event: 'save-checkpoint' },
+])(
+  'keeps an edit made on $event during $operation recoverable and undoable',
+  async ({ operation, event }) => {
+    const { adapter, draft, saveDocument } = open(live)
+    const view = createEditorBufferSession(draft.buffer)
+    if (operation === 'take-theirs') view.applyText('discard me')
+    const stop = draft.buffer.subscribe(({ change }) => {
+      if (change.kind !== event) return
+      stop()
+      view.applyEdits([{ from: external.text.length, to: external.text.length, text: '!' }])
+    })
+    onTestFinished(stop)
+    const result = syncDocumentDraftFromDisk(adapter, path, external)
+    if (operation === 'take-theirs') {
+      expect(result).toBe('conflict')
+      expect(await resolveDocumentConflict(adapter, path, draft.conflict!, 'take-theirs')).toEqual({
+        status: 'reloaded',
+      })
+    } else {
+      expect(result).toBe('reloaded')
+    }
+    expect(view.materializeFullText()).toBe('theirs!')
+    expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+      { text: 'theirs!', baseText: external.text, baseRevision: external.revision },
+    ])
+    expect(draft.byteLength).toBe(7)
+    view.undo()
+    expect(view.materializeFullText()).toBe(external.text)
+    expect(view.canUndo()).toBe(false)
+    expect(isDraftEntryDirty(draft)).toBe(false)
+    view.redo()
+    await persistDocumentDraft(adapter, path)
+    expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, 'theirs!', external.revision)
+  },
+)

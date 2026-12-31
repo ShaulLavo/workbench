@@ -9,6 +9,7 @@ import {
   type EditorTextBufferChange,
   type TextEdit,
 } from '@singapore-editor/core'
+import { subscribeDocumentTransactions } from '@singapore-editor/core/internals'
 import {
   displacedDocumentId,
   isDetachedDocumentId,
@@ -885,37 +886,40 @@ export function loadDocumentDraft(
   return loading.promise
 }
 
-function applyDiskBufferContent(
-  buffer: EditorTextBuffer,
-  snapshot: ReturnType<EditorTextBuffer['getSnapshot']>,
-  text: string,
-  hasTextToReplace: boolean,
-): void {
-  if (hasTextToReplace) {
+function applyDiskBufferContent(buffer: EditorTextBuffer, text: string): void {
+  const snapshot = buffer.getSnapshot()
+  if (snapshot.length === 0 && text.length === 0) {
+    const empty = buffer.captureSaveCheckpoint()
+    if (buffer.getHistoryGraph().nodes.length > 1 && buffer.clearHistory().kind === 'none') {
+      throw new Error('The document is being updated. Try again.')
+    }
+    buffer.markClean(empty)
+    return
+  }
+
+  // Establish the disk baseline before change listeners can edit the new text.
+  const stop = subscribeDocumentTransactions(buffer, () => {
+    stop()
+    buffer.markClean()
+    buffer.clearHistory()
+  })
+  try {
     const selection = createSelectionSet([createAnchorSelection(snapshot, 0, 0)])
     const change = buffer.applyEdits(selection, [{ from: 0, to: snapshot.length, text }], {
       history: 'skip',
       origin: 'external',
     })
-    if (change.kind === 'none') {
-      throw new Error('The document is being updated. Try again.')
-    }
-    return
-  }
-  if (buffer.getHistoryGraph().nodes.length > 1 && buffer.clearHistory().kind === 'none') {
-    throw new Error('The document is being updated. Try again.')
+    if (change.kind === 'none') throw new Error('The document is being updated. Try again.')
+  } finally {
+    stop()
   }
 }
 
 function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | undefined): void {
   entry.replacingFromDisk = true
   try {
-    const snapshot = entry.buffer.getSnapshot()
     const isMissing = !isDocumentOnDisk(doc)
-    const text = isMissing ? '' : doc.text
-    const hasTextToReplace = snapshot.length > 0 || text.length > 0
-    const emptyDiskCheckpoint = hasTextToReplace ? undefined : entry.buffer.captureSaveCheckpoint()
-    applyDiskBufferContent(entry.buffer, snapshot, text, hasTextToReplace)
+    applyDiskBufferContent(entry.buffer, isMissing ? '' : doc.text)
     entry.revision = isMissing ? undefined : doc.revision
     entry.diskBaselineText = isMissing ? undefined : doc.text
     entry.languageId = doc?.languageId
@@ -923,14 +927,10 @@ function replaceBufferFromDisk(entry: DocumentDraftEntry, doc: LoadedDocument | 
     entry.readOnly = doc?.readOnly
     entry.missing = isMissing
     entry.needsReconciliation = false
-    entry.hasBuffer = !isMissing
+    entry.hasBuffer = !isMissing || entry.buffer.isDirty()
     entry.unconfirmed = false
     entry.durabilityWarning = undefined
     entry.error = undefined
-    entry.buffer.markClean(emptyDiskCheckpoint)
-    if (hasTextToReplace) {
-      entry.buffer.clearHistory()
-    }
   } finally {
     entry.replacingFromDisk = false
   }
