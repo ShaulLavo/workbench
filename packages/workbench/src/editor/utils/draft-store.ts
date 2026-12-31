@@ -838,8 +838,11 @@ function reuseDetachedDraft(
     detached.diskBaselineText = doc.text
     return detached
   }
+  const previousReadOnly = detached?.readOnly
   detached?.dispose()
-  return createDocumentDraft(store, documentId, doc)
+  const entry = createDocumentDraft(store, documentId, doc)
+  if (isMissing && doc?.recoveredDraft) entry.readOnly ??= previousReadOnly
+  return entry
 }
 
 async function readDocumentDraft(
