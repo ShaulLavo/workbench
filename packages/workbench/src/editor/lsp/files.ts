@@ -31,10 +31,12 @@ const definition = 'definition'
 const noOverrides: ReadonlyMap<string, ProjectOverride> = new Map()
 
 function sourceText(file: LoadedDocument, limit: number | undefined, mirroredSource: boolean) {
+  // Match the editor's first column in the mirror. Disk servers read their own source.
+  const source = mirroredSource && file.text.startsWith('\uFEFF') ? file.text.slice(1) : file.text
   // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
-  if (!eligible(Math.ceil(file.text.length / 2), limit)) return
+  if (!eligible(Math.ceil(source.length / 2), limit)) return
   // Unicode separators may be literal data. Only the mirror controls how lone CR is read.
-  const text = file.text.replace(mirroredSource ? /\r\n?/g : /\r\n/g, '\n')
+  const text = source.replace(mirroredSource ? /\r\n?/g : /\r\n/g, '\n')
   if (eligible(file.byteLength, limit)) return text
   if (!eligible(text.length, limit)) return
   if (eligible(new TextEncoder().encode(text).byteLength, limit)) return text

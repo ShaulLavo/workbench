@@ -502,3 +502,79 @@ test('taking the disk version before detach restores a caller to the next rename
   expect(f.docs.exportText(other)).toBe('renamed(1)')
   expect(f.disk.get(other)).toBe('old(1)')
 })
+
+function openReferences(f: Awaited<ReturnType<typeof setup>>, character = 0) {
+  const uri = f.project.files.uri(main)
+  const call = { start: { line: 0, character }, end: { line: 0, character: character + 3 } }
+  return f.bindings.onOpenReferences!({
+    uri,
+    targets: [
+      { path: main, uri, range },
+      { path: other, uri: f.project.files.uri(other), range: call },
+    ],
+  })
+}
+
+const declaration = { path: main, line: 1, column: 1, before: '', match: 'old', after: '' }
+
+test.each([false, true])(
+  'references keep the declaration and only show a matching closed draft with mirror=%s',
+  async (mirror) => {
+    using f = await setup(mirror)
+    await closeDirtyCaller(f)
+    expect(openReferences(f, mirror ? 4 : 0)).toBe(true)
+    const caller = { ...declaration, path: other, column: 5, before: 'x + ', after: '()' }
+    expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith(
+      mirror ? [declaration, caller] : [declaration],
+    )
+  },
+)
+
+test.each([false, true])(
+  'references survive loading an unedited caller with a byte order mark (mirror=%s)',
+  async (mirror) => {
+    using f = await setup(mirror, '\uFEFF// c\nold()')
+    const uri = f.project.files.uri(other)
+    const call = { start: { line: 1, character: 0 }, end: { line: 1, character: 3 } }
+    const reply = { uri: f.project.files.uri(main), targets: [{ path: other, uri, range: call }] }
+    const hit = { ...declaration, path: other, line: 2, after: '()' }
+    expect(f.bindings.onOpenReferences!(reply)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([hit])
+    f.docs.retain(other)
+    const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+    expect(f.bindings.onOpenReferences!(reply)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([hit])
+
+    const view = createEditorBufferSession(draft.buffer)
+    view.setSelection(5, 8)
+    view.applyText('run')
+    expect(f.bindings.onOpenReferences!(reply)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([])
+  },
+)
+
+test('first-line mirror references agree with the editor after stripping a byte order mark', async () => {
+  const caller = 'import { old } from "./main"\nold()\n'
+  using f = await setup(true, '\uFEFF' + caller)
+  const mirrored = f.worker.values.get('/src/' + other)!
+  f.docs.retain(other)
+  await loadDocumentDraft(f.docs.adapter, other)
+  expect(openReferences(f, mirrored.indexOf('old'))).toBe(true)
+  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([
+    declaration,
+    { ...declaration, path: other, column: 10, before: 'import { ', after: ' } from "./main"' },
+  ])
+  expect(mirrored).toBe(caller)
+})
+
+test('references drop a closed disk range even when the replacement has the same length', async () => {
+  using f = await setup()
+  f.docs.retain(other)
+  const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(0, 3)
+  view.applyText('run')
+  f.project.files.attachmentChanged(other)
+  expect(openReferences(f)).toBe(true)
+  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([declaration])
+})
