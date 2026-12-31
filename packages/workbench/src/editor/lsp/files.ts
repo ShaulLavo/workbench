@@ -31,11 +31,13 @@ const definition = 'definition'
 const noOverrides: ReadonlyMap<string, ProjectOverride> = new Map()
 
 function sourceText(file: LoadedDocument, limit: number | undefined) {
-  if (eligible(file.byteLength, limit)) return file.text
-  // Disk length includes a possible BOM and CRLF. Only ambiguous sizes need
-  // another UTF-8 measurement against Workbench's normalized buffer limit.
-  if (!eligible(file.text.length, limit)) return
-  if (eligible(new TextEncoder().encode(file.text).byteLength, limit)) return file.text
+  // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
+  if (!eligible(Math.ceil(file.text.length / 2), limit)) return
+  // Disk-backed servers can count Unicode separators as ordinary characters.
+  const text = file.text.replaceAll('\r\n', '\n')
+  if (eligible(file.byteLength, limit)) return text
+  if (!eligible(text.length, limit)) return
+  if (eligible(new TextEncoder().encode(text).byteLength, limit)) return text
 }
 
 function emptyIndex(policy: ProjectFilePolicy) {

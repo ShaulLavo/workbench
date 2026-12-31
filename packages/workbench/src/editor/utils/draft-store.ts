@@ -489,6 +489,7 @@ export function syncDocumentDraftFromDisk(
   if (!entry) {
     const detached = store.detached.get(documentId)
     if (!detached || !isMissing) return 'skipped'
+    detached.readOnly = disk?.readOnly ?? detached.readOnly
     return promoteDetachedMissingDraft(store, adapter, documentId, detached)
   }
   if (entry.pendingOperations > 0 || entry.resolvingConflict) return 'skipped'
@@ -496,6 +497,7 @@ export function syncDocumentDraftFromDisk(
   if (
     isMissing &&
     entry.missing &&
+    (disk?.readOnly === undefined || disk.readOnly === entry.readOnly) &&
     !entry.needsReconciliation &&
     entry.conflict === undefined &&
     entry.revision === undefined
@@ -508,6 +510,7 @@ export function syncDocumentDraftFromDisk(
   }
 
   if (isMissing) {
+    entry.readOnly = disk?.readOnly ?? entry.readOnly
     entry.missing = true
     entry.revision = undefined
     entry.diskBaselineText = undefined
@@ -1131,7 +1134,8 @@ function applySaveOutcome(
 }
 
 interface SaveConditions {
-  readonly prepareRevision?: number
+  readonly bufferRevision: number
+  readonly skipPreparation?: boolean
   readonly session?: EditorBufferSession | null
   readonly expectedRevision: () => string | undefined
   readonly canExecute: () => boolean
@@ -1177,13 +1181,12 @@ async function writeTrackedSnapshot(
 ): Promise<DraftOperationResult> {
   if (entry.discarded || store.entries.get(entry.documentId) !== entry || !conditions.canExecute())
     return skippedResult
-  const { prepareRevision } = conditions
+  const { bufferRevision } = conditions
   const { documentId: targetId, buffer, revision, missing, diskBaselineText, conflict } = entry
-  if (prepareRevision !== undefined && buffer.getRevision() !== prepareRevision)
-    return skippedResult
+  if (buffer.getRevision() !== bufferRevision) return skippedResult
   const expectedRevision = conditions.expectedRevision()
   let text = buffer.materializeFullText()
-  if (adapter.prepareSave && prepareRevision !== undefined) {
+  if (adapter.prepareSave && !conditions.skipPreparation) {
     const eligible = () =>
       !entry.discarded &&
       store.entries.get(targetId) === entry &&
@@ -1194,7 +1197,7 @@ async function writeTrackedSnapshot(
       entry.conflict === conflict &&
       conditions.expectedRevision() === expectedRevision &&
       conditions.canExecute()
-    const current = () => eligible() && buffer.getRevision() === prepareRevision
+    const current = () => eligible() && buffer.getRevision() === bufferRevision
     const edits = await adapter.prepareSave(targetId, text).catch((error: unknown) => {
       if (current()) throw error
       return undefined
@@ -1263,22 +1266,14 @@ export function persistDocumentDraft(
   const autosave = Boolean(options?.autosave)
   const canWrite = options?.canWrite
   if (!entry) return Promise.resolve(skippedResult)
-  // Skipping preparation is permission for this revision only, including
-  // while queued behind an earlier save or a path lock.
-  const bypassRevision = options?.skipPreparation ? entry.buffer.getRevision() : undefined
-  const isAllowed = () =>
-    (bypassRevision === undefined || entry.buffer.getRevision() === bypassRevision) &&
-    canPersistEntry(entry, autosave) &&
-    (!canWrite || canWrite())
-  if (!isAllowed()) {
-    return Promise.resolve(skippedResult)
-  }
-  const prepareRevision =
-    adapter.prepareSave && !options?.skipPreparation ? entry.buffer.getRevision() : undefined
+  const bufferRevision = entry.buffer.getRevision()
+  const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite())
+  if (!isAllowed()) return Promise.resolve(skippedResult)
   return enqueueOperation(store, entry, saveOperation, async () => {
     if (!isAllowed()) return skippedResult
     return persistSnapshot(store, adapter, entry, {
-      prepareRevision,
+      bufferRevision,
+      skipPreparation: options?.skipPreparation,
       session: options?.session,
       expectedRevision: () => (entry.missing ? undefined : entry.revision),
       canExecute: isAllowed,
@@ -1288,14 +1283,24 @@ export function persistDocumentDraft(
 
 async function takeDiskVersion(
   store: AdapterDraftStore,
+  documentId: DocumentId,
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
   conflict: DocumentConflict,
   bufferRevision: number,
 ): Promise<DraftOperationResult> {
-  const disk = await adapter.loadDocument(entry.documentId)
-  if (entry.discarded || entry.conflict !== conflict) return skippedResult
+  const current = () =>
+    !entry.discarded && entry.conflict === conflict && store.entries.get(documentId) === entry
+  if (!current()) return skippedResult
+  const disk = await adapter.loadDocument(documentId)
+  if (!current()) return skippedResult
   if (disk?.revision !== conflict.diskRevision) {
+    if (isDocumentOnDisk(disk)) {
+      entry.languageId = disk.languageId
+      entry.readOnly = disk.readOnly
+    } else {
+      entry.readOnly = disk?.readOnly ?? entry.readOnly
+    }
     return recordConflict(entry, {
       written: false,
       currentText: disk?.text,
@@ -1337,7 +1342,7 @@ export function resolveDocumentConflict(
     if (entry.conflict !== conflict) return skippedResult
     if (choice === 'keep-mine') {
       return persistSnapshot(store, adapter, entry, {
-        prepareRevision: adapter.prepareSave ? bufferRevision : undefined,
+        bufferRevision,
         session,
         expectedRevision: () => conflict.diskRevision,
         canExecute: () =>
@@ -1347,7 +1352,11 @@ export function resolveDocumentConflict(
           entry.hasBuffer,
       })
     }
-    return takeDiskVersion(store, adapter, entry, conflict, bufferRevision)
+    return runTrackedOp(
+      store,
+      () => documentId,
+      () => takeDiskVersion(store, documentId, adapter, entry, conflict, bufferRevision),
+    )
   })
 }
 
@@ -1398,9 +1407,11 @@ function displaceRenameOccupant(
   const occupant = store.entries.get(newId)
   if (!occupant || movingSourceIds.has(newId)) return
   const displacedId = evictOrDisplaceOccupant(store, adapter, occupant, newId)
-  if (!displacedId) return
-  displaced.push({ from: newId, to: displacedId })
-  touched.add(displacedId)
+  if (displacedId) {
+    displaced.push({ from: newId, to: displacedId })
+    touched.add(displacedId)
+  }
+  touched.add(newId)
 }
 
 function commitStoreRename(
@@ -1443,6 +1454,9 @@ function commitStoreRename(
   for (const item of movedDetached) {
     store.detached.delete(item.oldId)
   }
+
+  // A source without a live draft still replaces the file at the destination.
+  displaceRenameOccupant(store, adapter, to, movingSourceIds, displaced, touched)
 
   for (const item of movedEntries) {
     displaceRenameOccupant(store, adapter, item.newId, movingSourceIds, displaced, touched)
@@ -1530,7 +1544,7 @@ export interface LockDocumentPathsOptions {
 }
 
 /**
- * Acquires an exclusive prefix lock over `roots`, serializing overlapping moves, saves, Keep Mine,
+ * Acquires an exclusive prefix lock over `roots`, serializing overlapping moves, saves, conflict decisions,
  * and document loads. Queued saves and Keep Mine operations follow renamed entries dynamically.
  */
 export async function lockDocumentPaths(

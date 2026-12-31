@@ -290,3 +290,46 @@ test('bypassing preparation cannot save newer typing while a path is locked', as
   expect(prepareSave).not.toHaveBeenCalled()
   expect(view.materializeFullText()).toBe('mine!')
 })
+
+test.each(['save', 'keep-mine'])(
+  'a queued %s without a preparation hook cannot write later typing',
+  async (action) => {
+    const { adapter, draft, view, saveDocument, notify } = setup()
+    delete adapter.prepareSave
+    if (action === 'keep-mine') notify('changed')
+    const lock = await lockDocumentPaths(adapter, [path])
+    const queued =
+      action === 'keep-mine'
+        ? resolveDocumentConflict(adapter, path, draft.conflict!, 'keep-mine')
+        : persistDocumentDraft(adapter, path)
+    view.setSelection(4)
+    view.applyText('!')
+    lock.release()
+    expect(await queued).toEqual({ status: 'skipped' })
+    expect(saveDocument).not.toHaveBeenCalled()
+    expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([{ text: 'mine!' }])
+    expect(Boolean(draft.conflict)).toBe(action === 'keep-mine')
+  },
+)
+
+test('a save waiting behind a write does not include the next edit', async () => {
+  const { adapter, view, saveDocument } = setup()
+  delete adapter.prepareSave
+  const writing = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  saveDocument.mockImplementationOnce(async () => {
+    writing.resolve()
+    await finish.promise
+    return { written: true, nextRevision: 'written' }
+  })
+  const first = persistDocumentDraft(adapter, path)
+  await writing.promise
+  view.applyText('2')
+  const second = persistDocumentDraft(adapter, path)
+  view.applyText('3')
+  finish.resolve()
+  expect(await first).toEqual({ status: 'saved' })
+  expect(await second).toEqual({ status: 'skipped' })
+  expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, 'mine', 'start')
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([{ text: 'mine23', baseText: 'mine' }])
+})

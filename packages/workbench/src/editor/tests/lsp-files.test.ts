@@ -251,6 +251,19 @@ test('normalized text can still fit the analysis cutoff when the disk copy was l
   expect(f.files.indexed('main.ts')).toBe('normalized')
 })
 
+test('the mirror receives normalized text up to the UTF-8 analysis limit', async () => {
+  using f = fixture([
+    ['fits.ts', '界\r\n'],
+    ['large.ts', '界!\r\n'],
+  ])
+  Object.assign(f.docs.adapter, { maxAnalysisBytes: 4 })
+  await f.files.start()
+  expect(f.files.indexed('fits.ts')).toBe('界\n')
+  expect(f.worker.values.get('/fits.ts')).toBe('界\n')
+  expect(f.files.skipped).toBe(1)
+  expect(f.worker.values.has('/large.ts')).toBe(false)
+})
+
 test('metadata goes to the backing store but never gets a live source URI', async () => {
   using f = fixture([
     ['tsconfig.json', '{}'],
