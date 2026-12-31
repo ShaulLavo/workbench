@@ -773,12 +773,22 @@ function WorkspaceFileTreeView({
       return
     }
     if (onRename) {
+      const doc = scrollerRef.current?.ownerDocument
+      const previousFocus = doc?.activeElement
+      const previousPath = model.getSnapshot().focusedPath
+      let target = toPath
       try {
         await onRename(fromPath, toPath)
-        requestRowFocus(toPath)
       } catch (error) {
-        requestRowFocus(fromPath)
+        target = fromPath
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
+      }
+      // Moving focus blurs and commits any newer inline edit.
+      const current = model.getSnapshot()
+      if (current.draft || !current.projection.rowIndexByPath.has(target)) return
+      if (current.focusedPath !== previousPath && current.focusedPath !== target) return
+      if (doc && (doc.activeElement === doc.body || doc.activeElement === previousFocus)) {
+        requestRowFocus(target)
       }
       return
     }

@@ -242,6 +242,21 @@ function createInvalidatingFilterAdapter() {
   }
 }
 
+function editTreeName(host: HTMLElement, path: string, name: string): HTMLInputElement {
+  const row = host.querySelector<HTMLElement>(`[data-path="${path}"]`)!
+  act(() => row.focus())
+  act(() => {
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+  })
+  const input = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')!
+  act(() => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setValue?.call(input, name)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  return input
+}
+
 beforeEach(() => {
   heightSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360)
   widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(280)
@@ -322,6 +337,59 @@ describe('@shaulavo/workbench-tree React view', () => {
       }),
     )
     expect(host.querySelector('[data-testid="wb-tree-row-new.ts"]')).not.toBeNull()
+  })
+
+  it.each(['published', 'refused', 'acknowledged before publication'])(
+    'keeps a newer draft after a delegated rename is %s',
+    async (outcome) => {
+      const model = new FileTreeModel({ paths: ['a.txt', 'c.txt'] })
+      const first = Promise.withResolvers<void>()
+      const onRename = vi.fn().mockReturnValueOnce(first.promise)
+      const onError = vi.fn()
+      const host = mount(<FileTreeView model={model} onRename={onRename} onError={onError} />)
+      const input = editTreeName(host, 'a.txt', 'b.txt')
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(onRename).toHaveBeenCalledWith('a.txt', 'b.txt')
+      const acknowledged = outcome === 'acknowledged before publication'
+      if (acknowledged) await act(async () => first.resolve())
+      const next = editTreeName(host, 'c.txt', 'partial')
+      expect(document.activeElement).toBe(next)
+
+      const refused = outcome === 'refused'
+      await act(async () => {
+        if (refused) return
+        model.applyPatch({
+          kind: 'move',
+          baseRevision: 0,
+          nextRevision: 1,
+          moves: [{ from: 'a.txt', to: 'b.txt', entryKind: 'file' }],
+        })
+      })
+      if (refused) await act(async () => first.reject(new Error('refused')))
+      if (outcome === 'published') await act(async () => first.resolve())
+
+      expect(onRename).toHaveBeenCalledTimes(1)
+      expect(onError).toHaveBeenCalledTimes(refused ? 1 : 0)
+      expect(document.activeElement).toBe(next)
+      expect(next.value).toBe('partial')
+      expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'c.txt' })
+    },
+  )
+
+  it('keeps filter focus after a delegated rename is refused', async () => {
+    const model = new FileTreeModel({ paths: ['a.txt'] })
+    const first = Promise.withResolvers<void>()
+    const host = mount(<FileTreeView model={model} onRename={() => first.promise} />)
+    const input = editTreeName(host, 'a.txt', 'b.txt')
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    const filter = host.querySelector<HTMLInputElement>('[aria-label="Filter files"]')!
+    act(() => filter.focus())
+    await act(async () => first.reject(new Error('refused')))
+    expect(document.activeElement === filter).toBe(true)
   })
 
   it("settles only its own mutation when a shared model's view remounts", async () => {
