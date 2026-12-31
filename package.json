@@ -27,6 +27,7 @@
       "@singapore-editor/markdown": "0.2.25",
       "@singapore-editor/react": "0.2.24",
       "@singapore-editor/textbuffer": "0.2.11",
+      "@singapore-editor/typescript-lsp": "0.2.27",
       "@tailwindcss/vite": "4.3.3",
       "@tanstack/react-virtual": "3.14.28",
       "ghostty-webgpu": "0.3.38",

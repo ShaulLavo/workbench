@@ -7,6 +7,11 @@ import { reactOptions, workbenchAppViteShared } from '../../scripts/react-compil
 export default defineConfig({
   plugins: [react(reactOptions), tailwindcss()],
   ...workbenchAppViteShared,
+  // Keep the worker URLs relative to the installed package.
+  optimizeDeps: {
+    ...workbenchAppViteShared.optimizeDeps,
+    exclude: workbenchAppViteShared.optimizeDeps.exclude.concat('@singapore-editor/typescript-lsp'),
+  },
   build: {
     target: 'esnext',
     rollupOptions: {
