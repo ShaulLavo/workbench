@@ -8,6 +8,7 @@ export function useTabCloseFocus(
 ) {
   const pending = useRef<{
     readonly groupId: GroupId
+    readonly tabId: TabId
     readonly index: number
     readonly button: HTMLButtonElement
   } | null>(null)
@@ -15,7 +16,12 @@ export function useTabCloseFocus(
   useEffect(() => {
     const close = pending.current
     if (!close) return
-    if (close.groupId === groupId && close.button.isConnected) return
+    if (close.groupId === groupId && close.button.isConnected) {
+      // Other tabs may move or close while the host decides.
+      const index = tabs.findIndex((tab) => tab.id === close.tabId)
+      if (index >= 0 && index !== close.index) pending.current = { ...close, index }
+      return
+    }
     pending.current = null
     const doc = close.button.ownerDocument
     if (close.groupId !== groupId || doc.activeElement !== doc.body) return
@@ -26,11 +32,12 @@ export function useTabCloseFocus(
 
   return (button: HTMLButtonElement, index: number) => {
     if (pending.current?.button === button) return
-    pending.current = { groupId, index, button }
+    pending.current = { groupId, tabId: tabs[index]!.id, index, button }
     // Moving a keyed tab can blur it before React restores focus in the same commit.
     const onBlur = () => queueMicrotask(checkFocus)
     function checkFocus() {
-      if (button.isConnected && button.matches(':focus')) return
+      const root = button.getRootNode()
+      if (button.isConnected && 'activeElement' in root && root.activeElement === button) return
       button.removeEventListener('blur', onBlur)
       if (button.isConnected && pending.current?.button === button) pending.current = null
     }

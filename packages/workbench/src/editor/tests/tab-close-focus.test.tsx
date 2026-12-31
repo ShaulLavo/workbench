@@ -2,7 +2,7 @@ import { act, StrictMode } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { EditorTabDescriptor } from '../../core/index'
 import { cleanupMounted, mount, rerender } from '../../tests/mount'
-import { EditorTabBar } from '../index'
+import { EditorTabBar } from '../editor-tab-bar'
 
 afterEach(cleanupMounted)
 
@@ -12,7 +12,7 @@ function press(key: string) {
   })
 }
 
-function fixture() {
+function fixture(initial = 'abc') {
   const onCloseTab = vi.fn()
   const onSelectTab = vi.fn()
   function strip(ids: string, groupId = 'main') {
@@ -36,7 +36,7 @@ function fixture() {
       </StrictMode>
     )
   }
-  const host = mount(strip('abc'))
+  const host = mount(strip(initial))
   const [a, b, c] = host.querySelectorAll<HTMLButtonElement>('[role="tab"]')
   a!.focus()
   press('ArrowRight')
@@ -99,6 +99,28 @@ test('keyboard close survives a temporary blur while React moves the focused tab
   publish('acb')
   b!.focus()
   await Promise.resolve()
+  publish('ac')
+  expect(document.activeElement).toBe(c)
+})
+
+test('overlapping closes restore focus beside the second tab when both have gone', () => {
+  const { publish, onCloseTab } = fixture('abcde')
+  press('ArrowRight')
+  press('Delete')
+  expect(onCloseTab).toHaveBeenLastCalledWith('main', 'c')
+  publish('acde')
+  publish('ade')
+  expect(document.activeElement?.textContent?.trim()).toBe('d')
+})
+
+test('returning to the same focused tab after window blur keeps the close request', async () => {
+  const { b, c, publish } = fixture()
+  // An inactive window loses :focus but keeps its active element.
+  const matches = vi.spyOn(b!, 'matches').mockReturnValue(false)
+  b!.dispatchEvent(new FocusEvent('blur'))
+  await Promise.resolve()
+  matches.mockRestore()
+  expect(document.activeElement).toBe(b)
   publish('ac')
   expect(document.activeElement).toBe(c)
 })
