@@ -189,14 +189,14 @@ function notifyListenerSet(listeners: ReadonlySet<() => void>): void {
   }
 }
 
-function notifyDoc(
-  store: AdapterDraftStore,
-  documentId: DocumentId,
-  kind: DraftStoreChangeEvent['kind'] = DraftChangeKind.State,
-): void {
+function notifyDraftListeners(store: AdapterDraftStore, documentId: DocumentId): void {
   const listeners = store.listenersByDoc.get(documentId)
   if (listeners) notifyListenerSet(listeners)
-  emitStoreEvent(store, { kind, documentId })
+}
+
+function notifyDoc(store: AdapterDraftStore, documentId: DocumentId): void {
+  notifyDraftListeners(store, documentId)
+  emitStoreEvent(store, { kind: DraftChangeKind.State, documentId })
 }
 
 function normalizeLockPath(path: string): string {
@@ -790,11 +790,11 @@ function createDocumentDraft(
 
 function registerDraft(store: AdapterDraftStore, entry: DocumentDraftEntry) {
   store.entries.set(entry.documentId, entry)
-  notifyDoc(
-    store,
-    entry.documentId,
-    entry.unconfirmed ? DraftChangeKind.Recover : DraftChangeKind.State,
-  )
+  // As for edits, let the host subscribe before publishing the first dirty state.
+  if (entry.unconfirmed) {
+    emitStoreEvent(store, { kind: DraftChangeKind.Recover, documentId: entry.documentId })
+    notifyDraftListeners(store, entry.documentId)
+  } else notifyDoc(store, entry.documentId)
   return entry
 }
 
