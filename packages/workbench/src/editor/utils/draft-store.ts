@@ -1126,7 +1126,8 @@ function applySaveOutcome(
 }
 
 interface SaveConditions {
-  readonly prepareRevision?: number
+  readonly bufferRevision: number
+  readonly skipPreparation?: boolean
   readonly session?: EditorBufferSession | null
   readonly expectedRevision: () => string | undefined
   readonly canExecute: () => boolean
@@ -1172,13 +1173,12 @@ async function writeTrackedSnapshot(
 ): Promise<DraftOperationResult> {
   if (entry.discarded || store.entries.get(entry.documentId) !== entry || !conditions.canExecute())
     return skippedResult
-  const { prepareRevision } = conditions
+  const { bufferRevision } = conditions
   const { documentId: targetId, buffer, revision, missing, diskBaselineText, conflict } = entry
-  if (prepareRevision !== undefined && buffer.getRevision() !== prepareRevision)
-    return skippedResult
+  if (buffer.getRevision() !== bufferRevision) return skippedResult
   const expectedRevision = conditions.expectedRevision()
   let text = buffer.materializeFullText()
-  if (adapter.prepareSave && prepareRevision !== undefined) {
+  if (adapter.prepareSave && !conditions.skipPreparation) {
     const eligible = () =>
       !entry.discarded &&
       store.entries.get(targetId) === entry &&
@@ -1189,7 +1189,7 @@ async function writeTrackedSnapshot(
       entry.conflict === conflict &&
       conditions.expectedRevision() === expectedRevision &&
       conditions.canExecute()
-    const current = () => eligible() && buffer.getRevision() === prepareRevision
+    const current = () => eligible() && buffer.getRevision() === bufferRevision
     const edits = await adapter.prepareSave(targetId, text).catch((error: unknown) => {
       if (current()) throw error
       return undefined
@@ -1258,22 +1258,14 @@ export function persistDocumentDraft(
   const autosave = Boolean(options?.autosave)
   const canWrite = options?.canWrite
   if (!entry) return Promise.resolve(skippedResult)
-  // Skipping preparation is permission for this revision only, including
-  // while queued behind an earlier save or a path lock.
-  const bypassRevision = options?.skipPreparation ? entry.buffer.getRevision() : undefined
-  const isAllowed = () =>
-    (bypassRevision === undefined || entry.buffer.getRevision() === bypassRevision) &&
-    canPersistEntry(entry, autosave) &&
-    (!canWrite || canWrite())
-  if (!isAllowed()) {
-    return Promise.resolve(skippedResult)
-  }
-  const prepareRevision =
-    adapter.prepareSave && !options?.skipPreparation ? entry.buffer.getRevision() : undefined
+  const bufferRevision = entry.buffer.getRevision()
+  const isAllowed = () => canPersistEntry(entry, autosave) && (!canWrite || canWrite())
+  if (!isAllowed()) return Promise.resolve(skippedResult)
   return enqueueOperation(store, entry, saveOperation, async () => {
     if (!isAllowed()) return skippedResult
     return persistSnapshot(store, adapter, entry, {
-      prepareRevision,
+      bufferRevision,
+      skipPreparation: options?.skipPreparation,
       session: options?.session,
       expectedRevision: () => (entry.missing ? undefined : entry.revision),
       canExecute: isAllowed,
@@ -1332,7 +1324,7 @@ export function resolveDocumentConflict(
     if (entry.conflict !== conflict) return skippedResult
     if (choice === 'keep-mine') {
       return persistSnapshot(store, adapter, entry, {
-        prepareRevision: adapter.prepareSave ? bufferRevision : undefined,
+        bufferRevision,
         session,
         expectedRevision: () => conflict.diskRevision,
         canExecute: () =>
