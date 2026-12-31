@@ -336,3 +336,29 @@ test.each([{ missing: true, revision: 'old' }, { revision: undefined }])(
     expect(f.files.sources()).toEqual(['main.ts'])
   },
 )
+
+test.each([70, 71, 72])(
+  'reference excerpts keep whole emoji %i UTF-16 units from each edge of the match',
+  async (gap) => {
+    const before = 'a'.repeat(gap - 3) + '*/ '
+    const after = '() /*' + 'b'.repeat(gap - 5)
+    const prefix = '/*🪐' + before
+    const path = 'calls.ts'
+    using f = fixture([[path, prefix + 'old' + after + '🪐*/']])
+    await f.files.load()
+    const start = { line: 0, character: prefix.length }
+    const end = { line: 0, character: start.character + 3 }
+    const target = { path, uri: documentUri(path), range: { start, end } }
+    const emoji = gap === 70 ? '🪐' : ''
+    expect(references(f.docs, f.files, [target])).toEqual([
+      {
+        path,
+        line: 1,
+        column: prefix.length + 1,
+        before: emoji + before,
+        match: 'old',
+        after: after + emoji,
+      },
+    ])
+  },
+)

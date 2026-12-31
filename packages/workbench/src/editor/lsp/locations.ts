@@ -18,13 +18,15 @@ function excerpt(
   if (from > line.end || from < line.start) return
   const to = end.line === start.line ? Math.min(line.end, line.start + end.character) : line.end
   if (to < from) return
+  const before = snapshot.readRange(Math.max(line.start, from - previewLength), from)
+  const after = snapshot.readRange(to, Math.min(line.end, to + previewLength))
   return {
     path,
     line: start.line + 1,
     column: start.character + 1,
-    before: snapshot.readRange(Math.max(line.start, from - previewLength), from).trimStart(),
+    before: before.replace(/^\p{Surrogate}/u, '').trimStart(),
     match: snapshot.readRange(from, to),
-    after: snapshot.readRange(to, Math.min(line.end, to + previewLength)).trimEnd(),
+    after: after.replace(/\p{Surrogate}$/u, '').trimEnd(),
   }
 }
 
