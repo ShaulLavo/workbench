@@ -1,6 +1,10 @@
 import { act, createRef, StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { DirectoryLoadState, LazyInvalidationEvent } from '../../core/index'
+import type {
+  DirectoryLoadState,
+  LazyInvalidationEvent,
+  OptimisticTreeMutation,
+} from '../../core/index'
 import { createSubscribable } from '../../core/subscribable'
 import { cleanupMounted, mount, rerender, unmountMounted } from '../../tests/mount'
 import { bindFileSystemAdapter, FileTreeModel } from '../model'
@@ -169,6 +173,26 @@ it('rejects a folder invalidated while loading its children', async () => {
   expect(model.getSnapshot().filter).toBe('needle')
   expect(onError).toHaveBeenCalledTimes(1)
 })
+
+it.each([
+  ['a new folder', { kind: 'create', path: 'needles', entryKind: 'directory' }],
+  [
+    'a renamed folder',
+    { kind: 'move', moves: [{ from: 'src', to: 'needles', entryKind: 'directory' }] },
+  ],
+] satisfies [string, OptimisticTreeMutation][])(
+  'creates inside %s that is still being saved',
+  async (_title, edit) => {
+    const { model, ref, loads, onError } = await searchTree()
+    act(() => void model.beginOptimistic([edit]))
+    expect(model.index.getConfirmedKind('needles')).toBeUndefined()
+    await act(async () => ref.current!.startCreate('needles', 'file'))
+    expect(onError).not.toHaveBeenCalled()
+    expect(model.getSnapshot().filter).toBe('')
+    expect(model.getSnapshot().draft).toEqual({ mode: 'create', parent: 'needles', kind: 'file' })
+    expect(loads).toEqual([])
+  },
+)
 
 it('lets a newer lazy rename win even if the user finishes it before the create load', async () => {
   const { model, ref, choose, loads, finish, onError } = await searchTree()
