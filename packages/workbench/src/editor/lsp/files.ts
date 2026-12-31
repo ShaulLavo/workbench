@@ -35,18 +35,6 @@ function withoutByteOrderMark(text: string) {
   return hasByteOrderMark(text) ? text.slice(1) : text
 }
 
-function sourceText(file: LoadedDocument, limit: number | undefined, mirroredSource: boolean) {
-  // Match the editor's first column in the mirror. Disk servers read their own source.
-  const source = mirroredSource ? withoutByteOrderMark(file.text) : file.text
-  // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
-  if (!eligible(Math.ceil(source.length / 2), limit)) return
-  // Unicode separators may be literal data. Only the mirror controls how lone CR is read.
-  const text = source.replace(mirroredSource ? /\r\n?/g : /\r\n/g, '\n')
-  if (eligible(file.byteLength, limit)) return text
-  if (!eligible(text.length, limit)) return
-  if (eligible(new TextEncoder().encode(text).byteLength, limit)) return text
-}
-
 function emptyIndex(policy: ProjectFilePolicy) {
   return {
     text: new Map<string, string>(),
@@ -251,6 +239,20 @@ export class ProjectFiles {
     if (!this.reading) this.timer = setTimeout(this.requestScan, fileRefreshMs)
   }
 
+  private sourceText(path: string, file: LoadedDocument) {
+    const limit = this.docs.adapter.maxAnalysisBytes
+    // Match the editor's first column in the mirror. Disk servers read their own source.
+    const source = this.workspace ? withoutByteOrderMark(file.text) : file.text
+    // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
+    if (!eligible(Math.ceil(source.length / 2), limit)) return
+    // Unicode separators may be literal data. Only the mirror controls how lone CR is read.
+    const mirroredSource = this.workspace && this.policy.isSource(path)
+    const text = source.replace(mirroredSource ? /\r\n?/g : /\r\n/g, '\n')
+    if (eligible(file.byteLength, limit)) return text
+    if (!eligible(text.length, limit)) return
+    if (eligible(new TextEncoder().encode(text).byteLength, limit)) return text
+  }
+
   async load() {
     if (this.stopped || this.reading) return
     clearTimeout(this.timer)
@@ -262,15 +264,10 @@ export class ProjectFiles {
       next.projection?.track(path)
       if (!(this.policy.include?.(path) ?? this.policy.isSource(path))) continue
       if (ticket !== this.scan) return
-      const mirroredSource = this.workspace !== undefined && this.policy.isSource(path)
       const file = await this.docs.workspace.read(path).catch(() => undefined)
       const present = isDocumentOnDisk(file)
       if (!present) next.unreadable = true
-      include(
-        next,
-        path,
-        present ? sourceText(file, this.docs.adapter.maxAnalysisBytes, mirroredSource) : undefined,
-      )
+      include(next, path, present ? this.sourceText(path, file) : undefined)
       if (performance.now() - start < scanSliceMs) continue
       await new Promise<void>((resolve) => setTimeout(resolve))
       start = performance.now()
