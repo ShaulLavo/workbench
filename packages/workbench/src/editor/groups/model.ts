@@ -176,7 +176,26 @@ function splitGroupWithTab(
   }
 }
 
-let generatedGroupSeq = 0
+function availableId(prefix: string, used: ReadonlySet<string>): string {
+  let sequence = 1
+  while (used.has(`${prefix}-${sequence}`)) sequence += 1
+  return `${prefix}-${sequence}`
+}
+
+function copyTabId(root: EditorGroupTreeNode, sourceId: TabId): TabId {
+  const used = new Set<TabId>()
+  for (const group of listGroupNodes(root)) {
+    for (const tab of group.tabs) used.add(tab.id)
+  }
+  return availableId(`${sourceId}-copy`, used)
+}
+
+// Groups and splits share panel keys in the parent split.
+function collectPanelIds(node: EditorGroupTreeNode, used: Set<string>): void {
+  used.add(node.id)
+  if (node.kind === 'group') return
+  for (const child of node.children) collectPanelIds(child.node, used)
+}
 
 /**
  * Pure immutable `TabPlacement` reducer supporting intra-group reorder, cross-group move/copy,
@@ -216,15 +235,19 @@ export function applyTabPlacement(
   const tabToPlace: EditorTabDescriptor = isCopy
     ? {
         ...source.tab,
-        id:
-          options?.createCopyTabId?.(source.tab) ??
-          `${source.tab.id}-copy-${(generatedGroupSeq += 1)}`,
+        id: options?.createCopyTabId?.(source.tab) ?? copyTabId(snapshot.root, source.tab.id),
       }
     : source.tab
 
   if (target.kind === 'edge') {
-    const newGroupId = options?.createGroupId?.() ?? `group-${(generatedGroupSeq += 1)}`
-    const splitId = options?.createSplitId?.() ?? `split-${(generatedGroupSeq += 1)}`
+    const group = options?.createGroupId?.()
+    const split = options?.createSplitId?.()
+    const used = new Set<string>()
+    collectPanelIds(snapshot.root, used)
+    if (split !== undefined) used.add(split)
+    const newGroupId = group ?? availableId('group', used)
+    used.add(newGroupId)
+    const splitId = split ?? availableId('split', used)
     const newGroup: EditorGroupNode = {
       kind: 'group',
       id: newGroupId,
