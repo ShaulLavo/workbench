@@ -341,6 +341,29 @@ test.each([false, true])(
   },
 )
 
+test.each([false, true])(
+  'references survive loading an unedited caller with a byte order mark (mirror=%s)',
+  async (mirror) => {
+    using f = await setup(mirror, '\uFEFF// c\nold()')
+    const uri = f.project.files.uri(other)
+    const call = { start: { line: 1, character: 0 }, end: { line: 1, character: 3 } }
+    const reply = { uri: f.project.files.uri(main), targets: [{ path: other, uri, range: call }] }
+    const hit = { ...declaration, path: other, line: 2, after: '()' }
+    expect(f.bindings.onOpenReferences!(reply)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([hit])
+    f.docs.retain(other)
+    const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+    expect(f.bindings.onOpenReferences!(reply)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([hit])
+
+    const view = createEditorBufferSession(draft.buffer)
+    view.setSelection(5, 8)
+    view.applyText('run')
+    expect(f.bindings.onOpenReferences!(reply)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([])
+  },
+)
+
 test('references drop a closed disk range even when the replacement has the same length', async () => {
   using f = await setup()
   f.docs.retain(other)

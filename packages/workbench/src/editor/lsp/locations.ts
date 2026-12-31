@@ -67,6 +67,11 @@ function referenceSnapshot(
     return snapshot
   }
   // A retained draft can outlive didClose. Only the indexed text reached the server.
-  if (snapshot.length !== indexed.length || snapshot.materializeFullText() !== indexed) return null
+  // The editor strips one leading byte order mark when it loads a file.
+  const text =
+    indexed.length === snapshot.length + 1 && indexed.startsWith('\uFEFF')
+      ? indexed.slice(1)
+      : indexed
+  if (snapshot.length !== text.length || snapshot.materializeFullText() !== text) return null
   return snapshot
 }
