@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -55,6 +54,7 @@ import {
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
+import { useTreeDraft } from './use-tree-draft'
 import { rowForAction, segmentPathAt, visibleDragSources } from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
@@ -269,37 +269,6 @@ function hasPendingInitialLazyLoads(
   return false
 }
 
-function ensureRenameDirectory(
-  model: FileTreeModel,
-  bound: BoundFileTreeAdapter,
-  dir: string,
-): Promise<void> | undefined {
-  if (model.index.getDirectoryLoadState(dir).status === 'loaded' && !bound.isDirectoryStale(dir)) {
-    return undefined
-  }
-  return bound.ensureDirectoryLoaded(dir, { force: true }).then(() => {
-    const load = model.index.getDirectoryLoadState(dir)
-    if (load.status === 'error') throw new Error(load.message)
-    if (load.status !== 'loaded' || bound.isDirectoryStale(dir)) {
-      throw new Error('The folder changed before rename')
-    }
-  })
-}
-
-function startModelCreate(model: FileTreeModel, parent: string, kind: 'file' | 'directory'): void {
-  if (!isTreePath(parent) || (parent !== '' && model.index.getKind(parent) !== 'directory')) return
-  if (model.getSnapshot().filter) model.setFilter('')
-  model.setDraft({ mode: 'create', kind, parent })
-}
-
-function startModelRename(model: FileTreeModel, path: string): void {
-  if (!model.index.hasPath(path)) return
-  if (model.getSnapshot().filter) model.setFilter('')
-  model.expandAllAncestors(path)
-  if (findModelRowIndex(model, path) < 0) return
-  model.setDraft({ mode: 'rename', path })
-}
-
 export function FileTreeView(props: FileTreeViewProps) {
   const workspaceId = props.adapter?.workspaceId
   const [scope, setScope] = useState({
@@ -397,10 +366,6 @@ function WorkspaceFileTreeView({
   const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmation | null>(null)
   const [deleteError, setDeleteError] = useState<string | undefined>()
   const [deleting, setDeleting] = useState(false)
-  const [pendingRename, setPendingRename] = useState<{
-    readonly path: string
-    readonly seq: number
-  } | null>(null)
   const [focusRequest, setFocusRequest] = useState<{
     readonly path: string
     readonly seq: number
@@ -488,63 +453,14 @@ function WorkspaceFileTreeView({
     return true
   }
 
-  const emitError = useEffectEvent((message: string, error: unknown) => {
-    onError?.(message, error)
-  })
-
-  useEffect(() => {
-    if (!pendingRename) return
-    const bound = boundRef.current
-    if (!adapter?.lazy || !bound) return
-    let cancelled = false
-    const { path, seq } = pendingRename
-    const dirs = [''].concat(ancestorsOf(path))
-    const runPendingRename = async (): Promise<void> => {
-      for (const dir of dirs) {
-        if (cancelled) return
-        const loading = ensureRenameDirectory(model, bound, dir)
-        if (loading) await loading
-      }
-      if (
-        cancelled ||
-        readOnlyRef.current ||
-        !adapter.writable.getSnapshot() ||
-        model.getSnapshot().draft !== undefined
-      ) {
-        return
-      }
-      if (model.index.hasPath(path)) startModelRename(model, path)
-      setPendingRename((current) => (current?.seq === seq ? null : current))
-    }
-    void runPendingRename().catch((error: unknown) => {
-      if (cancelled) return
-      emitError(`Unable to rename ${baseName(path)}`, error)
-      setPendingRename((current) => (current?.seq === seq ? null : current))
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [pendingRename, adapter, model])
-
-  function beginCreate(parent: string, kind: 'file' | 'directory'): void {
-    if (!writable) return
-    setPendingRename(null)
-    startModelCreate(model, parent, kind)
-  }
-
-  function beginRename(rawPath: string): void {
-    if (!writable) return
-    const path = normalizeTreePath(rawPath)
-    if (!path) return
-    if (adapter?.lazy) {
-      setPendingRename((prev) => ({ path, seq: (prev?.seq ?? 0) + 1 }))
-      return
-    }
-    if (model.index.hasPath(path)) {
-      setPendingRename(null)
-      startModelRename(model, path)
-    }
-  }
+  const { beginCreate, beginRename } = useTreeDraft(
+    model,
+    adapter,
+    boundRef,
+    isCurrentlyWritable,
+    readOnly,
+    onError,
+  )
 
   useImperativeHandle(ref, () => ({
     focus() {
@@ -582,24 +498,8 @@ function WorkspaceFileTreeView({
     clearFilter() {
       model.setFilter('')
     },
-    startCreate(parent, kind) {
-      if (!isCurrentlyWritable()) return
-      setPendingRename(null)
-      startModelCreate(model, parent, kind)
-    },
-    startRename(path) {
-      if (!isCurrentlyWritable()) return
-      const normalized = normalizeTreePath(path)
-      if (!normalized) return
-      if (adapter?.lazy) {
-        setPendingRename((prev) => ({ path: normalized, seq: (prev?.seq ?? 0) + 1 }))
-        return
-      }
-      if (model.index.hasPath(normalized)) {
-        setPendingRename(null)
-        startModelRename(model, normalized)
-      }
-    },
+    startCreate: beginCreate,
+    startRename: beginRename,
     collapseAll() {
       model.collapseAll()
     },
