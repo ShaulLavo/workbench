@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { createEditorBufferSession } from '@singapore-editor/core'
+import { arrayLspLineStarts, LspWorkspace } from '@singapore-editor/lsp'
 import { loadDocumentDraft } from '../utils/draft-store'
 import { references } from '../lsp/locations'
 import { documentUri, fixture } from './lsp-fixture'
@@ -43,7 +44,19 @@ test('typing sends no second full document until handoff and references use live
   expect(sends).not.toHaveBeenCalled()
   const uri = documentUri('main.ts')
   const range = { start: { line: 1, character: 15 }, end: { line: 1, character: 16 } }
-  expect(references(f.docs, f.files, [{ path: 'main.ts', uri, range }])).toEqual([
+  const target = { path: 'main.ts', uri, range }
+  const workspace = new LspWorkspace()
+  const { revision, segment } = entry.buffer.getDocumentSyncPoint()
+  const textSnapshot = entry.buffer.getTextSnapshot()
+  const { attachment } = workspace.openDocumentSnapshot({
+    uri,
+    languageId: 'typescript',
+    sourceRevision: revision,
+    sourceSegment: segment,
+    textSnapshot,
+    lineStarts: arrayLspLineStarts([0, textSnapshot.lineStart(1)]),
+  })
+  expect(references(f.docs, f.files, [target], workspace)).toEqual([
     {
       path: 'main.ts',
       line: 2,
@@ -57,6 +70,9 @@ test('typing sends no second full document until handoff and references use live
   f.files.flush('main.ts')
   expect(sends).toHaveBeenCalledTimes(1)
   expect(f.worker.values.get('/main.ts')).toBe('// 🪐\n  export const n = 1')
+  session.applyText(' ')
+  expect(references(f.docs, f.files, [target], workspace)).toEqual([])
+  workspace.closeDocument(attachment)
 })
 
 test('reconciliation keeps dirty text and discard adopts the competing disk version', async () => {

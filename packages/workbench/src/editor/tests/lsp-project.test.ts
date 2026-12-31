@@ -313,3 +313,42 @@ test('taking the disk version before detach restores a caller to the next rename
   expect(f.docs.exportText(other)).toBe('renamed(1)')
   expect(f.disk.get(other)).toBe('old(1)')
 })
+
+function openReferences(f: Awaited<ReturnType<typeof setup>>, character = 0) {
+  const uri = f.project.files.uri(main)
+  const call = { start: { line: 0, character }, end: { line: 0, character: character + 3 } }
+  return f.bindings.onOpenReferences!({
+    uri,
+    targets: [
+      { path: main, uri, range },
+      { path: other, uri: f.project.files.uri(other), range: call },
+    ],
+  })
+}
+
+const declaration = { path: main, line: 1, column: 1, before: '', match: 'old', after: '' }
+
+test.each([false, true])(
+  'references keep the declaration and only show a matching closed draft with mirror=%s',
+  async (mirror) => {
+    using f = await setup(mirror)
+    await closeDirtyCaller(f)
+    expect(openReferences(f, mirror ? 4 : 0)).toBe(true)
+    const caller = { ...declaration, path: other, column: 5, before: 'x + ', after: '()' }
+    expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith(
+      mirror ? [declaration, caller] : [declaration],
+    )
+  },
+)
+
+test('references drop a closed disk range even when the replacement has the same length', async () => {
+  using f = await setup()
+  f.docs.retain(other)
+  const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(0, 3)
+  view.applyText('run')
+  f.project.files.attachmentChanged(other)
+  expect(openReferences(f)).toBe(true)
+  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([declaration])
+})

@@ -71,7 +71,10 @@ export class LanguageProject<View> {
           return true
         },
         onOpenReferences: ({ targets }) => {
-          if (active()) this.host.showReferences(references(this.host.docs, this.files, targets))
+          if (!active()) return true
+          this.host.showReferences(
+            references(this.host.docs, this.files, targets, this.client?.workspace),
+          )
           return true
         },
         onApplyWorkspaceEdit: (request) => this.apply(view, request),
