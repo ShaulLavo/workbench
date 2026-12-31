@@ -48,12 +48,15 @@ export interface EditorTabBarProps {
   readonly testId?: string
 }
 
+const ESCAPE_KEY = 'Escape'
+
 interface TabDragState {
   readonly tabId: TabId
   readonly groupId: GroupId
   readonly startX: number
   readonly pointerId: number
   moved: boolean
+  cancelled: boolean
 }
 
 function parentDirectory(path: string): string {
@@ -216,9 +219,17 @@ export function EditorTabBar({
       suppressClickRef.current = false
     }
 
+    function handleKeyDown(event: globalThis.KeyboardEvent): void {
+      const state = dragRef.current
+      if (event.key !== ESCAPE_KEY || !state?.moved) return
+      // Keep the pointer until release so its trailing click is still suppressed.
+      state.cancelled = true
+      setDragVisual(null)
+    }
+
     function handlePointerMove(event: PointerEvent): void {
       const state = dragRef.current
-      if (!state || event.pointerId !== state.pointerId) return
+      if (!state || state.cancelled || event.pointerId !== state.pointerId) return
       if (state.groupId !== groupIdRef.current) return cancelDrag()
       const currentIndex = tabsRef.current.findIndex((tab) => tab.id === state.tabId)
       if (currentIndex < 0) return cancelDrag()
@@ -238,7 +249,7 @@ export function EditorTabBar({
       if (!isDrop || !didMove) return
       // Only suppress the synthetic click that immediately follows pointerup on the dragged tab.
       suppressTimerRef.current = setTimeout(clearSuppressedClick, 0)
-      if (state.groupId !== groupIdRef.current) return
+      if (state.cancelled || state.groupId !== groupIdRef.current) return
       const fromIndex = tabsRef.current.findIndex((tab) => tab.id === state.tabId)
       if (fromIndex < 0) return
       const slot = findDragSlotByTabId(internalStripRef.current, event.clientX, state.tabId)
@@ -246,11 +257,13 @@ export function EditorTabBar({
       reorderCallbackRef.current?.(state.groupId, fromIndex, slot, state.tabId)
     }
 
+    window.addEventListener('keydown', handleKeyDown, true)
     window.addEventListener('pointermove', handlePointerMove)
     window.addEventListener('pointerup', handlePointerEnd)
     window.addEventListener('pointercancel', handlePointerEnd)
     return () => {
       clearTimeout(suppressTimerRef.current)
+      window.removeEventListener('keydown', handleKeyDown, true)
       window.removeEventListener('pointermove', handlePointerMove)
       window.removeEventListener('pointerup', handlePointerEnd)
       window.removeEventListener('pointercancel', handlePointerEnd)
@@ -268,6 +281,7 @@ export function EditorTabBar({
       startX: event.clientX,
       pointerId: event.pointerId,
       moved: false,
+      cancelled: false,
     }
   }
 
