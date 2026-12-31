@@ -170,6 +170,46 @@ test.each([
   },
 )
 
+test('a new revision with the same text preserves undo and redo', async () => {
+  const { adapter, draft, saveDocument } = open(live)
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(live.text.length)
+  view.applyText('!')
+  await persistDocumentDraft(adapter, path)
+  expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, 'mine!', live.revision)
+
+  const next = { text: 'mine!', revision: 'new-mode', byteLength: 5, languageId: 'markdown' }
+  syncDocumentDraftFromDisk(adapter, path, next)
+  expect(draft.languageId).toBe('markdown')
+  expect(draft.revision).toBe(next.revision)
+  view.undo()
+  expect(view.materializeFullText()).toBe('mine')
+  expect(isDraftEntryDirty(draft)).toBe(true)
+  view.redo()
+  expect(isDraftEntryDirty(draft)).toBe(false)
+
+  view.setSelection(5)
+  view.applyText('?')
+  view.undo()
+  syncDocumentDraftFromDisk(adapter, path, { ...next, revision: 'another-mode' })
+  view.redo()
+  expect(view.materializeFullText()).toBe('mine!?')
+})
+
+test('undo stops at the text that a disk refresh confirmed', () => {
+  const { adapter, draft } = open({ text: '', byteLength: 0, revision: 'initial' })
+  const view = createEditorBufferSession(draft.buffer)
+  view.applyText('1')
+  const disk = { text: '1', byteLength: 1, revision: 'confirmed' }
+  expect(syncDocumentDraftFromDisk(adapter, path, disk)).toBe('marked-clean')
+  view.applyText('2')
+  view.undo()
+  expect(view.materializeFullText()).toBe('1')
+  expect(isDraftEntryDirty(draft)).toBe(false)
+  view.undo()
+  expect(view.materializeFullText()).toBe('')
+})
+
 test.each([true, false])(
   'Keep mine follows the latest read-only flag (%s) after Take theirs finds another revision',
   async (readOnly) => {
