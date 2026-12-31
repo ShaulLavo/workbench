@@ -387,6 +387,20 @@ test('a concurrent edit while rename checks disk stays dirty without an open pan
   expect(f.docs.dirty.getSnapshot().size).toBe(0)
 })
 
+test('a current code action reports why it cannot run without changing any draft', async () => {
+  using f = await setup()
+  const apply = (signal = f.request.signal) =>
+    f.bindings.onApplyWorkspaceEdit!({ ...f.request, signal, source: 'code-action', label: 'Fix' })
+  expect(await apply()).toMatchObject({ status: 'failed', message: /code actions/i })
+  expect(f.docs.exportText(main)).toBe('old')
+  expect(f.docs.exportText(other)).toBeUndefined()
+  expect(f.docs.snapshots()).toEqual([])
+  expect(f.host.showDrafts).not.toHaveBeenCalled()
+  expect(await apply(AbortSignal.abort())).toEqual({ status: 'cancelled' })
+  f.switchView()
+  expect(await apply()).toEqual({ status: 'cancelled' })
+})
+
 test('the initiating view, generation and connection must stay current through rename', async () => {
   using f = await setup()
   const apply = () => f.bindings.onApplyWorkspaceEdit!(f.request)

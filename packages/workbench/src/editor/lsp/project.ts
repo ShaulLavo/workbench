@@ -13,6 +13,7 @@ import type { ProjectFilePolicy } from './policy'
 import type { LanguageProjectHost, ProjectFileStore } from './project-host'
 
 const Rename = 'rename'
+const UnsupportedAction = 'unsupported-code-action'
 const ProjectChanged = 'The project changed. Check the source and try renaming again.'
 
 export interface LanguageProjectOptions<View> {
@@ -132,7 +133,16 @@ export class LanguageProject<View> {
     request: ApplyWorkspaceEditRequest,
   ): Promise<ApplyWorkspaceEditResult> {
     const { files, host, prompt } = this
-    if (this.disposed || request.source !== Rename) return { status: Status.Cancelled }
+    if (this.disposed || request.signal.aborted) return { status: Status.Cancelled }
+    if (request.source !== Rename) {
+      if (!this.client || host.activeView() !== view || !request.guard.isCurrent(request.originUri))
+        return { status: Status.Cancelled }
+      return {
+        status: Status.Failed,
+        code: UnsupportedAction,
+        message: 'This project does not support applying code actions.',
+      }
+    }
     const current = () =>
       prompt !== undefined &&
       this.prompt === prompt &&
