@@ -1,4 +1,6 @@
-import type { FileTreeModel, TreeEntryRow } from '../tree-model'
+import type { BoundFileTreeAdapter } from '../adapter-bridge'
+import { ancestorsOf } from '../paths'
+import type { FileTreeModel, TreeDraft, TreeEntryRow } from '../tree-model'
 
 export function segmentPathAt(target: EventTarget): string | undefined {
   return (target as Element).closest<HTMLElement>('[data-wb-drop-segment]')?.dataset.wbDropSegment
@@ -28,4 +30,55 @@ export function visibleDragSources(model: FileTreeModel, path: string): string[]
   const { selected, projection } = model.getSnapshot()
   if (!selected.has(path)) return [path]
   return Array.from(selected).filter((source) => projection.rowIndexByPath.has(source))
+}
+
+export const DraftMode = { create: 'create', rename: 'rename' } as const
+export const DIRECTORY = 'directory'
+const LOADED = 'loaded'
+const LOAD_ERROR = 'error'
+
+export function openTreeDraft(model: FileTreeModel, draft: TreeDraft): void {
+  if (
+    draft.mode === DraftMode.create &&
+    draft.parent &&
+    model.index.getKind(draft.parent) !== DIRECTORY
+  )
+    return
+  if (draft.mode === DraftMode.rename && !model.index.hasPath(draft.path)) return
+  if (model.getSnapshot().filter) model.setFilter('')
+  if (draft.mode === DraftMode.rename) {
+    model.expandAllAncestors(draft.path)
+    if (!model.getSnapshot().projection.rowIndexByPath.has(draft.path)) return
+  }
+  model.setDraft(draft)
+}
+
+export async function prepareLazyDraft(
+  model: FileTreeModel,
+  bound: BoundFileTreeAdapter,
+  draft: TreeDraft,
+  active: () => boolean,
+): Promise<void> {
+  const creating = draft.mode === DraftMode.create
+  const dirs = [''].concat(ancestorsOf(creating ? draft.parent : draft.path))
+  if (creating) dirs.push(draft.parent)
+  const ready = (dir: string) =>
+    model.index.getDirectoryLoadState(dir).status === LOADED && !bound.isDirectoryStale(dir)
+  for (const dir of dirs) {
+    if (!active()) return
+    // A search result can name a directory that no longer exists. Only its parent can confirm it.
+    if (creating && dir && model.index.getConfirmedKind(dir) !== DIRECTORY) {
+      throw new Error(`Folder no longer available: ${dir}`)
+    }
+    if (ready(dir)) continue
+    await bound.ensureDirectoryLoaded(dir, { force: true })
+    if (!active()) return
+    const load = model.index.getDirectoryLoadState(dir)
+    if (load.status === LOAD_ERROR) throw new Error(load.message)
+    if (!ready(dir)) throw new Error(`The folder changed before ${draft.mode}`)
+  }
+  if (creating && (!dirs.every(ready) || model.index.getKind(draft.parent) !== DIRECTORY)) {
+    throw new Error('The folder changed before creation')
+  }
+  openTreeDraft(model, draft)
 }

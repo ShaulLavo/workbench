@@ -7,7 +7,7 @@
     },
     {
       "key": "wide-component packages/workbench/src/tree/react/file-tree-view.tsx#WorkspaceFileTreeView",
-      "allowance": 21,
+      "allowance": 19,
       "reason": "Pre-existing file-tree view coordinating selection, rename, upload, drag/drop, and keyboard state; shrink as sub-hooks are extracted."
     },
     {
@@ -67,7 +67,7 @@
     },
     {
       "key": "scattered-string-domain packages/workbench::error",
-      "allowance": 20,
+      "allowance": 19,
       "reason": "Existing comparisons of \"error\" across modules predate the shared string-domain check."
     },
     {
@@ -217,8 +217,8 @@
     },
     {
       "key": "component-files packages/workbench/src/tree/react/file-tree-view.tsx",
-      "allowance": 12,
-      "reason": "The tree view still defines batch, rename, keyboard and lazy directory helpers."
+      "allowance": 9,
+      "reason": "The tree view still defines batch, keyboard and lazy directory helpers."
     },
     {
       "key": "component-files packages/workbench/src/tree/react/tree-row.tsx",
