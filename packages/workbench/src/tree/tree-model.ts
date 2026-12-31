@@ -1,4 +1,5 @@
 import type {
+  DirectoryLoadState,
   EntryKind,
   FileTreeGitState,
   FileTreeSourceAdapter,
@@ -16,6 +17,7 @@ import {
   normalizeLazyOperations,
   FileTreeIndex,
   prepareFileTreeInput,
+  takeChangedListings,
   treeMutationItems,
   type PatchApplyResult,
   type PreparedFileTreeInput,
@@ -1025,13 +1027,29 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     return path === '' || Boolean(this.getEntryKind(path) ?? this.index.getConfirmedKind(path))
   }
 
-  private reconcilePathState(): void {
+  private missingFromListing(path: string, listings: WeakSet<DirectoryLoadState>): boolean {
+    if (this.index.getConfirmedKind(path) || this.index.hasPath(path)) return false
+    let child = path
+    while (child) {
+      const parent = parentOf(child)
+      if (listings.has(this.index.getDirectoryLoadState(parent))) {
+        return this.index.getConfirmedKind(child) !== 'directory'
+      }
+      child = parent
+    }
+    return false
+  }
+
+  private reconcilePathState(listings?: WeakSet<DirectoryLoadState>): void {
     const pendingSources = moveSources(
       this.index.getPendingOptimistic().flatMap((entry) => entry.items.slice(entry.confirmedCount)),
     )
-    this.rebasePathState((path) =>
-      this.hasPathStateTarget(path) || containsPath(pendingSources, path) ? path : undefined,
-    )
+    this.rebasePathState((path) => {
+      const missing = listings
+        ? this.missingFromListing(path, listings)
+        : !this.hasPathStateTarget(path)
+      return missing && !containsPath(pendingSources, path) ? undefined : path
+    })
   }
 
   replacePreparedInput(prepared: PreparedFileTreeInput): void {
@@ -1116,6 +1134,8 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   notifyIndexChange(): void {
+    const listings = takeChangedListings(this.index)
+    if (listings) this.reconcilePathState(listings)
     this.emit()
   }
 }

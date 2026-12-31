@@ -244,6 +244,80 @@ describe('@shaulavo/workbench-tree engine', () => {
     expect(index.entryCount).toBe(1)
   })
 
+  it('retires only missing children after a lazy reset and forgets the old range anchor', async () => {
+    const fixture = createLazyFilterInvalidationFixture([])
+    const model = new FileTreeModel()
+    const bound = bindFileSystemAdapter(model, fixture.adapter)
+    model.setSelectedPaths(['closed/deep.ts', 'open.ts'], { focusedPath: 'open.ts' })
+    model.setDraft({ mode: 'rename', path: 'open.ts' })
+    const before = model.getSnapshot()
+    const closed = { name: 'closed', kind: 'directory' } as const
+    fixture.setRootState({ status: 'loaded', entries: [closed] })
+    fixture.emitInvalidation({ reset: true, directories: [], operations: [] })
+    expect(model.getSnapshot().draft).toBe(before.draft)
+    await bound.ensureDirectoryLoaded('')
+    expect(model.getSelectedPaths()).toEqual(['closed/deep.ts'])
+    expect(model.getSnapshot().focusedPath).toBeUndefined()
+    expect(model.getSnapshot().draft).toBeUndefined()
+    expect(Array.from(before.selected)).toEqual(['closed/deep.ts', 'open.ts'])
+
+    fixture.setRootState({ status: 'loaded', entries: [closed, { name: 'open.ts', kind: 'file' }] })
+    await bound.ensureDirectoryLoaded('', { force: true })
+    model.select('closed', 'range')
+    expect(model.getSelectedPaths()).toEqual(['closed'])
+    bound.dispose()
+  })
+
+  it('keeps a pending lazy move source but retires a missing sibling during the same refresh', async () => {
+    const fixture = createLazyFilterInvalidationFixture(['open.ts', 'closed/deep.ts'])
+    const model = new FileTreeModel()
+    const bound = bindFileSystemAdapter(model, fixture.adapter)
+    model.setFilter('ts')
+    await Promise.resolve()
+    model.setSelectedPaths(['closed/deep.ts', 'open.ts'], { focusedPath: 'open.ts' })
+    model.setDraft({ mode: 'rename', path: 'closed/deep.ts' })
+    const move = { from: 'open.ts', to: 'renamed.ts', entryKind: 'file' } as const
+    const edits = [{ kind: 'move', moves: [move] }] as const
+    const operationId = model.beginOptimistic(edits)
+
+    fixture.setRootState({ status: 'loaded', entries: [] })
+    await bound.ensureDirectoryLoaded('', { force: true })
+    expect(model.getSelectedPaths()).toEqual(['open.ts'])
+    expect(model.getSnapshot().focusedPath).toBe('open.ts')
+    expect(model.getSnapshot().draft).toBeUndefined()
+
+    fixture.setRootState({ status: 'loaded', entries: [{ name: move.to, kind: 'file' }] })
+    fixture.emitInvalidation({
+      reset: false,
+      directories: [''],
+      operations: [{ kind: 'move', from: move.from, to: move.to }],
+      operationId,
+    })
+    await bound.ensureDirectoryLoaded('')
+    model.finishOptimistic(operationId, edits, true)
+    expect(model.getSelectedPaths()).toEqual([move.to])
+    expect(model.getSnapshot().focusedPath).toBe(move.to)
+    bound.dispose()
+  })
+
+  it('keeps a collapsed selection through a lazy reset until its own listing confirms absence', () => {
+    const model = new FileTreeModel({ paths: ['closed/old.ts', 'other.ts'] })
+    model.select('closed/old.ts')
+    model.applyLazyInvalidation({ reset: true, directories: [], operations: [] }, undefined)
+    model.index.setLazyDirectoryState('', {
+      status: 'loaded',
+      entries: [{ name: 'closed', kind: 'directory' }],
+    })
+    model.notifyIndexChange()
+    expect(model.index.hasPath('closed/old.ts')).toBe(false)
+    expect(model.getSelectedPaths()).toEqual(['closed/old.ts'])
+
+    model.index.setLazyDirectoryState('closed', { status: 'loaded', entries: [] })
+    model.notifyIndexChange()
+    expect(model.getSelectedPaths()).toEqual([])
+    expect(model.getSnapshot().focusedPath).toBeUndefined()
+  })
+
   it('keeps a failed lazy reload stale and ignores any result from an invalidated generation', async () => {
     const root = createSubscribable<DirectoryLoadState>({
       status: 'loaded',
@@ -276,6 +350,8 @@ describe('@shaulavo/workbench-tree engine', () => {
       },
     })
     expect(model.index.hasPath('folder/old.ts')).toBe(true)
+    model.select('folder/old.ts')
+    model.setDraft({ mode: 'rename', path: 'folder/old.ts' })
     const event = { directories: ['folder'], operations: [], reset: false }
     invalidate(event)
     const pending = bound.ensureDirectoryLoaded('folder')
@@ -286,6 +362,9 @@ describe('@shaulavo/workbench-tree engine', () => {
     expect(model.index.hasPath('folder/obsolete.ts')).toBe(false)
     second.reject(new Error('offline'))
     await pending
+    expect(model.getSelectedPaths()).toEqual(['folder/old.ts'])
+    expect(model.getSnapshot().focusedPath).toBe('folder/old.ts')
+    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'folder/old.ts' })
     expect(bound.isDirectoryStale('folder')).toBe(true)
     expect(model.index.getDirectoryLoadState('folder')).toEqual({
       status: 'error',
@@ -295,6 +374,9 @@ describe('@shaulavo/workbench-tree engine', () => {
     await bound.ensureDirectoryLoaded('folder', { force: true })
     expect(bound.isDirectoryStale('folder')).toBe(false)
     expect(model.index.hasPath('folder/current.ts')).toBe(true)
+    expect(model.getSelectedPaths()).toEqual([])
+    expect(model.getSnapshot().focusedPath).toBeUndefined()
+    expect(model.getSnapshot().draft).toBeUndefined()
     bound.dispose()
   })
 
