@@ -29,6 +29,7 @@ const empty = { text: '', revision: 'original', byteLength: 0 }
 
 function workspace() {
   const adapter = {
+    onDocumentReloaded: vi.fn(),
     getConflict: () => createSubscribable<DocumentConflict | undefined>(undefined),
     loadDocument: vi.fn<EditorDocumentAdapter['loadDocument']>(async () => undefined),
     saveDocument: vi.fn<EditorDocumentAdapter['saveDocument']>(async () => ({
@@ -161,4 +162,52 @@ test('confirming a previously missing draft clears the move error for subscriber
   expect(draft.error).toBeUndefined()
   expect(await persistDocumentDraft(adapter, target)).toEqual({ status: 'saved' })
   expect(adapter.saveDocument).toHaveBeenCalledExactlyOnceWith(target, 'mine', undefined)
+})
+
+function conflictedSource() {
+  const adapter = workspace()
+  const draft = seedDocumentDraft(adapter, source, empty)
+  onTestFinished(subscribeDocumentDraft(adapter, source, () => {}))
+  createEditorBufferSession(draft.buffer).applyText('mine')
+  const disk = { text: 'theirs', revision: 'changed', byteLength: 6 }
+  expect(syncDocumentDraftFromDisk(adapter, source, disk)).toBe('conflict')
+  const take = () => resolveDocumentConflict(adapter, source, draft.conflict!, 'take-theirs')
+  return { adapter, draft, disk, take }
+}
+
+test('a move cannot overtake the pending disk read for Take theirs', async () => {
+  const { adapter, draft, disk, take } = conflictedSource()
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<LoadedDocument>()
+  adapter.loadDocument.mockImplementationOnce(() => {
+    started.resolve()
+    return finish.promise
+  })
+  const reload = take()
+  await started.promise
+  const moving = move(adapter, { kind: 'error', message: 'read failed' })
+  // A disjoint operation can finish while the move waits for the read.
+  const other = await lockDocumentPaths(adapter, ['other.txt'])
+  other.release()
+  finish.resolve(disk)
+  await Promise.all([moving, reload])
+  expect(adapter.onDocumentReloaded).toHaveBeenCalledExactlyOnceWith(source)
+  expect(draft.documentId).toBe(target)
+  expect(draft.needsReconciliation).toBe(true)
+  expect(draft.error?.message).toBe('read failed')
+})
+
+test('Take theirs queued behind a move skips the old conflict', async () => {
+  const { adapter, draft, disk, take } = conflictedSource()
+  adapter.loadDocument.mockResolvedValue(disk)
+  const lock = await lockDocumentPaths(adapter, [source, target])
+  const reload = take()
+  await Promise.resolve()
+  lock.commitRename(source, target)
+  lock.release()
+  expect(await reload).toEqual({ status: 'skipped' })
+  expect(adapter.loadDocument).not.toHaveBeenCalled()
+  expect(adapter.onDocumentReloaded).not.toHaveBeenCalled()
+  expect(draft.buffer.materializeFullText()).toBe('mine')
+  expect(draft.documentId).toBe(target)
 })

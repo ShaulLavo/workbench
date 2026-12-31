@@ -1283,13 +1283,17 @@ export function persistDocumentDraft(
 
 async function takeDiskVersion(
   store: AdapterDraftStore,
+  documentId: DocumentId,
   adapter: EditorDocumentAdapter,
   entry: DocumentDraftEntry,
   conflict: DocumentConflict,
   bufferRevision: number,
 ): Promise<DraftOperationResult> {
-  const disk = await adapter.loadDocument(entry.documentId)
-  if (entry.discarded || entry.conflict !== conflict) return skippedResult
+  const current = () =>
+    !entry.discarded && entry.conflict === conflict && store.entries.get(documentId) === entry
+  if (!current()) return skippedResult
+  const disk = await adapter.loadDocument(documentId)
+  if (!current()) return skippedResult
   if (disk?.revision !== conflict.diskRevision) {
     return recordConflict(entry, {
       written: false,
@@ -1342,7 +1346,11 @@ export function resolveDocumentConflict(
           entry.hasBuffer,
       })
     }
-    return takeDiskVersion(store, adapter, entry, conflict, bufferRevision)
+    return runTrackedOp(
+      store,
+      () => documentId,
+      () => takeDiskVersion(store, documentId, adapter, entry, conflict, bufferRevision),
+    )
   })
 }
 
@@ -1525,7 +1533,7 @@ export interface LockDocumentPathsOptions {
 }
 
 /**
- * Acquires an exclusive prefix lock over `roots`, serializing overlapping moves, saves, Keep Mine,
+ * Acquires an exclusive prefix lock over `roots`, serializing overlapping moves, saves, conflict decisions,
  * and document loads. Queued saves and Keep Mine operations follow renamed entries dynamically.
  */
 export async function lockDocumentPaths(
