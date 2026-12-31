@@ -59,6 +59,14 @@ for (const host of HARNESS_HOSTS) {
     const ignoredRow = page.getByTestId('wb-tree-row-node_modules')
     await expect(ignoredRow).toHaveAttribute('data-ignored', 'true')
 
+    // The first Right opens only the outer folder of this compact row.
+    await ignoredRow.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByTestId('wb-tree-row-node_modules/example-pkg')).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(ignoredRow).toBeFocused()
+    await expect(ignoredRow).toHaveAttribute('aria-expanded', 'false')
+
     // Contiguous multi-select pill edges via Shift-click.
     const claudeRow = page.getByTestId('wb-tree-row-CLAUDE.md')
     const licenseRow = page.getByTestId('wb-tree-row-LICENSE')

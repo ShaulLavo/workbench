@@ -25,6 +25,7 @@ import {
   topLevelPaths,
   validateEntryName,
   type TreeEntryRow,
+  type TreeNavigationKey,
 } from '../index'
 import { createSubscribable } from '../../core/subscribable'
 import { createTestFileSystemAdapter } from './fixtures'
@@ -1433,6 +1434,19 @@ describe('@shaulavo/workbench-tree engine', () => {
     expect(loadCalls).toContainEqual({ dir: 'docs', force: true })
     expect(model.index.hasPath('docs/fresh.md')).toBe(true)
     bound.dispose()
+  })
+
+  it('collapses a compact chain after opening just its first folder', () => {
+    const model = new FileTreeModel({ paths: ['src/deep/file.ts'] })
+    const navigate = (key: TreeNavigationKey) =>
+      navigateTree(model.getSnapshot().projection, 'src', key)
+
+    expect(navigate('ArrowRight')).toEqual({ expand: 'src' })
+    model.setExpanded('src', true)
+    expect(navigate('ArrowRight')).toEqual({ expand: 'src/deep' })
+    expect(navigate('ArrowLeft')).toEqual({ collapse: 'src', focus: 'src' })
+    model.setExpanded('src', false)
+    expect(navigate('ArrowLeft')).toEqual({})
   })
 
   it('transfers focus to the root segment when collapsing an expanded compacted folder chain', () => {

@@ -532,13 +532,13 @@ export function navigateTree(
     const next = entries[index + 1]
     return next && next.depth > row.depth ? { focus: next.path } : {}
   }
-  if (row.kind === 'directory' && row.expanded) {
-    const collapsePath = row.segments?.[0]?.path ?? row.path
-    return collapsePath !== row.path
-      ? { collapse: collapsePath, focus: collapsePath }
-      : { collapse: collapsePath }
+  // A compact chain starts at an open folder even when its last segment is closed.
+  const first = row.segments?.[0]?.path ?? row.path
+  if (row.kind === 'directory') {
+    if (first !== row.path) return { collapse: first, focus: first }
+    if (row.expanded) return { collapse: first }
   }
-  const parent = row.ancestorPaths.at(-1) ?? parentOf(row.segments?.[0]?.path ?? row.path)
+  const parent = row.ancestorPaths.at(-1) ?? parentOf(first)
   return parent === '' ? {} : { focus: parent }
 }
 
