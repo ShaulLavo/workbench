@@ -37,6 +37,13 @@ export const DIRECTORY = 'directory'
 const LOADED = 'loaded'
 const LOAD_ERROR = 'error'
 
+/** Drops a name field that a filter or a closed folder hides, so it cannot block the next one. */
+export function clearHiddenDraft(model: FileTreeModel): void {
+  const { draft, projection } = model.getSnapshot()
+  if (draft && projection.draftRowIndex < 0 && projection.editingRowIndex < 0)
+    model.setDraft(undefined)
+}
+
 export function openTreeDraft(model: FileTreeModel, draft: TreeDraft): void {
   if (
     draft.mode === DraftMode.create &&
