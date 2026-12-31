@@ -364,6 +364,20 @@ test.each([false, true])(
   },
 )
 
+test('first-line mirror references agree with the editor after stripping a byte order mark', async () => {
+  const caller = 'import { old } from "./main"\nold()\n'
+  using f = await setup(true, '\uFEFF' + caller)
+  const mirrored = f.worker.values.get('/src/' + other)!
+  f.docs.retain(other)
+  await loadDocumentDraft(f.docs.adapter, other)
+  expect(openReferences(f, mirrored.indexOf('old'))).toBe(true)
+  expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([
+    declaration,
+    { ...declaration, path: other, column: 10, before: 'import { ', after: ' } from "./main"' },
+  ])
+  expect(mirrored).toBe(caller)
+})
+
 test('references drop a closed disk range even when the replacement has the same length', async () => {
   using f = await setup()
   f.docs.retain(other)
