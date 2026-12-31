@@ -52,7 +52,15 @@ import {
   type TreeEntryRow,
   type TreeNavigationKey,
 } from '../tree-model'
-import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
+import {
+  ancestorsOf,
+  baseName,
+  isSameOrInside,
+  isTreePath,
+  joinPath,
+  normalizeTreePath,
+  parentOf,
+} from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
 import { visibleDragSources } from './utils'
@@ -776,8 +784,8 @@ function WorkspaceFileTreeView({
       return
     }
     if (onRename) {
-      const doc = scrollerRef.current?.ownerDocument
-      const previousFocus = doc?.activeElement
+      const scroller = scrollerRef.current
+      const previousFocus = scroller?.ownerDocument.activeElement
       const previousPath = model.getSnapshot().focusedPath
       let target = toPath
       try {
@@ -790,9 +798,13 @@ function WorkspaceFileTreeView({
       // moving focus blurs and submits a newer edit.
       const canFocus = () => {
         const { draft, focusedPath } = model.getSnapshot()
-        if (draft || !doc) return false
-        if (focusedPath && focusedPath !== previousPath && focusedPath !== target) return false
-        return doc.activeElement === doc.body || doc.activeElement === previousFocus
+        if (draft || !scroller) return false
+        const { activeElement, body } = scroller.ownerDocument
+        if (activeElement?.matches('[data-wb-tree-row]') && scroller.contains(activeElement))
+          return activeElement.getAttribute('data-path') === fromPath
+        if (activeElement !== body && activeElement !== previousFocus) return false
+        // Moving a folder also rebases its focused descendant.
+        return !focusedPath || focusedPath === previousPath || isSameOrInside(focusedPath, target)
       }
       if (canFocus()) requestRowFocus(target, { canFocus })
       return

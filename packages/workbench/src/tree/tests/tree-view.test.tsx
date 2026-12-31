@@ -277,6 +277,10 @@ function editTreeName(host: HTMLElement, path: string, name: string): HTMLInputE
   act(() => {
     row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
   })
+  return fillTreeName(host, name)
+}
+
+function fillTreeName(host: HTMLElement, name: string): HTMLInputElement {
   const input = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')!
   act(() => {
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
@@ -409,6 +413,53 @@ describe('@shaulavo/workbench-tree React view', () => {
       expect(model.getSnapshot().focusedPath).toBe('b.txt')
     },
   )
+
+  it.each([false, true])(
+    'restores focus when the renamed folder contains the focused path (acknowledged first: %s)',
+    async (early) => {
+      const model = new FileTreeModel({ paths: ['dir/f.txt'], initialExpanded: ['dir'] })
+      const ref = createRef<FileTreeViewHandle>()
+      const reply = Promise.withResolvers<void>()
+      const host = mount(<FileTreeView model={model} ref={ref} onRename={() => reply.promise} />)
+      act(() => {
+        ref.current!.focusPath('dir/f.txt')
+      })
+      act(() => ref.current!.startRename('dir'))
+      const input = fillTreeName(host, 'new')
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(model.getSnapshot().focusedPath).toBe('dir/f.txt')
+      if (early) await act(async () => reply.resolve())
+      act(() => {
+        model.applyPatch({
+          kind: 'move',
+          baseRevision: 0,
+          nextRevision: 1,
+          moves: [{ from: 'dir', to: 'new', entryKind: 'directory' }],
+        })
+      })
+      if (!early) await act(async () => reply.resolve())
+      expect(document.activeElement?.getAttribute('data-path')).toBe('new')
+      expect(model.getSnapshot().focusedPath).toBe('new')
+    },
+  )
+
+  it('follows a refocused source row when a host acknowledges before replacing the list', async () => {
+    const model = new FileTreeModel({ paths: ['a.txt', 'c.txt'] })
+    const reply = Promise.withResolvers<void>()
+    const host = mount(<FileTreeView model={model} onRename={() => reply.promise} />)
+    const input = editTreeName(host, 'a.txt', 'b.txt')
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    const source = host.querySelector<HTMLElement>('[data-path="a.txt"]')!
+    act(() => source.focus())
+    await act(async () => reply.resolve())
+    expect(document.activeElement).toBe(source)
+    act(() => model.replacePreparedInput(prepareFileTreeInput(['b.txt', 'c.txt'])))
+    expect(document.activeElement?.getAttribute('data-path')).toBe('b.txt')
+  })
 
   it.each(['published', 'refused', 'acknowledged before publication'])(
     'keeps a newer draft after a delegated rename is %s',
