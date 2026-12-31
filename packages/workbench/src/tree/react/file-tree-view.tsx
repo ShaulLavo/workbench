@@ -55,7 +55,7 @@ import {
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
-import { visibleDragSources } from './utils'
+import { rowForAction, segmentPathAt, visibleDragSources } from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
 const HOVER_OPEN_MS = 600
@@ -367,6 +367,7 @@ function WorkspaceFileTreeView({
   const filterRef = useRef<FilterFieldHandle | null>(null)
   const hoverOpenTimerRef = useRef<number | undefined>(undefined)
   const hoverOpenDirRef = useRef<string | undefined>(undefined)
+  const pressedSegmentRef = useRef<string | undefined>(undefined)
   const draggingPathsRef = useRef<readonly string[]>([])
   const touchSuppressClickUntilRef = useRef(0)
   const touchDragRef = useRef<{
@@ -1066,7 +1067,7 @@ function WorkspaceFileTreeView({
     if ((event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) && focusedRow) {
       event.preventDefault()
       const anchor = targetEl?.closest<HTMLElement>('[data-wb-tree-row]')
-      if (anchor) openMenuFor(focusedRow, anchor)
+      if (anchor) openMenuFor(rowForAction(focusedRow, state.focusedPath), anchor)
       return
     }
     if (isFilterSeedKey(event)) {
@@ -1085,7 +1086,7 @@ function WorkspaceFileTreeView({
     const scroller = scrollerRef.current
     const hit = scroller?.ownerDocument.elementFromPoint?.(clientX, clientY)
     if (!scroller || !hit || hit.closest('[data-wb-tree-scroller]') !== scroller) return null
-    const segmentPath = hit.closest<HTMLElement>('[data-wb-drop-segment]')?.dataset.wbDropSegment
+    const segmentPath = segmentPathAt(hit)
     const row = hit.closest<HTMLElement>('[data-wb-tree-row]')
     const kind = row?.dataset.kind === 'directory' ? 'directory' : 'file'
     const directory = segmentPath ?? targetDirectory(row?.dataset.path, kind)
@@ -1104,13 +1105,15 @@ function WorkspaceFileTreeView({
 
   function handleRowDragStart(row: TreeEntryRow, event: DragEvent<HTMLElement>): void {
     if (!isCurrentlyWritable()) return
-    const paths = visibleDragSources(model, row.path)
+    const source = rowForAction(row, segmentPathAt(event.target) ?? pressedSegmentRef.current)
+    pressedSegmentRef.current = undefined
+    const paths = visibleDragSources(model, source.path)
     if (canDrag && !canDrag(paths)) {
       event.preventDefault()
       return
     }
     draggingPathsRef.current = topLevelPaths(paths)
-    setDragOwner(row.path)
+    setDragOwner(source.path)
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData(TREE_DRAG_MIME, JSON.stringify(paths))
   }
@@ -1179,15 +1182,22 @@ function WorkspaceFileTreeView({
     clearDragState()
   }
 
-  function handleTouchPointerDown(row: TreeEntryRow, event: PointerEvent<HTMLElement>): void {
-    if (!isCurrentlyWritable() || event.pointerType !== 'touch' || touchDragRef.current) return
+  function handleRowPointerDown(row: TreeEntryRow, event: PointerEvent<HTMLElement>): void {
+    if (!isCurrentlyWritable() || touchDragRef.current) return
+    const segmentPath = row.segments && segmentPathAt(event.target)
+    if (event.pointerType !== 'touch') {
+      // The browser retargets dragstart to the draggable row.
+      pressedSegmentRef.current = segmentPath
+      return
+    }
+    const source = rowForAction(row, segmentPath)
     const el = event.currentTarget
     el.setAttribute('draggable', 'false')
     const pointerId = event.pointerId
     const timer = window.setTimeout(() => {
       const current = touchDragRef.current
       if (!current || current.pointerId !== pointerId) return
-      const sources = visibleDragSources(model, row.path)
+      const sources = visibleDragSources(model, source.path)
       if (canDrag && !canDrag(sources)) {
         current.timer = undefined
         return
@@ -1195,7 +1205,7 @@ function WorkspaceFileTreeView({
       current.timer = undefined
       current.active = true
       current.sources = topLevelPaths(sources)
-      setDragOwner(row.path)
+      setDragOwner(source.path)
       setTouchDragging(true)
       setTouchDragY(current.startY)
       if (typeof el.setPointerCapture === 'function') {
@@ -1240,6 +1250,7 @@ function WorkspaceFileTreeView({
   }
 
   function handleTouchPointerUp(event: PointerEvent<HTMLElement>): void {
+    pressedSegmentRef.current = undefined
     const active = touchDragRef.current
     if (!active || event.pointerId !== active.pointerId) return
     if (active.timer !== undefined) window.clearTimeout(active.timer)
@@ -1264,6 +1275,7 @@ function WorkspaceFileTreeView({
   }
 
   function handleTouchPointerCancel(event: PointerEvent<HTMLElement>): void {
+    pressedSegmentRef.current = undefined
     const active = touchDragRef.current
     if (!active || event.pointerId !== active.pointerId) return
     if (active.timer !== undefined) window.clearTimeout(active.timer)
@@ -1512,7 +1524,8 @@ function WorkspaceFileTreeView({
               }
               onToggleDirectory={toggleDirectory}
               onSegmentClick={handleSegmentClick}
-              onContextMenu={(targetRow, event) => {
+              onContextMenu={(entry, event) => {
+                const targetRow = rowForAction(entry, segmentPathAt(event.target))
                 if (!state.selected.has(targetRow.path)) {
                   model.select(targetRow.path, 'replace', 'pointer')
                 }
@@ -1528,7 +1541,7 @@ function WorkspaceFileTreeView({
               onRowDragOver={handleRowDragOver}
               onRowDrop={handleRowDrop}
               onRowDragEnd={handleDragEnd}
-              onTouchPointerDown={handleTouchPointerDown}
+              onTouchPointerDown={handleRowPointerDown}
               onTouchPointerMove={handleTouchPointerMove}
               onTouchPointerUp={handleTouchPointerUp}
               onTouchPointerCancel={handleTouchPointerCancel}

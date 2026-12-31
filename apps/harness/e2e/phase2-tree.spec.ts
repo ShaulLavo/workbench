@@ -119,6 +119,17 @@ for (const host of HARNESS_HOSTS) {
   })
 }
 
+test('drags the compact ancestor even when its child is selected', async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), 'Uses native drag and drop')
+  const errors = await openHarness(page, '/')
+  await page.getByTestId('wb-tree-segment-src/features/editor').click()
+  const source = page.getByTestId('wb-tree-segment-src/features')
+  await source.dragTo(page.getByTestId('wb-tree-row-docs'))
+  await expect(page.getByTestId('wb-tree-row-docs/features/editor')).toBeVisible()
+  await expect(page.getByTestId('wb-tree-row-docs/editor')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 test('replaces the workspace before its first indexed snapshot arrives', async ({
   page,
 }, testInfo) => {
