@@ -475,6 +475,19 @@ function promoteDetachedMissingDraft(
   return 'missing'
 }
 
+function matchesDiskText(snapshot: DocumentTextSnapshot, raw: string): boolean {
+  // Each line break can account for at most one extra CR on disk.
+  const extra = raw.length - snapshot.length
+  if (extra < 0 || extra >= snapshot.lineCount) return false
+  const text = normalizeLineEndings(raw)
+  if (text.length !== snapshot.length) return false
+  let matches = true
+  snapshot.forEachTextChunk((chunk, start) => {
+    matches &&= text.startsWith(chunk, start)
+  })
+  return matches
+}
+
 /**
  * Reconciles an open draft with the latest disk state observed outside the editor (for example,
  * a shell write or deletion). Clean drafts reload silently. Matching text marks a dirty draft
@@ -539,9 +552,7 @@ export function syncDocumentDraftFromDisk(
     entry.durabilityWarning !== undefined && entry.diskBaselineText === disk.text
   const matchesDisk =
     matchesVolatileBase ||
-    (entry.hasBuffer &&
-      (dirty || entry.diskBaselineText === disk.text) &&
-      entry.buffer.materializeFullText() === normalizeLineEndings(disk.text))
+    (entry.hasBuffer && matchesDiskText(entry.buffer.getTextSnapshot(), disk.text))
   if (!dirty && !matchesDisk) {
     replaceBufferFromDisk(entry, disk)
     entry.conflict = undefined

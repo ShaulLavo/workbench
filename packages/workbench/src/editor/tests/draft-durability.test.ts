@@ -200,6 +200,64 @@ test('a new revision with the same text preserves undo and redo', async () => {
   expect(view.materializeFullText()).toBe('mine!?')
 })
 
+async function savedWithHistory() {
+  const state = open({ text: '猫\n', revision: 'initial', byteLength: 4 })
+  const view = createEditorBufferSession(state.draft.buffer)
+  view.setSelection(2)
+  view.applyText('😀')
+  expect(await persistDocumentDraft(state.adapter, path)).toEqual({ status: 'saved' })
+  view.applyText('?')
+  view.undo()
+  expect(isDraftEntryDirty(state.draft)).toBe(false)
+  return { ...state, view }
+}
+
+test.each([
+  { change: 'recreation', missing: true, text: '猫\n😀', byteLength: 8 },
+  { change: 'a switch to CRLF', missing: false, text: '猫\r\n😀', byteLength: 9 },
+])('keeps undo and redo across $change with the same editor text', async (change) => {
+  const { adapter, draft, view } = await savedWithHistory()
+  if (change.missing) {
+    expect(syncDocumentDraftFromDisk(adapter, path, undefined)).toBe('missing')
+    expect(draft.diskBaselineText).toBeUndefined()
+  }
+  const disk = { text: change.text, byteLength: change.byteLength, revision: 'new', readOnly: true }
+  const materialize = vi.spyOn(draft.buffer, 'materializeFullText')
+  expect(syncDocumentDraftFromDisk(adapter, path, disk)).toBe('unchanged')
+  expect(materialize).not.toHaveBeenCalled()
+  expect(draft.missing).toBe(false)
+  expect(draft.byteLength).toBe(8)
+  expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'skipped' })
+
+  syncDocumentDraftFromDisk(adapter, path, { ...disk, readOnly: false })
+  view.undo()
+  expect(getDirtyDocumentSnapshots(adapter)).toMatchObject([
+    { text: '猫\n', baseText: disk.text, baseRevision: disk.revision },
+  ])
+  view.redo()
+  expect(isDraftEntryDirty(draft)).toBe(false)
+  view.redo()
+  expect(view.materializeFullText()).toBe('猫\n😀?')
+})
+
+test('a different character with the same encoded length still replaces the saved text', async () => {
+  const { adapter, draft, view } = await savedWithHistory()
+  const disk = { text: '猫\r\n😁', byteLength: 9, revision: 'changed' }
+  expect(syncDocumentDraftFromDisk(adapter, path, disk)).toBe('reloaded')
+  expect(view.materializeFullText()).toBe('猫\n😁')
+  expect(draft.diskBaselineText).toBe(disk.text)
+  expect(view.canUndo()).toBe(false)
+  expect(view.canRedo()).toBe(false)
+})
+
+test('an empty file appearing for the first time still creates an editable buffer', () => {
+  const { adapter, draft } = open({ text: '', byteLength: 0, revision: undefined, missing: true })
+  const disk = { text: '', byteLength: 0, revision: 'created' }
+  expect(syncDocumentDraftFromDisk(adapter, path, disk)).toBe('reloaded')
+  expect(draft.hasBuffer).toBe(true)
+  expect(draft.missing).toBe(false)
+})
+
 test('undo stops at the text that a disk refresh confirmed', () => {
   const { adapter, draft } = open({ text: '', byteLength: 0, revision: 'initial' })
   const view = createEditorBufferSession(draft.buffer)
