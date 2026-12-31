@@ -9,7 +9,7 @@ export function useTabCloseFocus(
   const pending = useRef<{
     readonly groupId: GroupId
     readonly tabId: TabId
-    readonly index: number
+    readonly order: readonly EditorTabDescriptor[]
     readonly button: HTMLButtonElement
   } | null>(null)
 
@@ -17,22 +17,24 @@ export function useTabCloseFocus(
     const close = pending.current
     if (!close) return
     if (close.groupId === groupId && close.button.isConnected) {
-      // Other tabs may move or close while the host decides.
-      const index = tabs.findIndex((tab) => tab.id === close.tabId)
-      if (index >= 0 && index !== close.index) pending.current = { ...close, index }
+      pending.current = { ...close, order: tabs }
       return
     }
     pending.current = null
     const doc = close.button.ownerDocument
     if (close.groupId !== groupId || doc.activeElement !== doc.body) return
-    const survivor = tabs[close.index] ?? tabs.at(-1)
+    // One update can close several tabs or insert a new one before the closing tab.
+    const index = close.order.findIndex((tab) => tab.id === close.tabId)
+    const survivor =
+      close.order.find((tab, i) => i > index && nodes.current.has(tab.id)) ??
+      close.order.findLast((tab, i) => i < index && nodes.current.has(tab.id))
     if (!survivor) return
     nodes.current.get(survivor.id)?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus()
   }, [groupId, tabs, nodes])
 
-  return (button: HTMLButtonElement, index: number) => {
+  return (button: HTMLButtonElement, tabId: TabId) => {
     if (pending.current?.button === button) return
-    pending.current = { groupId, tabId: tabs[index]!.id, index, button }
+    pending.current = { groupId, tabId, order: tabs, button }
     // Moving a keyed tab can blur it before React restores focus in the same commit.
     const onBlur = () => queueMicrotask(checkFocus)
     function checkFocus() {

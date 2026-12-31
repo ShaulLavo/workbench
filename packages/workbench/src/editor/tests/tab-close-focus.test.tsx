@@ -103,14 +103,28 @@ test('keyboard close survives a temporary blur while React moves the focused tab
   expect(document.activeElement).toBe(c)
 })
 
-test('overlapping closes restore focus beside the second tab when both have gone', () => {
-  const { publish, onCloseTab } = fixture('abcde')
-  press('ArrowRight')
-  press('Delete')
-  expect(onCloseTab).toHaveBeenLastCalledWith('main', 'c')
-  publish('acde')
-  publish('ade')
-  expect(document.activeElement?.textContent?.trim()).toBe('d')
+test.each([true, false])(
+  'overlapping closes focus the next surviving tab (published separately: %s)',
+  (separate) => {
+    const { publish, onCloseTab } = fixture('abcde')
+    press('ArrowRight')
+    press('Delete')
+    expect(onCloseTab).toHaveBeenLastCalledWith('main', 'c')
+    if (separate) publish('acde')
+    publish('ade')
+    expect(document.activeElement?.textContent?.trim()).toBe('d')
+  },
+)
+
+test.each([
+  ['cde', 'c'],
+  ['xacde', 'c'],
+  ['ae', 'e'],
+  ['xa', 'a'],
+])('Delete follows its surviving neighbors when the host publishes %s', (remaining, next) => {
+  const { publish } = fixture('abcde')
+  publish(remaining)
+  expect(document.activeElement?.textContent?.trim()).toBe(next)
 })
 
 test('returning to the same focused tab after window blur keeps the close request', async () => {

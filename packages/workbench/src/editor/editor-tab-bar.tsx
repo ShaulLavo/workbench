@@ -304,7 +304,7 @@ export function EditorTabBar({
   ): void {
     if (event.key === 'Delete') {
       event.preventDefault()
-      rememberClose(event.currentTarget, index)
+      rememberClose(event.currentTarget, tab.id)
       onCloseTab(groupId, tab.id)
       return
     }
