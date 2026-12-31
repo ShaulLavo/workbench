@@ -24,10 +24,10 @@ function client() {
   }
 }
 
-async function setup(mirror = false) {
+async function setup(mirror = false, caller = 'old()') {
   const f = projectDocuments([
     [main, 'old'],
-    [other, 'old()'],
+    [other, caller],
   ])
   const { docs } = f
   const error = vi.fn()
@@ -130,6 +130,30 @@ test('one borrowed client checks and renames both live and closed sources withou
   expect(f.disk.get(other)).toBe('old()')
   f.session.undo()
   expect(f.session.materializeFullText()).toBe('old')
+})
+
+test.each([false, true])(
+  'rename accepts an unchanged closed CRLF caller with mirror=%s',
+  async (mirror) => {
+    const caller = 'old()\r\n'
+    using f = await setup(mirror, caller)
+    expect(f.docs.exportText(other)).toBeUndefined()
+    expect(f.project.beginRename()).toBe(true)
+    expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toEqual({ status: 'applied' })
+    expect(f.session.materializeFullText()).toBe('renamed')
+    expect(f.docs.exportText(other)).toBe('renamed()\n')
+    expect(f.disk.get(other)).toBe(caller)
+  },
+)
+
+test('rename still rejects a CRLF caller edited on disk after indexing', async () => {
+  using f = await setup(false, 'old()\r\n')
+  f.disk.set(other, 'run()\r\n')
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toMatchObject({ status: 'failed' })
+  expect(f.session.materializeFullText()).toBe('old')
+  expect(f.disk.get(other)).toBe('run()\r\n')
+  expect(f.docs.snapshots()).toEqual([])
 })
 
 test('the initiating view, generation and connection must stay current through rename', async () => {
