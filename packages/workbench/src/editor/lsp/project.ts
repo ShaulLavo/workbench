@@ -6,8 +6,9 @@ import { bindLanguagePlugin, type WorkbenchLspPluginOptions } from './bridge'
 import { checkProject, type ProjectProgress } from './diagnostics'
 import { applyWorkspaceEdit, Status } from './edits'
 import { ProjectFiles } from './files'
-import { references } from './locations'
+import { referenceSources, references, type ReferenceSources } from './locations'
 import type { ProjectClient } from './open-files'
+import { onReferenceRequest } from './reference-request'
 import { semanticCapabilities, semanticRanges } from './semantic'
 import type { ProjectFilePolicy } from './policy'
 import type { LanguageProjectHost, ProjectFileStore } from './project-host'
@@ -54,8 +55,12 @@ export class LanguageProject<View> {
 
   plugin(view: View, plugin: WorkbenchLspPluginOptions['plugin']) {
     const active = () => !this.disposed && view === this.host.activeView()
+    let asked: ReferenceSources | undefined
+    const requested = () => {
+      asked = referenceSources(this.files, this.client?.workspace)
+    }
     return bindLanguagePlugin(
-      plugin,
+      (bindings) => onReferenceRequest(plugin(bindings), requested),
       (sourceUri) => ({
         capabilities: semanticCapabilities,
         semanticTokens: semanticRanges({
@@ -72,9 +77,11 @@ export class LanguageProject<View> {
           return true
         },
         onOpenReferences: ({ targets }) => {
+          const sources = asked
+          asked = undefined
           if (!active()) return true
           this.host.showReferences(
-            references(this.host.docs, this.files, targets, this.client?.workspace),
+            references(this.host.docs, this.files, targets, this.client?.workspace, sources),
           )
           return true
         },

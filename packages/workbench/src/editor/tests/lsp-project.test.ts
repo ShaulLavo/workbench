@@ -1,7 +1,8 @@
 import { expect, test, vi } from 'vitest'
 import { createEditorBufferSession } from '@singapore-editor/core'
 import { createDocumentLogicalRevisionScope } from '@singapore-editor/core/internals'
-import { LspWorkspace } from '@singapore-editor/lsp'
+import { Editor } from '@singapore-editor/dom'
+import { arrayLspLineStarts, LspWorkspace } from '@singapore-editor/lsp'
 import type { ApplyWorkspaceEditRequest } from '@singapore-editor/lsp/editor'
 import type { WorkbenchLspBindings } from '../lsp/bridge'
 import { LanguageProject } from '../lsp/project'
@@ -20,6 +21,7 @@ const other = 'calls.lang'
 const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }
 const primary = 'primary'
 const next = 'next'
+const findReferences = 'editor.action.goToReferences'
 
 function client() {
   return {
@@ -621,3 +623,101 @@ test('references drop a closed disk range even when the replacement has the same
   expect(openReferences(f)).toBe(true)
   expect(f.host.showReferences).toHaveBeenCalledExactlyOnceWith([declaration])
 })
+
+/** A plugin whose Find References request stays open until the test releases the reply. */
+function referenceSearch(f: Awaited<ReturnType<typeof setup>>) {
+  let bindings!: WorkbenchLspBindings
+  const plugin = f.project.plugin(primary, (options) => {
+    bindings = options
+    return {
+      name: 'fixture',
+      activate: (context) =>
+        context.registerCommandContribution({
+          createContribution: (commands) => commands.registerCommand(findReferences, () => true),
+        }),
+    }
+  })
+  const editor = new Editor(document.createElement('div'), { plugins: [plugin] })
+  return {
+    start: () => expect(editor.dispatchCommand(findReferences)).toBe(true),
+    release: (character?: number) => openReferences({ ...f, bindings }, character),
+    [Symbol.dispose]: () => editor.dispose(),
+  }
+}
+
+async function refresh(f: Awaited<ReturnType<typeof setup>>, text: string) {
+  f.disk.set(other, text)
+  await f.docs.sync()
+  await f.project.files.load()
+}
+
+test.each([false, true])(
+  'a late reference reply skips files whose text changed in a refresh (mirror=%s)',
+  async (mirror) => {
+    using f = await setup(mirror)
+    using search = referenceSearch(f)
+    const caller = { ...declaration, path: other, after: '()' }
+    search.start()
+    await refresh(f, 'old()')
+    expect(search.release()).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([declaration, caller])
+
+    search.start()
+    await refresh(f, 'run(old())')
+    expect(search.release()).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([declaration])
+
+    search.start()
+    expect(search.release()).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([
+      declaration,
+      { ...caller, match: 'run', after: '(old())' },
+    ])
+  },
+)
+
+async function openCaller(f: Awaited<ReturnType<typeof setup>>) {
+  f.docs.retain(other)
+  const { buffer } = (await loadDocumentDraft(f.docs.adapter, other))!
+  const uri = f.project.files.uri(other)
+  const source = () => {
+    const { revision, segment } = buffer.getDocumentSyncPoint()
+    return {
+      sourceRevision: revision,
+      sourceSegment: segment,
+      textSnapshot: buffer.getTextSnapshot(),
+      lineStarts: arrayLspLineStarts([0]),
+    }
+  }
+  const { workspace } = f.connection
+  workspace.openDocumentSnapshot({ uri, languageId: 'lang', ...source() })
+  const session = createEditorBufferSession(buffer)
+  return function insert(text: string) {
+    session.setSelection(0)
+    session.applyText(text)
+    workspace.updateDocumentSnapshot(uri, { ...source(), edits: null, logicalRevisionCount: 1 })
+  }
+}
+
+test.each([false, true])(
+  'a late reference reply follows the open text of a caller in another pane (mirror=%s)',
+  async (mirror) => {
+    using f = await setup(mirror)
+    using search = referenceSearch(f)
+    const insert = await openCaller(f)
+    insert(' ')
+    search.start()
+    insert('x + ')
+    expect(search.release(1)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([declaration])
+
+    // A save only brings the index up to the text the server already had.
+    search.start()
+    await refresh(f, 'x +  old()')
+    expect(search.release(5)).toBe(true)
+    expect(f.host.showReferences).toHaveBeenLastCalledWith([
+      declaration,
+      { ...declaration, path: other, column: 6, before: 'x +  ', after: '()' },
+    ])
+  },
+)

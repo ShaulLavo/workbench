@@ -38,6 +38,8 @@ When the server supports semantic token ranges, the project requests colors for 
 
 Call `project.beginRename()` before dispatching Singapore's rename command. Dispatch only if it returns true. Workbench validates the returned text edits, commits the drafts together and keeps undo history in each changed buffer. Saving is separate.
 
+Find References leaves out a file whose text changed after the command ran, because the reply still points at the old text. Run the command again to include it.
+
 Mount `Problems` with the ready project, labels, and callbacks for opening a problem and returning focus to the editor. For a custom panel, call `project.check(signal, progress)` and cancel the previous check when `project.files.changed` fires. Wait until `project.files.reconciling` is false before checking again.
 
 The application watches files and checks which paths still exist. Pass the resulting batch to `notifyProjectFileChanges(client, root, changes)`. Each entry takes an absolute path, a `change` or `rename` event and the final `exists` value. Workbench sends one notification, ignoring paths outside the folder and Git metadata.
