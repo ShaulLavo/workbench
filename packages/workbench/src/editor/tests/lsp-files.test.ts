@@ -254,6 +254,7 @@ test('normalized text can still fit the analysis cutoff when the disk copy was l
 test('the mirror receives normalized text up to the UTF-8 analysis limit', async () => {
   using f = fixture([
     ['fits.ts', '界\r\n'],
+    ['cr.ts', '界\r'],
     ['separator.ts', '界\u2028'],
     ['large.ts', '界!\r\n'],
   ])
@@ -261,8 +262,9 @@ test('the mirror receives normalized text up to the UTF-8 analysis limit', async
   await f.files.start()
   expect(f.files.indexed('fits.ts')).toBe('界\n')
   expect(f.worker.values.get('/fits.ts')).toBe('界\n')
-  expect(f.worker.values.get('/separator.ts')).toBe('界\n')
-  expect(f.files.skipped).toBe(1)
+  expect(f.worker.values.get('/cr.ts')).toBe('界\n')
+  expect(f.worker.values.has('/separator.ts')).toBe(false)
+  expect(f.files.skipped).toBe(2)
   expect(f.worker.values.has('/large.ts')).toBe(false)
 })
 

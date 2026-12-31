@@ -147,7 +147,7 @@ test.each([false, true])(
 )
 
 test('rename uses the line breaks sent to the mirror for an unopened caller', async () => {
-  const caller = '// a\r// b\u2028// c\u2029old()'
+  const caller = '// a\r// b\r\n// c\nold()'
   const call = { start: { line: 3, character: 0 }, end: { line: 3, character: 3 } }
   using f = await setup(true, caller, call)
   expect(f.docs.exportText(other)).toBeUndefined()
@@ -159,6 +159,23 @@ test('rename uses the line breaks sent to the mirror for an unopened caller', as
   expect(f.docs.exportText(other)).toBe('// a\n// b\n// c\nrenamed()')
   expect(f.disk.get(other)).toBe(caller)
 })
+
+test.each([
+  { kind: 'string', literal: '"a\u2028b"' },
+  { kind: 'template', literal: '`a\u2029b`' },
+])(
+  'rename leaves a mirrored caller with a Unicode separator in a $kind untouched',
+  async ({ literal }) => {
+    const caller = 'old(); const text = ' + literal
+    using f = await setup(true, caller)
+    expect.soft(f.worker.values.get('/src/' + other)).toBe(caller)
+    expect(f.project.beginRename()).toBe(true)
+    expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toMatchObject({ status: 'failed' })
+    expect(f.session.materializeFullText()).toBe('old')
+    expect(f.docs.snapshots()).toEqual([])
+    expect(f.disk.get(other)).toBe(caller)
+  },
+)
 
 test('rename rejects a disk range that would edit a comment in the normalized buffer', async () => {
   const caller = '/*\u2028abc */\nold()'

@@ -1,4 +1,3 @@
-import { normalizeLineEndings } from '@singapore-editor/core'
 import {
   ProjectTreeState,
   createSubscribable,
@@ -34,8 +33,8 @@ const noOverrides: ReadonlyMap<string, ProjectOverride> = new Map()
 function sourceText(file: LoadedDocument, limit: number | undefined, mirroredSource: boolean) {
   // Each CRLF pair becomes one byte. Skip files that cannot fit even at that minimum.
   if (!eligible(Math.ceil(file.text.length / 2), limit)) return
-  // Disk servers can count separators as characters. In JSON metadata they can be string data.
-  const text = mirroredSource ? normalizeLineEndings(file.text) : file.text.replaceAll('\r\n', '\n')
+  // Unicode separators may be literal data. Only the mirror controls how lone CR is read.
+  const text = file.text.replace(mirroredSource ? /\r\n?/g : /\r\n/g, '\n')
   if (eligible(file.byteLength, limit)) return text
   if (!eligible(text.length, limit)) return
   if (eligible(new TextEncoder().encode(text).byteLength, limit)) return text
