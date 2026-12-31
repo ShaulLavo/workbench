@@ -489,6 +489,7 @@ export function syncDocumentDraftFromDisk(
   if (!entry) {
     const detached = store.detached.get(documentId)
     if (!detached || !isMissing) return 'skipped'
+    detached.readOnly = disk?.readOnly ?? detached.readOnly
     return promoteDetachedMissingDraft(store, adapter, documentId, detached)
   }
   if (entry.pendingOperations > 0 || entry.resolvingConflict) return 'skipped'
@@ -496,6 +497,7 @@ export function syncDocumentDraftFromDisk(
   if (
     isMissing &&
     entry.missing &&
+    (disk?.readOnly === undefined || disk.readOnly === entry.readOnly) &&
     !entry.needsReconciliation &&
     entry.conflict === undefined &&
     entry.revision === undefined
@@ -508,6 +510,7 @@ export function syncDocumentDraftFromDisk(
   }
 
   if (isMissing) {
+    entry.readOnly = disk?.readOnly ?? entry.readOnly
     entry.missing = true
     entry.revision = undefined
     entry.diskBaselineText = undefined
@@ -1287,6 +1290,12 @@ async function takeDiskVersion(
   const disk = await adapter.loadDocument(documentId)
   if (!current()) return skippedResult
   if (disk?.revision !== conflict.diskRevision) {
+    if (isDocumentOnDisk(disk)) {
+      entry.languageId = disk.languageId
+      entry.readOnly = disk.readOnly
+    } else {
+      entry.readOnly = disk?.readOnly ?? entry.readOnly
+    }
     return recordConflict(entry, {
       written: false,
       currentText: disk?.text,
