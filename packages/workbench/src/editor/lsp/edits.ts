@@ -1,4 +1,11 @@
-import { getDocumentDraft, loadDocumentDraft, type DocumentDraftEntry } from '../utils/draft-store'
+import {
+  DraftChangeKind,
+  getDocumentDraft,
+  loadDocumentDraft,
+  subscribeDocumentDraft,
+  subscribeDraftStore,
+  type DocumentDraftEntry,
+} from '../utils/draft-store'
 import {
   applyTextBufferEditGroup,
   type EditorBufferSession,
@@ -79,10 +86,28 @@ function writable(draft: DocumentDraftEntry | undefined): draft is DocumentDraft
   )
 }
 
+function watchTargets(docs: ProjectDocuments, group: readonly Target[]) {
+  const pending = new Set<string>()
+  const release: (() => void)[] = []
+  for (const { path } of group) {
+    pending.add(path)
+    release.push(subscribeDocumentDraft(docs.adapter, path, () => {}))
+  }
+  // Promote only actual edits and recovered text, before the host's first dirty notification.
+  const stop = subscribeDraftStore(docs.adapter, ({ documentId, kind }) => {
+    if (kind !== DraftChangeKind.Edit && kind !== DraftChangeKind.Recover) return
+    if (pending.delete(documentId)) docs.retain(documentId)
+  })
+  return () => {
+    for (const unsubscribe of release) unsubscribe()
+    // A pending read can still register a recovered draft before the queued prunes run.
+    queueMicrotask(stop)
+  }
+}
+
 async function load(target: Target, host: EditHost) {
   const { path } = target
   const { docs } = host
-  docs.retain(path)
   const retained = getDocumentDraft(docs.adapter, path)
   const draft = retained ?? (await loadDocumentDraft(docs.adapter, path))
   if (!writable(draft)) throw new Error(`Cannot edit ${path} right now.`)
@@ -172,9 +197,12 @@ export async function applyWorkspaceEdit(
   const current = () =>
     !request.signal.aborted && !host.docs.switching.getSnapshot() && host.current()
   const changed: string[] = []
+  let release: (() => void) | undefined
   try {
     if (!current()) return { status: Status.Cancelled }
-    const files = await Promise.all(targets(request, host).map((target) => load(target, host)))
+    const group = targets(request, host)
+    release = watchTargets(host.docs, group)
+    const files = await Promise.all(group.map((target) => load(target, host)))
     if (!current()) return { status: Status.Cancelled }
     const edits = files.map((file) => {
       const target = prepare(file, request)
@@ -188,6 +216,8 @@ export async function applyWorkspaceEdit(
     if (request.signal.aborted) return { status: Status.Cancelled }
     const message = error instanceof Error ? error.message : 'Could not apply the workspace edit.'
     return { status: Status.Failed, code: Code, message }
+  } finally {
+    release?.()
   }
   // A committed edit can itself abort the request and invalidate the project.
   publish(host, changed)

@@ -6,7 +6,13 @@ import type { ApplyWorkspaceEditRequest } from '@singapore-editor/lsp/editor'
 import type { WorkbenchLspBindings } from '../lsp/bridge'
 import { LanguageProject } from '../lsp/project'
 import { ProjectTreeState } from '../../core'
-import { loadDocumentDraft, resolveDocumentConflict } from '../utils/draft-store'
+import {
+  getDocumentDraft,
+  getOpenDocumentDraftIds,
+  loadDocumentDraft,
+  resolveDocumentConflict,
+  seedDocumentDraft,
+} from '../utils/draft-store'
 import { projectDocuments } from './lsp-fixture'
 
 const main = 'main.lang'
@@ -125,6 +131,7 @@ test('one borrowed client checks and renames both live and closed sources withou
   expect(f.project.beginRename()).toBe(true)
   expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toEqual({ status: 'applied' })
   expect(f.host.showDrafts).toHaveBeenCalledWith([main, other])
+  expect(f.docs.dirty.getSnapshot()).toEqual(new Set([main, other]))
   expect(f.docs.exportText(other)).toBe('renamed()')
   expect(f.session.materializeFullText()).toBe('renamed')
   expect(f.disk.get(other)).toBe('old()')
@@ -196,6 +203,188 @@ test('rename still rejects a CRLF caller edited on disk after indexing', async (
   expect(f.session.materializeFullText()).toBe('old')
   expect(f.disk.get(other)).toBe('run()\r\n')
   expect(f.docs.snapshots()).toEqual([])
+})
+
+type Fixture = Awaited<ReturnType<typeof setup>>
+
+async function expectBlankRecreation(f: Fixture) {
+  expect(f.session.materializeFullText()).toBe('old')
+  expect(f.docs.snapshots()).toEqual([])
+  expect(f.host.showDrafts).not.toHaveBeenCalled()
+  f.disk.delete(other)
+  await f.docs.sync()
+  await f.project.files.load()
+  expect(f.docs.paths.getSnapshot()).toEqual([main])
+  expect.soft(getOpenDocumentDraftIds(f.docs.adapter)).toEqual([main])
+  f.docs.retain(other)
+  const blank = seedDocumentDraft(f.docs.adapter, other, {
+    text: '',
+    byteLength: 0,
+    revision: 'new',
+  })
+  expect(blank.buffer.materializeFullText()).toBe('')
+}
+
+test('cancelling rename before the first read leaves the caller unopened', async () => {
+  using f = await setup()
+  const read = vi.spyOn(f.workspace, 'read')
+  expect(f.project.beginRename()).toBe(true)
+  const request = { ...f.request, signal: AbortSignal.abort() }
+  expect(await f.bindings.onApplyWorkspaceEdit!(request)).toEqual({ status: 'cancelled' })
+  expect(read).not.toHaveBeenCalled()
+  await expectBlankRecreation(f)
+})
+
+function pauseRead(f: Fixture, target: string) {
+  const { read } = f.workspace
+  const started = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  f.workspace.read = async (path) => {
+    if (path !== target) return read(path)
+    started.resolve()
+    await resume.promise
+    return read(path)
+  }
+  return { started: started.promise, resume: resume.resolve }
+}
+
+test('a second rename keeps the caller loaded when the first rename releases it', async () => {
+  using f = await setup()
+  const origin = pauseRead(f, main)
+  expect(f.project.beginRename()).toBe(true)
+  const first = f.bindings.onApplyWorkspaceEdit!(f.request)
+  await origin.started
+  const caller = await loadDocumentDraft(f.docs.adapter, other)
+
+  const validation = pauseRead(f, other)
+  expect(f.project.beginRename()).toBe(true)
+  const second = f.bindings.onApplyWorkspaceEdit!(f.request)
+  await validation.started
+  origin.resume()
+  expect(await first).toEqual({ status: 'cancelled' })
+  validation.resume()
+  expect(await second).toEqual({ status: 'applied' })
+  expect(getDocumentDraft(f.docs.adapter, other)).toBe(caller)
+  expect(f.docs.exportText(other)).toBe('renamed()')
+  expect(f.docs.dirty.getSnapshot()).toEqual(new Set([main, other]))
+  expect(f.host.showDrafts).toHaveBeenCalledExactlyOnceWith([main, other])
+})
+
+test.each([false, true])(
+  'switching panes during rename keeps only an opened caller (open=%s)',
+  async (open) => {
+    using f = await setup()
+    const read = pauseRead(f, other)
+    expect(f.project.beginRename()).toBe(true)
+    const result = f.bindings.onApplyWorkspaceEdit!(f.request)
+    await read.started
+    if (open) f.docs.retain(other)
+    const opening = open ? loadDocumentDraft(f.docs.adapter, other) : undefined
+    f.switchView()
+    read.resume()
+    expect(await result).toEqual({ status: 'cancelled' })
+    if (!opening) return await expectBlankRecreation(f)
+    const draft = (await opening)!
+    expect(getDocumentDraft(f.docs.adapter, other)).toBe(draft)
+    f.disk.delete(other)
+    await f.docs.sync()
+    expect(draft.missing).toBe(true)
+    expect(f.docs.exportText(other)).toBe('old()')
+  },
+)
+
+test('a read-only caller is released when rename fails', async () => {
+  using f = await setup()
+  const { read } = f.workspace
+  f.workspace.read = async (path) => {
+    const file = await read(path)
+    return path === other && file ? { ...file, readOnly: true } : file
+  }
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toMatchObject({ status: 'failed' })
+  await expectBlankRecreation(f)
+})
+
+test('a refused edit group releases a caller that passed validation', async () => {
+  using f = await setup()
+  const author = f.session.buffer.setEditAuthor((snapshot) => snapshot)
+  try {
+    expect(f.project.beginRename()).toBe(true)
+    expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toMatchObject({ status: 'failed' })
+  } finally {
+    author.dispose()
+  }
+  await expectBlankRecreation(f)
+})
+
+function recoverCaller(f: Fixture) {
+  const { loadDocument } = f.docs.adapter
+  f.docs.adapter.loadDocument = async (path) => {
+    const file = await loadDocument(path)
+    if (!file || path !== other) return file
+    return { ...file, recoveredDraft: { text: 'my + old()', baseRevision: file.revision } }
+  }
+}
+
+test('a recovered caller discovered by rename is preserved in the dirty set', async () => {
+  using f = await setup()
+  recoverCaller(f)
+  expect(f.project.beginRename()).toBe(true)
+  expect(await f.bindings.onApplyWorkspaceEdit!(f.request)).toEqual({ status: 'cancelled' })
+  expect(f.docs.exportText(other)).toBe('my + old()')
+  expect(f.docs.snapshots()).toMatchObject([{ documentId: other, text: 'my + old()' }])
+  expect(f.docs.dirty.getSnapshot()).toEqual(new Set([other]))
+})
+
+test.each([false, true])(
+  'a caller finishes loading between rename refusal and pruning (recovered=%s)',
+  async (recovered) => {
+    using f = await setup()
+    const retain = vi.spyOn(f.docs, 'retain')
+    if (recovered) recoverCaller(f)
+    const read = pauseRead(f, other)
+    f.disk.delete(main)
+    expect(f.project.beginRename()).toBe(true)
+    // Hold the store's queued prune while the pending adapter read finishes.
+    vi.useFakeTimers({ toFake: ['queueMicrotask'] })
+    try {
+      const result = f.bindings.onApplyWorkspaceEdit!(f.request)
+      await read.started
+      const loading = loadDocumentDraft(f.docs.adapter, other)
+      expect(await result).toMatchObject({ status: 'failed', message: /main.lang changed/ })
+      read.resume()
+      expect(await loading).toBeDefined()
+      vi.runAllTicks()
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(f.session.materializeFullText()).toBe('old')
+    expect(f.host.showDrafts).not.toHaveBeenCalled()
+    expect(getOpenDocumentDraftIds(f.docs.adapter)).toEqual(recovered ? [main, other] : [main])
+    expect(f.docs.dirty.getSnapshot()).toEqual(new Set(recovered ? [other] : []))
+    if (recovered) expect(f.docs.exportText(other)).toBe('my + old()')
+    f.session.applyText('!')
+    expect(retain).not.toHaveBeenCalledWith(main)
+  },
+)
+
+test('a concurrent edit while rename checks disk stays dirty without an open pane', async () => {
+  using f = await setup()
+  const read = pauseRead(f, main)
+  expect(f.project.beginRename()).toBe(true)
+  const result = f.bindings.onApplyWorkspaceEdit!(f.request)
+  await read.started
+  const draft = (await loadDocumentDraft(f.docs.adapter, other))!
+  const view = createEditorBufferSession(draft.buffer)
+  view.setSelection(0)
+  view.applyText('my + ')
+  read.resume()
+  expect(await result).toEqual({ status: 'cancelled' })
+  expect(f.docs.exportText(other)).toBe('my + old()')
+  expect(f.docs.dirty.getSnapshot()).toEqual(new Set([other]))
+  view.undo()
+  expect(f.docs.exportText(other)).toBe('old()')
+  expect(f.docs.dirty.getSnapshot().size).toBe(0)
 })
 
 test('the initiating view, generation and connection must stay current through rename', async () => {
