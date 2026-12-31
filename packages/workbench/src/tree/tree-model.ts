@@ -17,7 +17,7 @@ import {
   normalizeLazyOperations,
   FileTreeIndex,
   prepareFileTreeInput,
-  takeChangedListings,
+  takeNewListings,
   treeMutationItems,
   type PatchApplyResult,
   type PreparedFileTreeInput,
@@ -592,17 +592,22 @@ function remapPaths(
   rebase: (path: string) => string | undefined,
   expandMovedAncestors = false,
 ): Set<string> {
-  let changed = false
-  const next = new Set<string>()
+  // Every listing checks every path, so copy the set only once a path changes.
+  let next: Set<string> | undefined
+  let unchanged = 0
   for (const path of paths) {
     const mapped = rebase(path)
-    if (mapped !== path) changed = true
+    if (!next && mapped === path) {
+      unchanged += 1
+      continue
+    }
+    next ??= new Set(Array.from(paths).slice(0, unchanged))
     if (mapped === undefined) continue
     next.add(mapped)
-    if (expandMovedAncestors && mapped !== path)
-      ancestorsOf(mapped).forEach((ancestor) => next.add(ancestor))
+    if (!expandMovedAncestors || mapped === path) continue
+    for (const ancestor of ancestorsOf(mapped)) next.add(ancestor)
   }
-  return changed ? next : paths
+  return next ?? paths
 }
 
 function moveSources(edits: readonly TreeMutationItem[]): Set<string> {
@@ -1041,14 +1046,17 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   private reconcilePathState(listings?: WeakSet<DirectoryLoadState>): void {
-    const pendingSources = moveSources(
-      this.index.getPendingOptimistic().flatMap((entry) => entry.items.slice(entry.confirmedCount)),
-    )
+    const pendingMoves = this.index
+      .getPendingOptimistic()
+      .flatMap((entry) => entry.items.slice(entry.confirmedCount))
+      .filter((item) => item.kind === 'move')
+    const settle = createPathRebaser(mutationPathOperations(pendingMoves))
     this.rebasePathState((path) => {
-      const missing = listings
-        ? this.missingFromListing(path, listings)
-        : !this.hasPathStateTarget(path)
-      return missing && !containsPath(pendingSources, path) ? undefined : path
+      if (this.index.getConfirmedKind(path) || this.index.hasPath(path)) return path
+      // Once a moving file is gone from its old folder, only its new folder can confirm absence.
+      const target = settle(path) ?? path
+      if (listings) return this.missingFromListing(target, listings) ? undefined : path
+      return target !== path || this.hasPathStateTarget(path) ? path : undefined
     })
   }
 
@@ -1134,7 +1142,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
   }
 
   notifyIndexChange(): void {
-    const listings = takeChangedListings(this.index)
+    const listings = takeNewListings(this.index)
     if (listings) this.reconcilePathState(listings)
     this.emit()
   }

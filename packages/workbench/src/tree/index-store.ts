@@ -580,12 +580,13 @@ function pruneCollapsedSubtrees(layer: MutableLayer, retainedDirs: ReadonlySet<s
   }
 }
 
-// Only current listings can confirm absence. Weak keys let a standalone index drop old listings.
-const changedListings = new WeakMap<FileTreeIndex, WeakSet<DirectoryLoadState>>()
+// Only new listings can confirm absence. A cached one can move with its folder or be evicted, so
+// comparing against it would miss removals. Weak keys let a standalone index drop old listings.
+const newListings = new WeakMap<FileTreeIndex, WeakSet<DirectoryLoadState>>()
 
-export function takeChangedListings(index: FileTreeIndex): WeakSet<DirectoryLoadState> | undefined {
-  const listings = changedListings.get(index)
-  if (listings) changedListings.delete(index)
+export function takeNewListings(index: FileTreeIndex): WeakSet<DirectoryLoadState> | undefined {
+  const listings = newListings.get(index)
+  if (listings) newListings.delete(index)
   return listings
 }
 
@@ -781,7 +782,7 @@ export class FileTreeIndex {
     this.confirmedOverlay = null
     this.confirmedSnapshotCache = null
     this.retainedDirs.clear()
-    changedListings.delete(this)
+    newListings.delete(this)
     this.rebuildOptimisticOverlay()
   }
 
@@ -919,14 +920,11 @@ export class FileTreeIndex {
       nextKindByName.set(entry.name, entry)
     }
 
-    // A reset can evict a collapsed directory's children before its next listing arrives.
-    let checkPaths = previous.length === 0 && !this.retainedDirs.has(normalized)
     for (const old of previous) {
       const nextKind = nextKindByName.get(old.name)?.kind
       const removedOrDemoted =
         nextKind === undefined || (old.kind === 'directory' && nextKind !== 'directory')
       if (!removedOrDemoted) continue
-      checkPaths = true
       const oldPath = joinPath(normalized, old.name)
       deleteSubtreeInLayer(layer, oldPath)
       this.deleteLazyStatesUnder(oldPath)
@@ -937,11 +935,9 @@ export class FileTreeIndex {
     sorted.sort(compareDirEntries)
     const loaded: DirectoryLoadState = { status: 'loaded', entries: sorted }
     this.lazyStates.set(normalized, loaded)
-    if (checkPaths) {
-      const listings = changedListings.get(this) ?? new WeakSet<DirectoryLoadState>()
-      listings.add(loaded)
-      changedListings.set(this, listings)
-    }
+    const listings = newListings.get(this) ?? new WeakSet<DirectoryLoadState>()
+    listings.add(loaded)
+    newListings.set(this, listings)
     this.retainedDirs.add(normalized)
     layer.children.set(normalized, sorted)
     layer.loaded.add(normalized)

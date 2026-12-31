@@ -1,6 +1,7 @@
 import {
   createIndexedTreeSource,
   type DirectoryLoadState,
+  type DirEntry,
   type FileTreeGitState,
   type IndexedTreePatch,
   type IndexedTreeSnapshot,
@@ -368,6 +369,99 @@ describe('@shaulavo/workbench-tree engine', () => {
     model.notifyIndexChange()
     expect(model.getSelectedPaths()).toEqual([])
     expect(model.getSnapshot().focusedPath).toBeUndefined()
+  })
+
+  describe('a selected file that disappears while its folder is moving', () => {
+    const move = { from: 'src', to: 'lib', entryKind: 'directory' } as const
+    const edits = [{ kind: 'move', moves: [move] }] as const
+    const rename = (path: string) => ({ mode: 'rename', path }) as const
+
+    function list(model: FileTreeModel, dir: string, names: readonly string[]): void {
+      const entries = names.map((name): DirEntry => ({
+        name,
+        kind: name.includes('.') ? 'file' : 'directory',
+      }))
+      model.index.setLazyDirectoryState(dir, { status: 'loaded', entries })
+      model.notifyIndexChange()
+    }
+
+    function startMove() {
+      const model = new FileTreeModel()
+      list(model, '', ['src'])
+      list(model, 'src', ['a.ts', 'b.ts'])
+      model.select('src/a.ts')
+      model.setDraft(rename('src/a.ts'))
+      const operationId = model.beginOptimistic(edits)
+      const confirm = () => {
+        const operations = [{ kind: 'move', from: move.from, to: move.to }] as const
+        const event = { reset: false, directories: [''], operations, operationId }
+        model.applyLazyInvalidation(event, undefined)
+        model.finishOptimistic(operationId, edits, true)
+        list(model, '', ['lib'])
+      }
+      const reject = () => model.finishOptimistic(operationId, [], true)
+      return { model, confirm, reject }
+    }
+
+    function expectState(model: FileTreeModel, path: string | undefined): void {
+      const { draft, focusedPath } = model.getSnapshot()
+      expect(model.getSelectedPaths()).toEqual(path ? [path] : [])
+      expect(focusedPath).toBe(path)
+      expect(draft).toEqual(path ? rename(path) : undefined)
+    }
+
+    it('forgets the file when the first listing after the move lacks it', () => {
+      const { model, confirm } = startMove()
+      list(model, 'src', ['b.ts'])
+      expectState(model, 'src/a.ts')
+      confirm()
+      expectState(model, 'lib/a.ts')
+      list(model, 'lib', ['b.ts'])
+      expectState(model, undefined)
+      list(model, 'lib', ['a.ts', 'b.ts'])
+      expectState(model, undefined)
+    })
+
+    it('keeps the file when the first listing after the move has it', () => {
+      const { model, confirm } = startMove()
+      list(model, 'src', [])
+      confirm()
+      list(model, 'lib', ['a.ts', 'b.ts'])
+      expectState(model, 'lib/a.ts')
+    })
+
+    it('forgets the file when the new folder is listed before the move settles', () => {
+      const { model, confirm } = startMove()
+      list(model, '', ['lib'])
+      expectState(model, 'src/a.ts')
+      list(model, 'lib', ['b.ts'])
+      expectState(model, undefined)
+      confirm()
+      list(model, 'lib', ['a.ts', 'b.ts'])
+      expectState(model, undefined)
+    })
+
+    it('keeps a file still in the old folder when a partly filled new folder is listed', () => {
+      const { model, reject } = startMove()
+      list(model, '', ['lib', 'src'])
+      list(model, 'lib', ['b.ts'])
+      expectState(model, 'src/a.ts')
+      reject()
+      expectState(model, 'src/a.ts')
+    })
+
+    it.each([
+      { names: ['b.ts'], path: undefined },
+      { names: ['a.ts', 'b.ts'], path: 'src/a.ts' },
+    ])('follows the old folder listing $names when the move is rejected', ({ names, path }) => {
+      const { model, reject } = startMove()
+      list(model, 'src', names)
+      expectState(model, 'src/a.ts')
+      reject()
+      expectState(model, path)
+      list(model, 'src', ['a.ts', 'b.ts'])
+      expectState(model, path)
+    })
   })
 
   it('keeps a failed lazy reload stale and ignores any result from an invalidated generation', async () => {
