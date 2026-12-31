@@ -19,6 +19,7 @@ import {
 import { FileTypeIcon } from '../icons/react'
 import { BarTab, BarTabStrip } from '../ui/index'
 import { forwardDomRef } from '../ui/utils/ref'
+import { useTabCloseFocus } from './use-tab-close-focus'
 
 const DRAG_THRESHOLD_PX = 5
 
@@ -161,6 +162,7 @@ export function EditorTabBar({
   const internalStripRef = useRef<HTMLDivElement | null>(null)
   const lastPointerTypeRef = useRef<string | undefined>(undefined)
   const tabNodesRef = useRef<Map<TabId, HTMLDivElement>>(new Map())
+  const rememberClose = useTabCloseFocus(groupId, tabs, tabNodesRef)
   const tabsRef = useRef<readonly EditorTabDescriptor[]>(tabs)
   const groupIdRef = useRef<GroupId>(groupId)
   const dragRef = useRef<TabDragState | null>(null)
@@ -302,6 +304,7 @@ export function EditorTabBar({
   ): void {
     if (event.key === 'Delete') {
       event.preventDefault()
+      rememberClose(event.currentTarget, tab.id)
       onCloseTab(groupId, tab.id)
       return
     }
