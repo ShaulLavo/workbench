@@ -2124,7 +2124,7 @@ describe('@shaulavo/workbench-editor', () => {
       lock2.release()
 
       // Queued save followed the renamed entry dynamically to "dst/a.ts" with reconciled revision "v2"!
-      await expect(queuedSave).resolves.toEqual({ status: 'saved' })
+      await expect(queuedSave).resolves.toEqual({ status: 'saved', documentId: 'dst/a.ts' })
       expect(savedOrder).toEqual([['dst/a.ts', 'v2']])
     } finally {
       stopA()
@@ -2168,9 +2168,10 @@ describe('@shaulavo/workbench-editor', () => {
       lock2.commitRename('b', 'c', new Map([['c/file', { kind: 'unchanged', revision: 'v3' }]]))
       lock2Held = false
       lock2.release()
-      await expect(queuedSave).resolves.toEqual({ status: 'saved' })
+      const result = await queuedSave
       expect(sawSaveDuringLock2).toBe(false)
       expect(savedCalls).toHaveLength(1)
+      expect(result).toEqual({ status: 'saved', documentId: savedCalls[0]![0] })
     } finally {
       stop()
     }

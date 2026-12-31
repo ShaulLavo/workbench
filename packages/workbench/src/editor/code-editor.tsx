@@ -56,6 +56,7 @@ import {
   resolveDocumentConflict,
   subscribeDocumentDraft,
   type DocumentDraftEntry,
+  type DraftOperationResult,
 } from './utils/draft-store'
 import { languageIdForPath } from './utils/language'
 import { DEFAULT_MAX_ANALYSIS_BYTES, documentFeatureTier } from './utils/large-file'
@@ -733,12 +734,16 @@ function AdapterCodeEditor({
     status = 'error'
   }
 
-  async function handleSave(): Promise<void> {
-    if (effectiveReadOnly) return
-    const result = await persistDocumentDraft(adapter, documentId, { session: paneSession })
+  function reportWrite(result: DraftOperationResult): void {
     if (result.status === 'saved' && result.durable !== false)
       onSave?.(result.documentId ?? documentId)
-    if (result.status === 'conflict') onWriteConflict?.(documentId, result.outcome)
+    if (result.status === 'conflict')
+      onWriteConflict?.(result.documentId ?? documentId, result.outcome)
+  }
+
+  async function handleSave(): Promise<void> {
+    if (effectiveReadOnly) return
+    reportWrite(await persistDocumentDraft(adapter, documentId, { session: paneSession }))
   }
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
@@ -751,10 +756,7 @@ function AdapterCodeEditor({
 
   async function handleResolveConflict(choice: 'keep-mine' | 'take-theirs'): Promise<void> {
     if (!conflict || (choice === 'keep-mine' && !canKeepMine)) return
-    const result = await resolveDocumentConflict(adapter, documentId, conflict, choice, paneSession)
-    if (result.status === 'saved' && result.durable !== false)
-      onSave?.(result.documentId ?? documentId)
-    if (result.status === 'conflict') onWriteConflict?.(documentId, result.outcome)
+    reportWrite(await resolveDocumentConflict(adapter, documentId, conflict, choice, paneSession))
   }
 
   const bannerSlot = (run: BannerAction) => (
