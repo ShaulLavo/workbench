@@ -821,6 +821,7 @@ function reuseDetachedDraft(
   const isMissing = !isDocumentOnDisk(doc)
   if (detached && !doc?.recoveredDraft && isMissing && detached.hasBuffer) {
     detached.documentId = documentId
+    detached.readOnly = doc?.readOnly ?? detached.readOnly
     detached.conflict = undefined
     detached.revision = undefined
     detached.diskBaselineText = undefined

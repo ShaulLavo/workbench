@@ -4,17 +4,21 @@ import { createSubscribable, type EditorDocumentAdapter, type LoadedDocument } f
 import {
   discardDocumentDraft,
   getDirtyDocumentSnapshots,
+  getDocumentDraft,
   isDraftEntryDirty,
+  loadDocumentDraft,
   persistDocumentDraft,
   resolveDocumentConflict,
   seedDocumentDraft,
   subscribeDocumentDraft,
   syncDocumentDraftFromDisk,
+  trackOpenDocumentDrafts,
 } from '../utils/draft-store'
 
 const path = 'notes.txt'
 const warning = 'Checkpoint failed'
 const live = { text: 'mine', revision: 'mode-change', byteLength: 4 }
+const missing = { text: '', revision: undefined, byteLength: 0, missing: true }
 const external = { text: 'theirs', revision: 'external', byteLength: 6 }
 
 function open(doc: LoadedDocument) {
@@ -34,7 +38,7 @@ function open(doc: LoadedDocument) {
     discardDocumentDraft(adapter, path)
   })
   const draft = seedDocumentDraft(adapter, path, doc)
-  return { adapter, draft, saveDocument }
+  return { adapter, draft, saveDocument, stop }
 }
 
 async function writeVolatile() {
@@ -232,7 +236,6 @@ test.each([true, false])(
 
 test('an absent file can be recreated when its adapter lifts the read-only restriction', async () => {
   const { adapter, draft, saveDocument } = open({ ...live, readOnly: true })
-  const missing = { text: '', revision: undefined, byteLength: 0, missing: true }
   syncDocumentDraftFromDisk(adapter, path, { ...missing, readOnly: true })
   expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'skipped' })
   syncDocumentDraftFromDisk(adapter, path, { ...missing, readOnly: false })
@@ -264,3 +267,34 @@ test('a missing conflict result without metadata preserves the existing write re
   expect(draft.languageId).toBe('markdown')
   expect(draft.readOnly).toBe(true)
 })
+
+test.each([
+  { initial: true, disk: { ...missing, readOnly: false }, readOnly: false },
+  { initial: false, disk: { ...missing, readOnly: true }, readOnly: true },
+  { initial: true, disk: missing, readOnly: true },
+  { initial: false, disk: missing, readOnly: false },
+])(
+  'reopening a missing file before refresh uses readOnly=$readOnly (was $initial)',
+  async ({ initial, disk, readOnly }) => {
+    const { adapter, draft, saveDocument, stop } = open({ ...live, readOnly: initial })
+    const track = trackOpenDocumentDrafts(adapter)
+    track(new Set([path]))
+    onTestFinished(() => track(new Set()))
+    stop()
+    await Promise.resolve()
+    expect(getDocumentDraft(adapter, path)).toBeUndefined()
+
+    adapter.loadDocument = async () => disk
+    onTestFinished(subscribeDocumentDraft(adapter, path, () => {}))
+    expect(await loadDocumentDraft(adapter, path)).toBe(draft)
+    expect(draft.missing).toBe(true)
+    expect(draft.buffer.materializeFullText()).toBe(live.text)
+    expect(await persistDocumentDraft(adapter, path, { autosave: true })).toEqual({
+      status: 'skipped',
+    })
+    const result = await persistDocumentDraft(adapter, path)
+    expect(result.status).toBe(readOnly ? 'skipped' : 'saved')
+    expect(saveDocument.mock.calls).toEqual(readOnly ? [] : [[path, live.text, undefined]])
+    expect(draft.readOnly).toBe(readOnly)
+  },
+)
