@@ -401,6 +401,7 @@ function WorkspaceFileTreeView({
     readonly seq: number
   } | null>(null)
   const [focusRequest, setFocusRequest] = useState<{
+    readonly canFocus?: () => boolean
     readonly path: string
     readonly seq: number
   } | null>(null)
@@ -452,6 +453,7 @@ function WorkspaceFileTreeView({
   function requestRowFocus(
     path: string,
     options?: {
+      readonly canFocus?: () => boolean
       readonly behavior?: 'auto' | 'smooth'
       readonly align?: 'auto' | 'start' | 'center' | 'end'
     },
@@ -465,7 +467,7 @@ function WorkspaceFileTreeView({
       behavior: options?.behavior ?? 'auto',
       align: options?.align ?? 'auto',
     })
-    setFocusRequest({ path, seq })
+    setFocusRequest({ path, seq, canFocus: options?.canFocus })
   }
 
   function requestRowScroll(
@@ -784,13 +786,15 @@ function WorkspaceFileTreeView({
         target = fromPath
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
       }
-      // Moving focus blurs and commits any newer inline edit.
-      const current = model.getSnapshot()
-      if (current.draft || !current.projection.rowIndexByPath.has(target)) return
-      if (current.focusedPath !== previousPath && current.focusedPath !== target) return
-      if (doc && (doc.activeElement === doc.body || doc.activeElement === previousFocus)) {
-        requestRowFocus(target)
+      // The host may acknowledge before publishing the row. Recheck at focus time too:
+      // moving focus blurs and submits a newer edit.
+      const canFocus = () => {
+        const { draft, focusedPath } = model.getSnapshot()
+        if (draft || !doc) return false
+        if (focusedPath && focusedPath !== previousPath && focusedPath !== target) return false
+        return doc.activeElement === doc.body || doc.activeElement === previousFocus
       }
+      if (canFocus()) requestRowFocus(target, { canFocus })
       return
     }
     const entryKind = model.index.getKind(fromPath)
@@ -1500,6 +1504,7 @@ function WorkspaceFileTreeView({
                   ? focusRequest.seq
                   : undefined
               }
+              canFocus={focusRequest?.canFocus}
               onFocusHandled={handleFocusHandled}
               onRowElementChange={onRowElementChange}
               onRowFocus={(focusedEntry) => {

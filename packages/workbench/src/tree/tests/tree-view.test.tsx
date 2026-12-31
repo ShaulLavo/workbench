@@ -368,6 +368,48 @@ describe('@shaulavo/workbench-tree React view', () => {
     expect(host.querySelector('[data-testid="wb-tree-row-new.ts"]')).not.toBeNull()
   })
 
+  it.each([
+    ['move', false],
+    ['move', true],
+    ['replacement', false],
+    ['replacement', true],
+    ['snapshot', false],
+    ['snapshot', true],
+  ] as const)(
+    'restores focus after rename by %s (acknowledged first: %s)',
+    async (method, early) => {
+      const model = new FileTreeModel({ paths: ['a.txt', 'c.txt'] })
+      const reply = Promise.withResolvers<void>()
+      const host = mount(<FileTreeView model={model} onRename={() => reply.promise} />)
+      const input = editTreeName(host, 'a.txt', 'b.txt')
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      if (early) await act(async () => reply.resolve())
+      act(() => {
+        const paths = ['b.txt', 'c.txt']
+        if (method === 'replacement') return model.replacePreparedInput(prepareFileTreeInput(paths))
+        if (method === 'snapshot') {
+          model.replaceSnapshot({
+            revision: 1,
+            entries: paths.map((path) => ({ path, kind: 'file' as const })),
+            loadedDirectoryPaths: new Set(['']),
+          })
+          return
+        }
+        model.applyPatch({
+          kind: 'move',
+          baseRevision: 0,
+          nextRevision: 1,
+          moves: [{ from: 'a.txt', to: 'b.txt', entryKind: 'file' }],
+        })
+      })
+      if (!early) await act(async () => reply.resolve())
+      expect(document.activeElement?.getAttribute('data-path')).toBe('b.txt')
+      expect(model.getSnapshot().focusedPath).toBe('b.txt')
+    },
+  )
+
   it.each(['published', 'refused', 'acknowledged before publication'])(
     'keeps a newer draft after a delegated rename is %s',
     async (outcome) => {
