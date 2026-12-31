@@ -91,7 +91,6 @@ function watchTargets(docs: ProjectDocuments, group: readonly Target[]) {
   const release: (() => void)[] = []
   for (const { path } of group) {
     pending.add(path)
-    if (getDocumentDraft(docs.adapter, path)) continue
     release.push(subscribeDocumentDraft(docs.adapter, path, () => {}))
   }
   // Promote only actual edits and recovered text, before the host's first dirty notification.
@@ -100,8 +99,9 @@ function watchTargets(docs: ProjectDocuments, group: readonly Target[]) {
     if (pending.delete(documentId)) docs.retain(documentId)
   })
   return () => {
-    stop()
     for (const unsubscribe of release) unsubscribe()
+    // A pending read can still register a recovered draft before the queued prunes run.
+    queueMicrotask(stop)
   }
 }
 
