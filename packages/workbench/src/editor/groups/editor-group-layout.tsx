@@ -8,7 +8,12 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core'
-import { horizontalListSortingStrategy, SortableContext, useSortable } from '@dnd-kit/sortable'
+import {
+  hasSortableData,
+  horizontalListSortingStrategy,
+  SortableContext,
+  useSortable,
+} from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
   dismissSoftKeyboardOnTouchActivation,
@@ -30,7 +35,7 @@ import { BarTab, BarTabStrip, cx } from '../../ui/index'
 import type { EditorPlugin } from '@singapore-editor/dom'
 import type { HighlightingService, HighlightingThemeSource } from '@singapore-editor/highlighting'
 import { CodeEditor } from '../code-editor'
-import type { GroupDropEdge } from './model'
+import { findGroupNode, type GroupDropEdge } from './model'
 import { useDocumentFocusRequest, useOpenDocumentDrafts } from './use-open-drafts'
 
 export interface EditorGroupLayoutProps {
@@ -290,6 +295,19 @@ export function EditorGroupLayout({
     setDraggingTabId(data?.tabId ?? null)
   }
 
+  function moveAnchor(
+    { active, over }: DragEndEvent,
+    groupId: GroupId,
+    overId: TabId,
+  ): TabId | null {
+    if (!hasSortableData(active) || !hasSortableData(over)) return overId
+    const from = active.data.current.sortable
+    const to = over.data.current.sortable
+    if (from.containerId !== to.containerId || from.index >= to.index) return overId
+    // The sortable preview shifts the hovered tab left when moving right.
+    return findGroupNode(snapshot.root, groupId)?.tabs[to.index + 1]?.id ?? null
+  }
+
   function handleDragEnd(event: DragEndEvent): void {
     setDraggingTabId(null)
     const activeData = event.active.data.current as
@@ -321,10 +339,13 @@ export function EditorGroupLayout({
 
     if (overData.kind === 'editor-tab' && overData.tabId) {
       if (overData.tabId === activeData.tabId && !isCopy) return
+      const beforeTabId = isCopy
+        ? overData.tabId
+        : moveAnchor(event, overData.groupId, overData.tabId)
       groups.placeTab({
         tabId: activeData.tabId,
         mode,
-        target: { kind: 'strip', groupId: overData.groupId, beforeTabId: overData.tabId },
+        target: { kind: 'strip', groupId: overData.groupId, beforeTabId },
       })
       return
     }
