@@ -18,7 +18,8 @@ import {
 const path = 'notes.txt'
 const warning = 'Checkpoint failed'
 const live = { text: 'mine', revision: 'mode-change', byteLength: 4 }
-const missing = { text: '', revision: undefined, byteLength: 0, missing: true }
+const missing: LoadedDocument = { text: '', revision: undefined, byteLength: 0, missing: true }
+const recovered = { ...missing, recoveredDraft: { text: 'recovered', baseRevision: live.revision } }
 const external = { text: 'theirs', revision: 'external', byteLength: 6 }
 
 function open(doc: LoadedDocument) {
@@ -273,8 +274,12 @@ test.each([
   { initial: false, disk: { ...missing, readOnly: true }, readOnly: true },
   { initial: true, disk: missing, readOnly: true },
   { initial: false, disk: missing, readOnly: false },
+  { initial: true, disk: recovered, readOnly: true },
+  { initial: false, disk: recovered, readOnly: false },
+  { initial: true, disk: { ...recovered, readOnly: false }, readOnly: false },
+  { initial: false, disk: { ...recovered, readOnly: true }, readOnly: true },
 ])(
-  'reopening a missing file before refresh uses readOnly=$readOnly (was $initial)',
+  'reopening a missing file before refresh uses readOnly=$readOnly (was $initial, case %#)',
   async ({ initial, disk, readOnly }) => {
     const { adapter, draft, saveDocument, stop } = open({ ...live, readOnly: initial })
     const track = trackOpenDocumentDrafts(adapter)
@@ -286,15 +291,18 @@ test.each([
 
     adapter.loadDocument = async () => disk
     onTestFinished(subscribeDocumentDraft(adapter, path, () => {}))
-    expect(await loadDocumentDraft(adapter, path)).toBe(draft)
-    expect(draft.missing).toBe(true)
-    expect(draft.buffer.materializeFullText()).toBe(live.text)
+    const reopened = (await loadDocumentDraft(adapter, path))!
+    const text = disk.recoveredDraft?.text ?? live.text
+    if (!disk.recoveredDraft) expect(reopened).toBe(draft)
+    expect(reopened.missing).toBe(true)
+    expect(reopened.buffer.materializeFullText()).toBe(text)
+    expect(reopened.unconfirmed).toBe(Boolean(disk.recoveredDraft))
     expect(await persistDocumentDraft(adapter, path, { autosave: true })).toEqual({
       status: 'skipped',
     })
     const result = await persistDocumentDraft(adapter, path)
     expect(result.status).toBe(readOnly ? 'skipped' : 'saved')
-    expect(saveDocument.mock.calls).toEqual(readOnly ? [] : [[path, live.text, undefined]])
-    expect(draft.readOnly).toBe(readOnly)
+    expect(saveDocument.mock.calls).toEqual(readOnly ? [] : [[path, text, undefined]])
+    expect(reopened.readOnly).toBe(readOnly)
   },
 )
