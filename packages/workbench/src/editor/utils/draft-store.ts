@@ -527,18 +527,22 @@ export function syncDocumentDraftFromDisk(
     return 'unchanged'
   }
 
-  if (!isDraftEntryDirty(entry)) {
+  const dirty = isDraftEntryDirty(entry)
+  const matchesVolatileBase =
+    entry.durabilityWarning !== undefined && entry.diskBaselineText === disk.text
+  const matchesDisk =
+    matchesVolatileBase ||
+    (entry.hasBuffer &&
+      (dirty || entry.diskBaselineText === disk.text) &&
+      entry.buffer.materializeFullText() === normalizeLineEndings(disk.text))
+  if (!dirty && !matchesDisk) {
     replaceBufferFromDisk(entry, disk)
     entry.conflict = undefined
     notifyDoc(store, entry.documentId)
     return 'reloaded'
   }
 
-  const matchesVolatileBase = entry.durabilityWarning && entry.diskBaselineText === disk.text
-  if (
-    matchesVolatileBase ||
-    (entry.hasBuffer && entry.buffer.materializeFullText() === normalizeLineEndings(disk.text))
-  ) {
+  if (matchesDisk) {
     entry.revision = disk.revision
     entry.diskBaselineText = disk.text
     entry.languageId = disk.languageId
@@ -547,12 +551,13 @@ export function syncDocumentDraftFromDisk(
     entry.conflict = undefined
     const warning = entry.durabilityWarning
     entry.error = warning
-    if (!warning) {
+    if (dirty && !warning) {
+      entry.buffer.breakTypingRun()
       entry.unconfirmed = false
       entry.buffer.markClean()
     }
     notifyDoc(store, entry.documentId)
-    return warning ? 'unchanged' : 'marked-clean'
+    return warning || !dirty ? 'unchanged' : 'marked-clean'
   }
 
   entry.languageId = disk.languageId
