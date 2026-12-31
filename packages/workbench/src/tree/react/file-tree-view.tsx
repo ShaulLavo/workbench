@@ -55,6 +55,7 @@ import {
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
+import { visibleDragSources } from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
 const HOVER_OPEN_MS = 600
@@ -1103,7 +1104,7 @@ function WorkspaceFileTreeView({
 
   function handleRowDragStart(row: TreeEntryRow, event: DragEvent<HTMLElement>): void {
     if (!isCurrentlyWritable()) return
-    const paths = state.selected.has(row.path) ? Array.from(state.selected) : [row.path]
+    const paths = visibleDragSources(model, row.path)
     if (canDrag && !canDrag(paths)) {
       event.preventDefault()
       return
@@ -1186,8 +1187,7 @@ function WorkspaceFileTreeView({
     const timer = window.setTimeout(() => {
       const current = touchDragRef.current
       if (!current || current.pointerId !== pointerId) return
-      const currentSelected = model.getSnapshot().selected
-      const sources = currentSelected.has(row.path) ? Array.from(currentSelected) : [row.path]
+      const sources = visibleDragSources(model, row.path)
       if (canDrag && !canDrag(sources)) {
         current.timer = undefined
         return

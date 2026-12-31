@@ -19,6 +19,35 @@ import { createTestFileSystemAdapter } from './fixtures'
 let heightSpy: ReturnType<typeof vi.spyOn> | null = null
 let widthSpy: ReturnType<typeof vi.spyOn> | null = null
 
+async function mouseDrop(source: HTMLElement, target: HTMLElement): Promise<void> {
+  const dataTransfer = new DataTransfer()
+  const event = (type: string) =>
+    Object.assign(new Event(type, { bubbles: true }), { dataTransfer })
+  await act(async () => {
+    source.dispatchEvent(event('dragstart'))
+    target.dispatchEvent(event('drop'))
+  })
+  expect(dataTransfer.getData('application/x-wb-tree-paths')).toBe('["alpha.txt"]')
+}
+
+async function touchDrop(source: HTMLElement, target: HTMLElement): Promise<void> {
+  const hit = vi.spyOn(document, 'elementFromPoint').mockReturnValue(target)
+  const pointer = { pointerType: 'touch', pointerId: 1, bubbles: true }
+  vi.useFakeTimers()
+  try {
+    act(() => {
+      source.dispatchEvent(new PointerEvent('pointerdown', pointer))
+      vi.advanceTimersByTime(450)
+    })
+    await act(async () => {
+      source.dispatchEvent(new PointerEvent('pointerup', pointer))
+    })
+  } finally {
+    vi.useRealTimers()
+    hit.mockRestore()
+  }
+}
+
 class LazyDirectorySlot {
   state: DirectoryLoadState = { status: 'idle' }
   readonly listeners = new Set<() => void>()
@@ -1375,6 +1404,32 @@ describe('@shaulavo/workbench-tree React view', () => {
       alphaRow?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
     })
     expect(onFilteredDelete).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['mouse', mouseDrop],
+    ['touch', touchDrop],
+  ] as const)('limits %s drag sources to visible selected paths', async (_, drop) => {
+    const model = new FileTreeModel({ paths: ['alpha.txt', 'beta.txt', 'alpha-dest/'] })
+    model.setSelectedPaths(['alpha.txt', 'beta.txt'])
+    model.setFilter('alpha')
+    const onMove = vi.fn()
+    const canDrag = vi.fn(() => true)
+    const canDrop = vi.fn(() => true)
+    const host = mount(
+      <FileTreeView model={model} onMove={onMove} canDrag={canDrag} canDrop={canDrop} />,
+    )
+    const source = host.querySelector<HTMLElement>('[data-path="alpha.txt"]')!
+    const target = host.querySelector<HTMLElement>('[data-path="alpha-dest"]')!
+    expect(model.getSelectedPaths()).toEqual(['alpha.txt', 'beta.txt'])
+    expect(model.getSnapshot().projection.rowIndexByPath.has('beta.txt')).toBe(false)
+
+    await drop(source, target)
+    expect(canDrag).toHaveBeenCalledWith(['alpha.txt'])
+    expect(canDrop).toHaveBeenCalledWith(['alpha.txt'], 'alpha-dest')
+    expect(onMove).toHaveBeenCalledExactlyOnceWith([
+      { from: 'alpha.txt', to: 'alpha-dest/alpha.txt' },
+    ])
   })
 
   it('preflights multi-select move collisions before moving any item and restores initialScrollTop after lazy rows load', async () => {
