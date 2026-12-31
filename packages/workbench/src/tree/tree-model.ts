@@ -592,17 +592,22 @@ function remapPaths(
   rebase: (path: string) => string | undefined,
   expandMovedAncestors = false,
 ): Set<string> {
-  let changed = false
-  const next = new Set<string>()
+  // Every listing checks every path, so copy the set only once a path changes.
+  let next: Set<string> | undefined
+  let unchanged = 0
   for (const path of paths) {
     const mapped = rebase(path)
-    if (mapped !== path) changed = true
+    if (!next && mapped === path) {
+      unchanged += 1
+      continue
+    }
+    next ??= new Set(Array.from(paths).slice(0, unchanged))
     if (mapped === undefined) continue
     next.add(mapped)
-    if (expandMovedAncestors && mapped !== path)
-      ancestorsOf(mapped).forEach((ancestor) => next.add(ancestor))
+    if (!expandMovedAncestors || mapped === path) continue
+    for (const ancestor of ancestorsOf(mapped)) next.add(ancestor)
   }
-  return changed ? next : paths
+  return next ?? paths
 }
 
 function moveSources(edits: readonly TreeMutationItem[]): Set<string> {
