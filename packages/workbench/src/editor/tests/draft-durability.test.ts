@@ -203,3 +203,24 @@ test('an absent file can be recreated when its adapter lifts the read-only restr
   expect(await persistDocumentDraft(adapter, path)).toEqual({ status: 'saved' })
   expect(saveDocument).toHaveBeenCalledExactlyOnceWith(path, live.text, undefined)
 })
+
+test('a missing conflict result without metadata preserves the existing write restriction', async () => {
+  const { adapter, draft, saveDocument } = open(live)
+  createEditorBufferSession(draft.buffer).applyText('!')
+  const first = { ...external, readOnly: true, languageId: 'markdown' }
+  expect(syncDocumentDraftFromDisk(adapter, path, first)).toBe('conflict')
+  adapter.loadDocument = async () => ({
+    text: '',
+    revision: undefined,
+    byteLength: 0,
+    missing: true,
+  })
+  const result = await resolveDocumentConflict(adapter, path, draft.conflict!, 'take-theirs')
+  expect(result.status).toBe('conflict')
+  expect(draft.conflict?.diskRevision).toBeUndefined()
+  const retry = await resolveDocumentConflict(adapter, path, draft.conflict!, 'keep-mine')
+  expect(retry.status).toBe('skipped')
+  expect(saveDocument).not.toHaveBeenCalled()
+  expect(draft.languageId).toBe('markdown')
+  expect(draft.readOnly).toBe(true)
+})

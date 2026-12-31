@@ -1294,9 +1294,11 @@ async function takeDiskVersion(
   const disk = await adapter.loadDocument(entry.documentId)
   if (entry.discarded || entry.conflict !== conflict) return skippedResult
   if (disk?.revision !== conflict.diskRevision) {
-    if (disk) {
+    if (isDocumentOnDisk(disk)) {
       entry.languageId = disk.languageId
       entry.readOnly = disk.readOnly
+    } else {
+      entry.readOnly = disk?.readOnly ?? entry.readOnly
     }
     return recordConflict(entry, {
       written: false,
