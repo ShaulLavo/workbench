@@ -32,6 +32,12 @@ export function visibleDragSources(model: FileTreeModel, path: string): string[]
   return Array.from(selected).filter((source) => projection.rowIndexByPath.has(source))
 }
 
+/** True while only a pending create or rename provides the folder. No listing can confirm it yet. */
+function isUnsavedDirectory(model: FileTreeModel, path: string): boolean {
+  const { index } = model
+  return index.getKind(path) === DIRECTORY && index.getConfirmedKind(path) !== DIRECTORY
+}
+
 export const DraftMode = { create: 'create', rename: 'rename' } as const
 export const DIRECTORY = 'directory'
 const LOADED = 'loaded'
@@ -60,6 +66,10 @@ export async function prepareLazyDraft(
   active: () => boolean,
 ): Promise<void> {
   const creating = draft.mode === DraftMode.create
+  if (creating && isUnsavedDirectory(model, draft.parent)) {
+    openTreeDraft(model, draft)
+    return
+  }
   const dirs = [''].concat(ancestorsOf(creating ? draft.parent : draft.path))
   if (creating) dirs.push(draft.parent)
   const ready = (dir: string) =>
