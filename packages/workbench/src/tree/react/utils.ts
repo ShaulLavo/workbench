@@ -6,6 +6,16 @@ export function segmentPathAt(target: EventTarget): string | undefined {
   return (target as Element).closest<HTMLElement>('[data-wb-drop-segment]')?.dataset.wbDropSegment
 }
 
+export function rowPathAt(element: Element): string | undefined {
+  return element.closest<HTMLElement>('[data-wb-tree-row]')?.dataset.path
+}
+
+/** The document reports only the host of a shadow root. The root knows which element has focus. */
+export function activeElementNear(node: Element): Element | null {
+  const root = node.getRootNode() as Document | ShadowRoot
+  return root.activeElement ?? node.ownerDocument.activeElement
+}
+
 export function rowForAction(row: TreeEntryRow, path: string | undefined): TreeEntryRow {
   if (!path || path === row.path) return row
   const segment = row.segments?.find((candidate) => candidate.path === path)

@@ -13,7 +13,7 @@ import {
   type LazyInvalidationEvent,
 } from '@shaulavo/workbench/core'
 import { FileTreeModel, FileTreeView, prepareFileTreeInput } from '@shaulavo/workbench/tree'
-import { NameFieldTree } from './name-field-fixture'
+import { NameFieldTree, ShadowNameFieldTree } from './name-field-fixture'
 import { createIndexedFixture } from './tree-fixture'
 
 const WORKSPACE_PATHS = ['dest/', 'shared.txt']
@@ -542,6 +542,7 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   }
   if (scenario === 'lazy-delete') return <LazyDeleteTree />
   if (scenario === 'name-field') return <NameFieldTree />
+  if (scenario === 'name-field-shadow') return <ShadowNameFieldTree />
   if (scenario === 'bulk') return <BulkDeleteTree />
   if (scenario === 'path-state') return <PathStateTree />
   if (

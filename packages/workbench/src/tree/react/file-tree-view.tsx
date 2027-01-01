@@ -675,11 +675,12 @@ function WorkspaceFileTreeView({
     model.setDraft(undefined)
     if (!isCurrentlyWritable() || toPath === fromPath) return
     if (onRename) {
-      expectRename(fromPath, toPath)
+      const request = expectRename(fromPath, toPath)
       try {
         await onRename(fromPath, toPath)
+        request.accepted = true
       } catch (error) {
-        forgetRename(fromPath, toPath)
+        forgetRename(request)
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
       }
       return
@@ -690,10 +691,10 @@ function WorkspaceFileTreeView({
       kind: 'move',
       moves: [{ from: fromPath, to: toPath, entryKind }],
     } satisfies OptimisticTreeMutation
-    expectRename(fromPath, toPath)
+    const request = expectRename(fromPath, toPath)
     model.select(fromPath, 'replace', 'keyboard')
     const outcome = await moveEntries(edit.moves, [edit])
-    forgetRename(fromPath, toPath)
+    forgetRename(request)
     if (outcome?.status === 'failed')
       onError?.(`Unable to rename ${baseName(fromPath)}`, outcome.error)
   }

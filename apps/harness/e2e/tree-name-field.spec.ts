@@ -56,6 +56,50 @@ test('a rename refused at once returns focus to its row', async ({ page }) => {
   await expect(row(page, 'a.txt')).toBeFocused()
 })
 
+/** Focus alone is not enough. F2 acts on the row the tree calls current. */
+async function expectCurrentRow(page: Page, path: string): Promise<void> {
+  await expect(row(page, path)).toBeFocused()
+  await page.keyboard.press('F2')
+  await expect(field(page)).toHaveAccessibleName(`Rename ${path.split('/').at(-1)}`)
+  await expect(field(page)).toBeFocused()
+}
+
+for (const steps of [
+  ['Publish renames', 'Accept first rename'],
+  ['Accept first rename', 'Publish renames'],
+]) {
+  const order = steps.join(', ')
+
+  test(`the last folder of a compact row keeps the keyboard: ${order}`, async ({ page }) => {
+    await rename(page, 'deep/nested', 'new')
+    await page.keyboard.press('Enter')
+    for (const step of steps) await hostDoes(page, step)
+    await expectCurrentRow(page, 'deep/new')
+  })
+
+  test(`a refused second name keeps the first rename: ${order}`, async ({ page }) => {
+    await rename(page, 'a.txt', 'b.txt')
+    await page.keyboard.press('Enter')
+    await rename(page, 'a.txt', 'taken.txt')
+    await page.keyboard.press('Enter')
+    for (const step of steps) await hostDoes(page, step)
+    await expectCurrentRow(page, 'b.txt')
+  })
+
+  for (const scenario of ['name-field', 'name-field-shadow']) {
+    test(`${scenario} finds a new name after a filter hid it: ${order}`, async ({ page }) => {
+      await page.goto(`/?tree-audit=${scenario}`)
+      await rename(page, 'a.txt', 'b.txt')
+      await page.keyboard.press('Enter')
+      await hostDoes(page, 'Show only c.txt')
+      for (const step of steps) await hostDoes(page, step)
+      await expect(row(page, 'b.txt')).toHaveCount(0)
+      await hostDoes(page, 'Show every file')
+      await expectCurrentRow(page, 'b.txt')
+    })
+  }
+}
+
 for (const action of ['new-file', 'new-folder', 'rename']) {
   test(`Escape after ${action} from the menu returns focus to its row`, async ({ page }) => {
     await row(page, 'src').click({ button: 'right' })

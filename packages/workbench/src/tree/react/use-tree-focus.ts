@@ -1,82 +1,111 @@
 import { useLayoutEffect, useRef, type FocusEvent, type RefObject } from 'react'
 import { isSameOrInside, parentOf } from '../paths'
 import type { FileTreeModel } from '../tree-model'
-import { segmentPathAt } from './utils'
+import { activeElementNear, rowPathAt } from './utils'
 
-const FOCUS_HOLDER = '[data-wb-tree-row], [data-wb-tree-draft]'
+const ROW = '[data-wb-tree-row]'
+const FOCUS_HOLDER = `${ROW}, [data-wb-tree-draft]`
+
+interface Held {
+  readonly element: Element
+  readonly rowPath: string | undefined
+}
+
+interface RenameRequest {
+  readonly from: string
+  readonly to: string
+  accepted: boolean
+}
 
 /**
- * The tree moves focus only when it removes the row or name field that has it. Focus then goes to
- * the model's focused row, or to the tree itself. Anything that took focus since then keeps it.
+ * The tree moves focus only when the row or name field that has it is removed or becomes another
+ * row. Focus then goes to the model's current row, or to the tree itself while that row is hidden.
+ * Anything that took focus since then keeps it.
  */
 export function useTreeFocus(model: FileTreeModel, scrollerRef: RefObject<HTMLElement | null>) {
-  const holder = useRef<Element | null>(null)
+  const holder = useRef<Held | null>(null)
+  const lastPath = useRef<string | undefined>(undefined)
   // A replaced file list says which paths are gone, but not what they were renamed to.
-  const renames = useRef(new Map<string, string>())
+  const renames = useRef(new Set<RenameRequest>())
 
-  function successor(element: Element): string | undefined {
-    const { focusedPath, projection } = model.getSnapshot()
-    if (focusedPath !== undefined && projection.rowIndexByPath.has(focusedPath)) return focusedPath
-    const path =
-      segmentPathAt(element) ?? element.closest<HTMLElement>('[data-wb-tree-row]')?.dataset.path
-    if (path === undefined) return undefined
-    for (const [from, to] of renames.current) {
-      if (!isSameOrInside(path, from)) continue
-      // A replaced list can close the renamed folder, so settle for the closest visible parent.
-      let target = to + path.slice(from.length)
-      while (target !== to && !projection.rowIndexByPath.has(target)) target = parentOf(target)
-      if (projection.rowIndexByPath.has(target)) return target
+  /** A closed folder stands for what it hides. A filter hides a row only for a while. */
+  function closedFolderOr(path: string): string {
+    const { rows, rowIndexByPath } = model.getSnapshot().projection
+    let visible = path
+    while (visible && !rowIndexByPath.has(visible)) visible = parentOf(visible)
+    const row = rows[rowIndexByPath.get(visible) ?? -1]
+    return row?.type === 'entry' && !row.expanded ? visible : path
+  }
+
+  function renamedPath(path: string): string | undefined {
+    for (const { from, to } of renames.current) {
+      const next = isSameOrInside(path, from) ? to + path.slice(from.length) : path
+      if (isSameOrInside(next, to) && model.getEntryKind(to)) return closedFolderOr(next)
     }
     return undefined
   }
 
-  function rowElement(scroller: HTMLElement, path: string): HTMLElement | undefined {
-    const { rows, rowIndexByPath } = model.getSnapshot().projection
-    const row = rows[rowIndexByPath.get(path) ?? -1]
-    if (row?.type !== 'entry') return undefined
-    const elements = scroller.querySelectorAll<HTMLElement>('[data-wb-tree-row]')
-    return Array.from(elements).find((element) => element.dataset.path === row.path)
+  /** A replaced list clears the current row when its path is gone. A pending move only hides it. */
+  function followRename(): void {
+    const { focusedPath, focusModality } = model.getSnapshot()
+    lastPath.current = focusedPath ?? lastPath.current
+    if (lastPath.current === undefined || (focusedPath && model.getEntryKind(focusedPath))) return
+    const path = renamedPath(lastPath.current)
+    if (path !== undefined) model.setFocusedPath(path, focusModality)
   }
 
   function restoreFocus(): void {
     const scroller = scrollerRef.current
-    const removed = holder.current
-    if (!scroller || !removed || removed.isConnected) return
-    const { activeElement, body } = scroller.ownerDocument
-    if (activeElement && activeElement !== body && activeElement !== scroller) {
+    const held = holder.current
+    if (!scroller || !held) return
+    const { draft, focusedPath, focusModality, projection } = model.getSnapshot()
+    const { element } = held
+    // React keeps the element of a compact row when its last folder changes.
+    if (element.isConnected && (draft || rowPathAt(element) === held.rowPath)) return
+    const active = activeElementNear(scroller)
+    if (active && ![scroller.ownerDocument.body, scroller, element].includes(active)) {
       holder.current = null
       return
     }
-    const path = successor(removed)
-    if (path === undefined) {
-      scroller.focus({ preventScroll: true })
+    const path = focusedPath === undefined ? undefined : closedFolderOr(focusedPath)
+    const index = path === undefined ? undefined : projection.rowIndexByPath.get(path)
+    if (index === undefined) {
+      if (!element.isConnected) scroller.focus({ preventScroll: true })
       return
     }
-    // The focused row is always rendered. One that is new to the model gets focus on the next pass.
-    model.setFocusedPath(path, model.getSnapshot().focusModality)
-    rowElement(scroller, path)?.focus()
+    // The current row is always rendered. One that is new to the model gets focus on the next pass.
+    model.setFocusedPath(path, focusModality)
+    const row = scroller.querySelector<HTMLElement>(`[data-index="${index}"] ${ROW}`)
+    if (!row) return
+    row.focus()
+    holder.current = { element: row, rowPath: rowPathAt(row) }
   }
 
   useLayoutEffect(() => {
+    followRename()
     restoreFocus()
-    for (const [from, to] of renames.current) {
-      if (!model.index.hasPath(from) && model.index.hasPath(to)) renames.current.delete(from)
+    for (const request of renames.current) {
+      const published = !model.index.hasPath(request.from) && model.index.hasPath(request.to)
+      if (request.accepted && published) renames.current.delete(request)
     }
   })
 
   return {
-    onFocus(event: FocusEvent<HTMLElement>): void {
-      if (event.target.closest(FOCUS_HOLDER)) holder.current = event.target
+    onFocus({ target }: FocusEvent<HTMLElement>): void {
+      if (!target.closest(FOCUS_HOLDER)) return
+      holder.current = { element: target, rowPath: rowPathAt(target) }
     },
     // React sends no blur for an element it removes. A window switch leaves the element active.
-    onBlur(event: FocusEvent<HTMLElement>): void {
-      if (event.target.ownerDocument.activeElement !== event.target) holder.current = null
+    onBlur({ target }: FocusEvent<HTMLElement>): void {
+      if (activeElementNear(target) !== target) holder.current = null
     },
-    expectRename(from: string, to: string): void {
-      renames.current.set(from, to)
+    expectRename(from: string, to: string): RenameRequest {
+      const request = { from, to, accepted: false }
+      renames.current.add(request)
+      return request
     },
-    forgetRename(from: string, to: string): void {
-      if (renames.current.get(from) === to) renames.current.delete(from)
+    forgetRename(request: RenameRequest): void {
+      renames.current.delete(request)
     },
   }
 }
