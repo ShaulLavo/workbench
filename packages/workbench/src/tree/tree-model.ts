@@ -1032,17 +1032,26 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     return path === '' || Boolean(this.getEntryKind(path) ?? this.index.getConfirmedKind(path))
   }
 
-  private missingFromListing(path: string, listings: WeakSet<DirectoryLoadState>): boolean {
+  private missingFromListing(
+    path: string,
+    isListing: (state: DirectoryLoadState) => boolean,
+  ): boolean {
     if (this.index.getConfirmedKind(path) || this.index.hasPath(path)) return false
     let child = path
     while (child) {
       const parent = parentOf(child)
-      if (listings.has(this.index.getDirectoryLoadState(parent))) {
+      if (isListing(this.index.getDirectoryLoadState(parent))) {
         return (this.index.getKind(child) ?? this.index.getConfirmedKind(child)) !== 'directory'
       }
       child = parent
     }
     return false
+  }
+
+  /** An indexed source lists everything. A reset can leave a lazy folder with no current listing. */
+  private isConfirmedMissing(path: string): boolean {
+    if (this.source?.adapter.indexed) return !this.hasPathStateTarget(path)
+    return this.missingFromListing(path, (state) => state.status === 'loaded')
   }
 
   private reconcilePathState(listings?: WeakSet<DirectoryLoadState>): void {
@@ -1055,7 +1064,10 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
       if (this.index.getConfirmedKind(path) || this.index.hasPath(path)) return path
       // Once a moving file is gone from its old folder, only its new folder can confirm absence.
       const target = settle(path) ?? path
-      if (listings) return this.missingFromListing(target, listings) ? undefined : path
+      if (listings) {
+        const missing = this.missingFromListing(target, (state) => listings.has(state))
+        return missing ? undefined : path
+      }
       return target !== path || this.hasPathStateTarget(path) ? path : undefined
     })
   }
@@ -1133,8 +1145,8 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
         if (mapped === undefined || this.hasPathStateTarget(mapped)) return mapped
         const restored = restore(mapped)
         if (restored === undefined) return undefined
-        if (restored !== mapped) return this.hasPathStateTarget(restored) ? restored : undefined
-        return containsPath(unsettledSources, mapped) ? undefined : mapped
+        if (restored === mapped && !containsPath(unsettledSources, mapped)) return mapped
+        return this.isConfirmedMissing(restored) ? undefined : restored
       }, true)
     }
     this.emit()
