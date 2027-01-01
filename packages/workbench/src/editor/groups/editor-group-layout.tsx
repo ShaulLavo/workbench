@@ -96,7 +96,7 @@ function SortableEditorTab({
   onClose,
   onPin,
 }: SortableTabProps) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `tab:${groupId}:${tab.id}`,
     data: { kind: 'editor-tab', groupId, tabId: tab.id },
   })
@@ -108,13 +108,8 @@ function SortableEditorTab({
   }
 
   return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...attributes}
-      {...listeners}
-      className='wb-editor-sortable-tab'
-    >
+    // Dragging is pointer only. Sortable's attributes would make this wrapper a second Tab stop.
+    <div ref={setNodeRef} style={style} {...listeners} className='wb-editor-sortable-tab'>
       <BarTab
         tabRef={tabRef}
         active={active}
