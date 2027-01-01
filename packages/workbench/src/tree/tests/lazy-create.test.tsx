@@ -218,6 +218,41 @@ it('keeps only the latest create request when both need the same listing', async
   expect(loads).toEqual(['src', parent])
 })
 
+it.each(['new file', 'rename'])(
+  'replaces a name field that a filter hid when opening a %s',
+  async (next) => {
+    const { model, ref, host, choose, finish, onError } = await searchTree()
+    act(() => model.setFilter(''))
+    await act(async () => ref.current!.startRename('needle.md'))
+    expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).not.toBeNull()
+    await act(async () => ref.current!.openFilter('needle.txt'))
+    expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).toBeNull()
+
+    if (next === 'rename') await act(async () => ref.current!.startRename(match))
+    else await choose(match, 'new-file')
+    await finish()
+    expect(model.getSnapshot().draft).toEqual(
+      next === 'rename'
+        ? { mode: 'rename', path: match }
+        : { mode: 'create', parent, kind: 'file' },
+    )
+    expect(onError).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps a visible name field when a filtered create starts', async () => {
+  const { model, ref, host, finish } = await searchTree()
+  act(() => model.setFilter(''))
+  await act(async () => ref.current!.startRename('needle.md'))
+  await act(async () => model.setFilter('needle'))
+  const input = host.querySelector('[data-testid="wb-tree-inline-input"]')
+  expect(input).not.toBeNull()
+  await act(async () => ref.current!.startCreate(parent, 'file'))
+  await finish()
+  expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).toBe(input)
+  expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'needle.md' })
+})
+
 it('does not publish a draft after unmount even when the model stays bound', async () => {
   const { model, adapter, choose, finish, loads, onError } = await searchTree()
   const shared = bindFileSystemAdapter(model, adapter)
