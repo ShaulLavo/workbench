@@ -56,8 +56,9 @@ for (const scenario of ['name-field', 'name-field-shadow']) {
       await page.keyboard.press('Enter')
       await page.getByRole('textbox', { name: 'Filter files' }).click()
       for (const step of steps) await hostDoes(page, step)
-      await page.keyboard.type('txt')
-      await expect(page.getByRole('textbox', { name: 'Filter files' })).toHaveValue('txt')
+      const shown = steps.length === 1 ? 'a.txt' : 'b.txt'
+      await expect(row(page, shown)).toBeVisible()
+      await expect(page.getByRole('textbox', { name: 'Filter files' })).toBeFocused()
     })
 
     test(`a slow rename returns the keyboard to its row, ${title}`, async ({ page }) => {
