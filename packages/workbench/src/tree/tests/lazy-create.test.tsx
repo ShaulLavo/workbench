@@ -1,6 +1,10 @@
 import { act, createRef, StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { DirectoryLoadState, LazyInvalidationEvent } from '../../core/index'
+import type {
+  DirectoryLoadState,
+  LazyInvalidationEvent,
+  OptimisticTreeMutation,
+} from '../../core/index'
 import { createSubscribable } from '../../core/subscribable'
 import { cleanupMounted, mount, rerender, unmountMounted } from '../../tests/mount'
 import { bindFileSystemAdapter, FileTreeModel } from '../model'
@@ -170,6 +174,26 @@ it('rejects a folder invalidated while loading its children', async () => {
   expect(onError).toHaveBeenCalledTimes(1)
 })
 
+it.each([
+  ['a new folder', { kind: 'create', path: 'needles', entryKind: 'directory' }],
+  [
+    'a renamed folder',
+    { kind: 'move', moves: [{ from: 'src', to: 'needles', entryKind: 'directory' }] },
+  ],
+] satisfies [string, OptimisticTreeMutation][])(
+  'creates inside %s that is still being saved',
+  async (_title, edit) => {
+    const { model, ref, loads, onError } = await searchTree()
+    act(() => void model.beginOptimistic([edit]))
+    expect(model.index.getConfirmedKind('needles')).toBeUndefined()
+    await act(async () => ref.current!.startCreate('needles', 'file'))
+    expect(onError).not.toHaveBeenCalled()
+    expect(model.getSnapshot().filter).toBe('')
+    expect(model.getSnapshot().draft).toEqual({ mode: 'create', parent: 'needles', kind: 'file' })
+    expect(loads).toEqual([])
+  },
+)
+
 it('lets a newer lazy rename win even if the user finishes it before the create load', async () => {
   const { model, ref, choose, loads, finish, onError } = await searchTree()
   await choose(parent, 'new-folder')
@@ -192,6 +216,41 @@ it('keeps only the latest create request when both need the same listing', async
   await finish()
   expect(model.getSnapshot().draft).toEqual({ mode: 'create', kind: 'directory', parent })
   expect(loads).toEqual(['src', parent])
+})
+
+it.each(['new file', 'rename'])(
+  'replaces a name field that a filter hid when opening a %s',
+  async (next) => {
+    const { model, ref, host, choose, finish, onError } = await searchTree()
+    act(() => model.setFilter(''))
+    await act(async () => ref.current!.startRename('needle.md'))
+    expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).not.toBeNull()
+    await act(async () => ref.current!.openFilter('needle.txt'))
+    expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).toBeNull()
+
+    if (next === 'rename') await act(async () => ref.current!.startRename(match))
+    else await choose(match, 'new-file')
+    await finish()
+    expect(model.getSnapshot().draft).toEqual(
+      next === 'rename'
+        ? { mode: 'rename', path: match }
+        : { mode: 'create', parent, kind: 'file' },
+    )
+    expect(onError).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps a visible name field when a filtered create starts', async () => {
+  const { model, ref, host, finish } = await searchTree()
+  act(() => model.setFilter(''))
+  await act(async () => ref.current!.startRename('needle.md'))
+  await act(async () => model.setFilter('needle'))
+  const input = host.querySelector('[data-testid="wb-tree-inline-input"]')
+  expect(input).not.toBeNull()
+  await act(async () => ref.current!.startCreate(parent, 'file'))
+  await finish()
+  expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).toBe(input)
+  expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'needle.md' })
 })
 
 it('does not publish a draft after unmount even when the model stays bound', async () => {

@@ -462,6 +462,62 @@ describe('@shaulavo/workbench-tree engine', () => {
       list(model, 'src', ['a.ts', 'b.ts'])
       expectState(model, path)
     })
+
+    it.each([
+      { selected: 'src/a.ts', names: ['a.ts', 'b.ts'], path: 'src/a.ts' },
+      { selected: 'src/a.ts', names: ['b.ts'], path: undefined },
+      { selected: 'lib/a.ts', names: ['a.ts', 'b.ts'], path: 'src/a.ts' },
+      { selected: 'lib/a.ts', names: ['b.ts'], path: undefined },
+    ])(
+      'keeps $selected after a reset and a rejected move until the old folder lists $names',
+      ({ selected, names, path }) => {
+        const { model, reject } = startMove()
+        model.select(selected)
+        model.setDraft(rename(selected))
+        model.applyLazyInvalidation({ reset: true, directories: [], operations: [] }, undefined)
+        expect(model.index.hasPath(selected)).toBe(false)
+        reject()
+        expectState(model, 'src/a.ts')
+        list(model, '', ['src'])
+        expectState(model, 'src/a.ts')
+        list(model, 'src', names)
+        expectState(model, path)
+      },
+    )
+
+    it('follows the latest indexed snapshot when the move is rejected', () => {
+      const model = new FileTreeModel()
+      const publish = (revision: number, files: readonly string[]) =>
+        model.replaceSnapshot({
+          revision,
+          entries: files.map((path) => ({ path, kind: 'file' })),
+          loadedDirectoryPaths: new Set(['']),
+        })
+      model.connectSource({
+        listFiles: async () => [],
+        indexed: {
+          snapshot: createSubscribable<IndexedTreeSnapshot | undefined>(undefined),
+          subscribePatches: () => () => {},
+          requestResync: async () => {},
+        },
+      })
+      publish(1, ['src/a.ts', 'src/b.ts'])
+      model.select('src/a.ts')
+      model.setDraft(rename('src/a.ts'))
+      const operationId = model.beginOptimistic(edits)
+      publish(2, ['src/b.ts'])
+      expectState(model, 'src/a.ts')
+      model.finishOptimistic(operationId, [], true)
+      expectState(model, undefined)
+    })
+
+    it('forgets the file when the old folder is gone after a reset and a rejected move', () => {
+      const { model, reject } = startMove()
+      model.applyLazyInvalidation({ reset: true, directories: [], operations: [] }, undefined)
+      list(model, '', ['other'])
+      reject()
+      expectState(model, undefined)
+    })
   })
 
   it('keeps a failed lazy reload stale and ignores any result from an invalidated generation', async () => {
