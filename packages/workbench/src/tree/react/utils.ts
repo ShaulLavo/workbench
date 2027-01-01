@@ -7,9 +7,17 @@ export function segmentPathAt(target: EventTarget): string | undefined {
 }
 
 /** The document reports only the host of a shadow root. The root knows which element has focus. */
-function activeElementNear(node: Element): Element | null {
+export function activeElementNear(node: Element): Element | null {
   const root = node.getRootNode() as Document | ShadowRoot
-  return root.activeElement ?? node.ownerDocument.activeElement
+  if (root.activeElement) return root.activeElement
+  // React can restore focus to the shadow host itself when the name field unmounts.
+  const active = node.ownerDocument.activeElement
+  return 'host' in root && active === root.host ? null : active
+}
+
+export interface FocusedRow {
+  readonly element: Element
+  readonly path: string
 }
 
 /** True until the user opens another name field or focuses anything but the row being renamed. */
@@ -18,12 +26,15 @@ export function canFocusRenamed(
   scroller: HTMLElement,
   formerPath: string,
   earlierReply: Element | undefined,
+  focusedRow: FocusedRow | null,
 ): boolean {
   if (model.getSnapshot().draft) return false
   const active = activeElementNear(scroller)
   if (!active || active === scroller || active === scroller.ownerDocument.body) return true
   if (active === earlierReply) return true
   if (!scroller.contains(active)) return false
+  // A compact row can keep focus while React reuses its element for the parent folder.
+  if (active === focusedRow?.element && isSameOrInside(focusedRow.path, formerPath)) return true
   // When the host throws at once, the closing name field still has focus.
   if (active.closest('[data-wb-inline-rename]')) return true
   const path = active.closest<HTMLElement>('[data-wb-tree-row]')?.dataset.path

@@ -1,8 +1,9 @@
 import { act, createRef, StrictMode, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IndexedTreePatch, OptimisticTreeMutation, TreeEditResult } from '../../core/index'
 import { createSubscribable } from '../../core/subscribable'
-import { cleanupMounted, mount } from '../../tests/mount'
+import { cleanupMounted, mount, rerender } from '../../tests/mount'
 import { FileTreeModel, prepareFileTreeInput } from '../index'
 import { FileTreeView, type FileTreeViewHandle } from '../react'
 import { createTestFileSystemAdapter } from './fixtures'
@@ -189,6 +190,38 @@ describe('focus after a delegated rename', () => {
     if (action === 'types another name') expectUnfinishedName(host, model)
   })
 
+  it.each(['publish first', 'reply first', 'refuse', 'throw'])(
+    'restores the row in a focusable shadow host (%s)',
+    async (order) => {
+      const host = mount(<></>)
+      host.tabIndex = -1
+      const root = host.attachShadow({ mode: 'open' })
+      const tree = root.appendChild(document.createElement('div'))
+      const model = new FileTreeModel({ paths: ['a.txt', 'c.txt'] })
+      const reply = Promise.withResolvers<void>()
+      const onRename = () => {
+        if (order === 'throw') throw new Error('exists')
+        return reply.promise
+      }
+      const view = <FileTreeView model={model} onRename={onRename} />
+      act(() => rerender(<StrictMode>{createPortal(view, tree)}</StrictMode>))
+      focus(tree, row('a.txt'))
+      press(find(tree, row('a.txt')), 'F2')
+      const field = find(tree, FIELD) as HTMLInputElement
+      expect(root.activeElement).toBe(field)
+      enterName(field, 'b.txt')
+      press(field, 'Enter')
+      if (order === 'publish first') act(() => publications['prepared list'](model))
+      if (order === 'refuse') await act(async () => reply.reject(new Error('exists')))
+      if (order !== 'throw' && order !== 'refuse') await act(async () => reply.resolve())
+      if (order === 'reply first') act(() => publications['prepared list'](model))
+      const path = order === 'refuse' || order === 'throw' ? 'a.txt' : 'b.txt'
+      expect(root.activeElement).toBe(find(tree, row(path)))
+      press(root.activeElement!, 'F2')
+      expect(find(tree, FIELD).getAttribute('aria-label')).toBe(`Rename ${path}`)
+    },
+  )
+
   it('refusal by an immediate throw', () => {
     const { host, onError } = hostRename(() => {
       throw new Error('exists')
@@ -307,10 +340,16 @@ describe('the current row after a list replaces the renamed one', () => {
     },
   )
 
-  it.each([true, false])(
-    'follows a folder that leaves its compact row (reply first: %s)',
-    async (early) => {
+  it.each([
+    { early: true, refocus: false },
+    { early: false, refocus: false },
+    { early: true, refocus: true },
+    { early: false, refocus: true },
+  ])(
+    'follows a folder that leaves its compact row (reply first: $early, refocus: $refocus)',
+    async ({ early, refocus }) => {
       const { model, host, accept } = startRename(['a/b/f.txt'], 'a/b', 'n', ['a', 'a/b'])
+      if (refocus) focus(host, row('a/b'))
       if (early) await accept()
       list(model, 'a/n/f.txt', 'a/other.txt')
       if (!early) await accept()

@@ -367,8 +367,14 @@ function WorkspaceFileTreeView({
   const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmation | null>(null)
   const [deleteError, setDeleteError] = useState<string | undefined>()
   const [deleting, setDeleting] = useState(false)
-  const { focusRequest, setFocusRequest, submitRename, handleBeforeFocus, handleFocusHandled } =
-    useRowFocus(model, scrollerRef)
+  const {
+    focusRequest,
+    setFocusRequest,
+    submitRename,
+    handleRowFocus,
+    handleBeforeFocus,
+    handleFocusHandled,
+  } = useRowFocus(model, scrollerRef)
   const [scrollRequest, setScrollRequest] = useState<{
     readonly seq: number
     readonly index: number
@@ -1402,18 +1408,7 @@ function WorkspaceFileTreeView({
               onBeforeFocus={handleBeforeFocus}
               onFocusHandled={handleFocusHandled}
               onRowElementChange={onRowElementChange}
-              onRowFocus={(focusedEntry) => {
-                const current = model.getSnapshot()
-                const alreadyFocused =
-                  current.focusedPath === focusedEntry.path ||
-                  (focusedEntry.segments?.some((seg) => seg.path === current.focusedPath) ?? false)
-                if (!alreadyFocused) {
-                  model.setFocusedPath(
-                    focusedEntry.path,
-                    current.focusedPath === undefined ? 'keyboard' : current.focusModality,
-                  )
-                }
-              }}
+              onRowFocus={handleRowFocus}
               onActivate={handleActivateRow}
               onDoubleClickRename={
                 writable

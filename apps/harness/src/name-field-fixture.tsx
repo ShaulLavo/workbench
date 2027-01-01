@@ -20,12 +20,12 @@ function createSlowRenameHost() {
       })
       return reply.promise
     },
-    publish(): void {
+    publish(paths: readonly string[] = PATHS): void {
       const renamed = (path: string) => {
         const reply = replies.find(({ from }) => `${path}/`.startsWith(`${from}/`))
         return reply ? reply.to + path.slice(reply.from.length) : path
       }
-      model.replacePreparedInput(prepareFileTreeInput(PATHS.map(renamed)))
+      model.replacePreparedInput(prepareFileTreeInput(paths.map(renamed)))
     },
     filter: (text: string) => model.setFilter(text),
     accept: () => replies[0]?.settle(),
@@ -38,8 +38,11 @@ export function NameFieldTree() {
   const [submitted, setSubmitted] = useState<readonly string[]>([])
   return (
     <>
-      <button type='button' onClick={host.publish}>
+      <button type='button' onClick={() => host.publish()}>
         Publish renames
+      </button>
+      <button type='button' onClick={() => host.publish(PATHS.concat('deep/other.txt'))}>
+        Publish with sibling
       </button>
       <button type='button' onClick={host.accept}>
         Accept first rename
@@ -73,5 +76,9 @@ export function ShadowNameFieldTree() {
   function attach(host: HTMLDivElement | null): void {
     if (host) setRoot(host.shadowRoot ?? host.attachShadow({ mode: 'open' }))
   }
-  return <div ref={attach}>{root ? createPortal(<NameFieldTree />, root) : null}</div>
+  return (
+    <div ref={attach} tabIndex={-1}>
+      {root ? createPortal(<NameFieldTree />, root) : null}
+    </div>
+  )
 }

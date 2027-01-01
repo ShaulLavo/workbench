@@ -69,13 +69,14 @@ for (const scenario of ['name-field', 'name-field-shadow']) {
       await expectCurrentRow(page, steps.length === 1 ? 'a.txt' : 'b.txt')
     })
   }
-}
 
-test('a rename refused at once returns focus to its row', async ({ page }) => {
-  await rename(page, 'a.txt', 'taken.txt')
-  await page.keyboard.press('Enter')
-  await expect(row(page, 'a.txt')).toBeFocused()
-})
+  test(`a rename refused at once returns focus to its row, ${scenario}`, async ({ page }) => {
+    await page.goto(`/?tree-audit=${scenario}`)
+    await rename(page, 'a.txt', 'taken.txt')
+    await page.keyboard.press('Enter')
+    await expectCurrentRow(page, 'a.txt')
+  })
+}
 
 for (const steps of [
   ['Publish renames', 'Accept first rename'],
@@ -87,6 +88,19 @@ for (const steps of [
     await rename(page, 'deep/nested', 'new')
     await page.keyboard.press('Enter')
     for (const step of steps) await hostDoes(page, step)
+    await expectCurrentRow(page, 'deep/new')
+  })
+
+  test(`a click on a compact row follows its renamed folder when it splits: ${order}`, async ({
+    page,
+  }) => {
+    await rename(page, 'deep/nested', 'new')
+    await page.keyboard.press('Enter')
+    await row(page, 'deep/nested').click()
+    await expect(row(page, 'deep/nested')).toBeFocused()
+    for (const step of steps) {
+      await hostDoes(page, step === 'Publish renames' ? 'Publish with sibling' : step)
+    }
     await expectCurrentRow(page, 'deep/new')
   })
 
