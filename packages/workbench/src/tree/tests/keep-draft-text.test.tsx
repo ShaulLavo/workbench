@@ -1,8 +1,11 @@
 import { act, createRef, StrictMode } from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { cleanupMounted, mount } from '../../tests/mount'
+import { createSubscribable, type DirectoryLoadState } from '../../core/index'
+import { cleanupMounted, mount, rerender } from '../../tests/mount'
 import { FileTreeModel, prepareFileTreeInput } from '../model'
 import { FileTreeView, type FileTreeViewHandle } from '../react'
+import { createTestFileSystemAdapter } from './fixtures'
 
 afterEach(() => {
   cleanupMounted()
@@ -194,4 +197,73 @@ it('validates the kept text against the latest siblings', () => {
   act(() => model.replacePreparedInput(prepareFileTreeInput([file])))
   expect(field()!.getAttribute('aria-invalid')).toBe('false')
   expect(field()!.value).toBe(typed)
+})
+
+it.each([
+  { mode: 'create', kind: 'file', parent: 'src', text: '' },
+  { mode: 'rename', path: file, text: 'old.ts' },
+] as const)('focuses a $mode field opened together with the tree', (draft) => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360)
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(280)
+  const model = new FileTreeModel({ paths: [file], initialExpanded: ['src'] })
+  const button = <button type='button'>Show tree</button>
+  const host = mount(<>{button}</>)
+  host.querySelector('button')!.focus()
+  act(() => {
+    model.setDraft(draft)
+    rerender(
+      <>
+        {button}
+        <FileTreeView model={model} />
+      </>,
+    )
+  })
+  const field = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')!
+  expect(field.value).toBe(draft.text)
+  expect(document.activeElement === field).toBe(true)
+  if (draft.mode === 'rename') expect([field.selectionStart, field.selectionEnd]).toEqual([0, 3])
+  typeName(field, typed)
+  expect(model.getSnapshot().draft?.text).toBe(typed)
+})
+
+it('protects a focused lazy rename in a shadow root until focus moves elsewhere', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360)
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(280)
+  const root = mount(<></>).attachShadow({ mode: 'open' })
+  const listing = createSubscribable<DirectoryLoadState>({
+    status: 'loaded',
+    entries: [
+      { name: 'old.ts', kind: 'file' },
+      { name: 'other.ts', kind: 'file' },
+    ],
+  })
+  const adapter = createTestFileSystemAdapter({
+    workspaceId: 'shadow-rename',
+    lazy: {
+      getDirectoryState: () => listing,
+      loadDirectory: async () => {},
+      subscribeInvalidation: () => () => {},
+    },
+  })
+  const model = new FileTreeModel()
+  const ref = createRef<FileTreeViewHandle>()
+  const view = <FileTreeView model={model} adapter={adapter} ref={ref} />
+  await act(async () => rerender(createPortal(view, root)))
+  const field = () => root.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')!
+  await act(async () => ref.current!.startRename('old.ts'))
+  expect(root.activeElement).toBe(field())
+  await act(async () => ref.current!.startRename('other.ts'))
+  expect(field().value).toBe('old.ts')
+  act(() => model.setFilter('other'))
+  expect(field()).toBeNull()
+  const other = root.querySelector<HTMLElement>('[data-testid="wb-tree-row-other.ts"]')!
+  act(() => other.focus())
+  act(() => model.setFilter(''))
+  expect(field().value).toBe('old.ts')
+  expect(root.activeElement).toBe(other)
+  await act(async () => {
+    other.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+  })
+  expect(field().value).toBe('other.ts')
+  expect(root.activeElement).toBe(field())
 })

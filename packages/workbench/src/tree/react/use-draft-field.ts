@@ -15,12 +15,11 @@ export function useDraftField(
   { draft, draftId }: FileTreeStateSnapshot,
   scroller: RefObject<HTMLElement | null>,
 ): TreeDraftField | undefined {
-  const opened = useRef(draftId)
+  const opened = useRef<number | undefined>(undefined)
   const selection = useRef<Parameters<HTMLInputElement['setSelectionRange']> | null>(null)
   const mode = draft?.mode
 
   useLayoutEffect(() => {
-    opened.current = draftId
     selection.current = null
     const doc = scroller.current?.ownerDocument
     if (!mode || !doc) return

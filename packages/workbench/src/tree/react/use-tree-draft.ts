@@ -3,12 +3,20 @@ import type { EntryKind, FileSystemAdapter } from '../../core/index'
 import type { BoundFileTreeAdapter } from '../adapter-bridge'
 import { baseName, isTreePath, normalizeTreePath } from '../paths'
 import type { FileTreeModel, TreeDraft } from '../tree-model'
-import { clearHiddenDraft, DIRECTORY, DraftMode, openTreeDraft, prepareLazyDraft } from './utils'
+import {
+  activeElementNear,
+  clearHiddenDraft,
+  DIRECTORY,
+  DraftMode,
+  openTreeDraft,
+  prepareLazyDraft,
+} from './utils'
 
 export function useTreeDraft(
   model: FileTreeModel,
   adapter: FileSystemAdapter | undefined,
   boundRef: RefObject<BoundFileTreeAdapter | null>,
+  scrollerRef: RefObject<HTMLElement | null>,
   isCurrentlyWritable: () => boolean,
   readOnly: boolean,
   onError: ((message: string, error: unknown) => void) | undefined,
@@ -30,7 +38,13 @@ export function useTreeDraft(
       return
     }
     const bound = boundRef.current
-    if (!bound || editing) return
+    if (!bound) return
+    if (editing) {
+      const scroller = scrollerRef.current
+      const active = scroller && activeElementNear(scroller)
+      if (active?.closest('[data-wb-inline-rename]') && scroller?.contains(active)) return
+      model.setDraft(undefined)
+    }
     const cancel = () => {
       if (pending.current !== cancel) return
       pending.current = null
