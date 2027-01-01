@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import {
   DndContext,
   PointerSensor,
@@ -35,6 +35,7 @@ import { BarTab, BarTabStrip, cx } from '../../ui/index'
 import type { EditorPlugin } from '@singapore-editor/dom'
 import type { HighlightingService, HighlightingThemeSource } from '@singapore-editor/highlighting'
 import { CodeEditor } from '../code-editor'
+import { useTabKeyboard } from '../use-tab-keyboard'
 import { findGroupNode, type GroupDropEdge } from './model'
 import { useDocumentFocusRequest, useOpenDocumentDrafts } from './use-open-drafts'
 
@@ -74,16 +75,27 @@ interface SortableTabProps {
   readonly groupId: GroupId
   readonly tab: EditorTabDescriptor
   readonly active: boolean
+  readonly tabRef: Ref<HTMLDivElement>
   readonly onSelect: (
     tab: EditorTabDescriptor,
     focus: ActivationFocusDecision,
     target: HTMLElement,
   ) => void
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
   readonly onClose: (tabId: TabId) => void
   readonly onPin: (tabId: TabId) => void
 }
 
-function SortableEditorTab({ groupId, tab, active, onSelect, onClose, onPin }: SortableTabProps) {
+function SortableEditorTab({
+  groupId,
+  tab,
+  active,
+  tabRef,
+  onSelect,
+  onKeyDown,
+  onClose,
+  onPin,
+}: SortableTabProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `tab:${groupId}:${tab.id}`,
     data: { kind: 'editor-tab', groupId, tabId: tab.id },
@@ -104,6 +116,7 @@ function SortableEditorTab({ groupId, tab, active, onSelect, onClose, onPin }: S
       className='wb-editor-sortable-tab'
     >
       <BarTab
+        tabRef={tabRef}
         active={active}
         label={tab.label}
         title={tab.title}
@@ -116,6 +129,7 @@ function SortableEditorTab({ groupId, tab, active, onSelect, onClose, onPin }: S
           onSelect(tab, resolved, event.currentTarget)
         }}
         onDoubleClickLabel={tab.preview ? () => onPin(tab.id) : undefined}
+        onTabKeyDown={onKeyDown}
         onClose={() => onClose(tab.id)}
         onMouseDown={(event) => {
           if (event.button === 1) {
@@ -180,6 +194,9 @@ function EditorGroupPane({
     data: { kind: 'group-body', groupId: group.id },
   })
   const [focusRequest, setFocusRequest] = useDocumentFocusRequest(documents)
+  const tabNodesRef = useRef<Map<TabId, HTMLDivElement>>(new Map())
+  const closeTab = (groupId: GroupId, tabId: TabId) => groups.closeTabs(groupId, [tabId])
+  const handleTabKeyDown = useTabKeyboard(group.id, group.tabs, tabNodesRef, closeTab)
 
   const selectedTab = group.tabs.find((t) => t.id === group.selectedTabId) ?? group.tabs[0] ?? null
   const sortableIds = group.tabs.map((tab) => `tab:${group.id}:${tab.id}`)
@@ -197,12 +214,16 @@ function EditorGroupPane({
     >
       <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
         <BarTabStrip label={`Editors in ${group.id}`} actions={renderTabActions?.(group)}>
-          {group.tabs.map((tab) => (
+          {group.tabs.map((tab, index) => (
             <SortableEditorTab
               key={tab.id}
               groupId={group.id}
               tab={tab}
               active={tab.id === selectedTab?.id}
+              tabRef={(node) => {
+                if (node) tabNodesRef.current.set(tab.id, node)
+                else tabNodesRef.current.delete(tab.id)
+              }}
               onSelect={(item, decision, target) => {
                 if (!decision.shouldFocusEditor) {
                   dismissSoftKeyboardOnTouchActivation(decision, target)
@@ -210,7 +231,8 @@ function EditorGroupPane({
                 setFocusRequest((prev) => ({ documents, decision, seq: prev.seq + 1 }))
                 groups.selectTab(group.id, item.id, decision)
               }}
-              onClose={(tabId) => groups.closeTabs(group.id, [tabId])}
+              onKeyDown={(event) => handleTabKeyDown(index, event)}
+              onClose={(tabId) => closeTab(group.id, tabId)}
               onPin={(tabId) => groups.pinTab(group.id, tabId)}
             />
           ))}

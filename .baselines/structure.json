@@ -162,8 +162,8 @@
     },
     {
       "key": "component-files packages/workbench/src/editor/editor-tab-bar.tsx",
-      "allowance": 6,
-      "reason": "Tab reveal, drag slot and keyboard focus calculations live with the tab bar."
+      "allowance": 5,
+      "reason": "Tab hint, reveal and drag slot calculations live with the tab bar."
     },
     {
       "key": "component-files packages/workbench/src/editor/editor-workbench.tsx",
