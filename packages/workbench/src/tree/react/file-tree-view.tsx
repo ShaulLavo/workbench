@@ -54,9 +54,15 @@ import {
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
 import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
-import { useTreeFocus } from './use-tree-focus'
 import { useTreeDraft } from './use-tree-draft'
-import { clearHiddenDraft, rowForAction, segmentPathAt, visibleDragSources } from './utils'
+import {
+  canFocusRenamed,
+  clearHiddenDraft,
+  onFocusMove,
+  rowForAction,
+  segmentPathAt,
+  visibleDragSources,
+} from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
 const HOVER_OPEN_MS = 600
@@ -293,6 +299,12 @@ export function FileTreeView(props: FileTreeViewProps) {
   return <WorkspaceFileTreeView key={scope.generation} {...props} />
 }
 
+/** Asks for focus after the host answered a rename. `order` counts the submitted names. */
+interface RenameReply {
+  readonly order: number
+  readonly canFocus: () => boolean
+}
+
 function WorkspaceFileTreeView({
   model: externalModel,
   adapter,
@@ -370,6 +382,7 @@ function WorkspaceFileTreeView({
   const [focusRequest, setFocusRequest] = useState<{
     readonly path: string
     readonly seq: number
+    readonly rename?: RenameReply
   } | null>(null)
   const [scrollRequest, setScrollRequest] = useState<{
     readonly seq: number
@@ -378,6 +391,9 @@ function WorkspaceFileTreeView({
     readonly align: 'auto' | 'start' | 'center' | 'end'
   }>({ seq: 0, index: -1, behavior: 'auto', align: 'auto' })
   const focusSeqRef = useRef(0)
+  const renameCountRef = useRef(0)
+  // Replies to overlapping renames may each move focus on, but never back to an older one.
+  const renameFocusRef = useRef<{ readonly row: Element; readonly order: number } | null>(null)
   const readOnlyRef = useRef(readOnly)
   const activeBatches = useRef(new Set<AbortController>())
   const lastSelectedRef = useRef<ReadonlySet<string>>(state.selected)
@@ -422,6 +438,7 @@ function WorkspaceFileTreeView({
       readonly behavior?: 'auto' | 'smooth'
       readonly align?: 'auto' | 'start' | 'center' | 'end'
     },
+    rename?: RenameReply,
   ): void {
     focusSeqRef.current += 1
     const seq = focusSeqRef.current
@@ -432,8 +449,37 @@ function WorkspaceFileTreeView({
       behavior: options?.behavior ?? 'auto',
       align: options?.align ?? 'auto',
     })
-    setFocusRequest({ path, seq })
+    setFocusRequest({ path, seq, rename })
   }
+
+  /** A reply can come late. It moves focus only while the user has not moved on. */
+  function focusRenamed(path: string, formerPath: string, order: number): void {
+    const canFocus = () => {
+      const scroller = scrollerRef.current
+      const earlier = renameFocusRef.current
+      const earlierRow = earlier && earlier.order < order ? earlier.row : undefined
+      return scroller !== null && canFocusRenamed(model, scroller, formerPath, earlierRow)
+    }
+    if (canFocus()) requestRowFocus(path, undefined, { order, canFocus })
+  }
+
+  function handleBeforeFocus(row: HTMLElement): boolean {
+    const rename = focusRequest?.rename
+    if (!rename) return true
+    if (!rename.canFocus()) return false
+    renameFocusRef.current = { row, order: rename.order }
+    return true
+  }
+
+  // A rename can be answered before its row exists. Moving on meanwhile drops the waiting request.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current
+    const canFocus = focusRequest?.rename?.canFocus
+    if (!scroller || !canFocus) return
+    return onFocusMove(scroller, () => {
+      if (!canFocus()) setFocusRequest((current) => (current === focusRequest ? null : current))
+    })
+  }, [focusRequest])
 
   function requestRowScroll(
     path: string,
@@ -454,13 +500,10 @@ function WorkspaceFileTreeView({
     return true
   }
 
-  const { onFocus, onBlur, expectRename, forgetRename } = useTreeFocus(model, scrollerRef)
-
   const { beginCreate, beginRename } = useTreeDraft(
     model,
     adapter,
     boundRef,
-    scrollerRef,
     isCurrentlyWritable,
     readOnly,
     onError,
@@ -637,6 +680,7 @@ function WorkspaceFileTreeView({
     } satisfies OptimisticTreeMutation
     const operationId = model.beginOptimistic([edit])
     model.select(fullPath, 'replace', 'keyboard')
+    requestRowFocus(fullPath)
     try {
       if (kind === 'directory') await adapter?.createDirectory(fullPath, { operationId })
       if (kind === 'file') await adapter?.createFile(fullPath, '', { operationId })
@@ -673,14 +717,18 @@ function WorkspaceFileTreeView({
   async function commitRename(fromPath: string, nextName: string): Promise<void> {
     const toPath = joinPath(parentOf(fromPath), nextName)
     model.setDraft(undefined)
-    if (!isCurrentlyWritable() || toPath === fromPath) return
+    if (!isCurrentlyWritable() || toPath === fromPath) {
+      requestRowFocus(fromPath)
+      return
+    }
+    renameCountRef.current += 1
+    const order = renameCountRef.current
     if (onRename) {
-      const request = expectRename(fromPath, toPath)
       try {
         await onRename(fromPath, toPath)
-        request.accepted = true
+        focusRenamed(toPath, fromPath, order)
       } catch (error) {
-        forgetRename(request)
+        focusRenamed(fromPath, toPath, order)
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
       }
       return
@@ -691,11 +739,15 @@ function WorkspaceFileTreeView({
       kind: 'move',
       moves: [{ from: fromPath, to: toPath, entryKind }],
     } satisfies OptimisticTreeMutation
-    const request = expectRename(fromPath, toPath)
     model.select(fromPath, 'replace', 'keyboard')
     const outcome = await moveEntries(edit.moves, [edit])
-    forgetRename(request)
-    if (outcome?.status === 'failed')
+    if (!outcome) return
+    if (outcome.status === 'completed') {
+      if (model.getSnapshot().focusedPath === toPath) focusRenamed(toPath, fromPath, order)
+      return
+    }
+    if (model.getSnapshot().focusedPath === fromPath) focusRenamed(fromPath, toPath, order)
+    if (outcome.status === 'failed')
       onError?.(`Unable to rename ${baseName(fromPath)}`, outcome.error)
   }
 
@@ -1249,8 +1301,6 @@ function WorkspaceFileTreeView({
       data-wb-tree=''
       className={className ? `wb-tree ${className}` : 'wb-tree'}
       style={style}
-      onFocus={onFocus}
-      onBlur={onBlur}
     >
       {filterVisible ? (
         <div className='wb-tree-filter-bar'>
@@ -1397,6 +1447,7 @@ function WorkspaceFileTreeView({
                   ? focusRequest.seq
                   : undefined
               }
+              onBeforeFocus={handleBeforeFocus}
               onFocusHandled={handleFocusHandled}
               onRowElementChange={onRowElementChange}
               onRowFocus={(focusedEntry) => {
@@ -1427,7 +1478,10 @@ function WorkspaceFileTreeView({
                 openMenuFor(targetRow, { x: event.clientX, y: event.clientY })
               }}
               onCommitRename={(from, next) => void commitRename(from, next)}
-              onCancelDraft={() => model.setDraft(undefined)}
+              onCancelDraft={() => {
+                model.setDraft(undefined)
+                requestRowFocus(row.path)
+              }}
               onHoverPrefetch={(path) => adapter?.prefetch?.(path)}
               onRowDragStart={handleRowDragStart}
               onRowDragOver={handleRowDragOver}

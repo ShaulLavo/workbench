@@ -1,19 +1,42 @@
 import type { BoundFileTreeAdapter } from '../adapter-bridge'
-import { ancestorsOf } from '../paths'
+import { ancestorsOf, isSameOrInside } from '../paths'
 import type { FileTreeModel, TreeDraft, TreeEntryRow } from '../tree-model'
 
 export function segmentPathAt(target: EventTarget): string | undefined {
   return (target as Element).closest<HTMLElement>('[data-wb-drop-segment]')?.dataset.wbDropSegment
 }
 
-export function rowPathAt(element: Element): string | undefined {
-  return element.closest<HTMLElement>('[data-wb-tree-row]')?.dataset.path
-}
-
 /** The document reports only the host of a shadow root. The root knows which element has focus. */
-export function activeElementNear(node: Element): Element | null {
+function activeElementNear(node: Element): Element | null {
   const root = node.getRootNode() as Document | ShadowRoot
   return root.activeElement ?? node.ownerDocument.activeElement
+}
+
+/** True until the user opens another name field or focuses anything but the row being renamed. */
+export function canFocusRenamed(
+  model: FileTreeModel,
+  scroller: HTMLElement,
+  formerPath: string,
+  earlierReply: Element | undefined,
+): boolean {
+  if (model.getSnapshot().draft) return false
+  const active = activeElementNear(scroller)
+  if (!active || active === scroller || active === scroller.ownerDocument.body) return true
+  if (active === earlierReply) return true
+  if (!scroller.contains(active)) return false
+  // When the host throws at once, the closing name field still has focus.
+  if (active.closest('[data-wb-inline-rename]')) return true
+  const path = active.closest<HTMLElement>('[data-wb-tree-row]')?.dataset.path
+  return path !== undefined && isSameOrInside(path, formerPath)
+}
+
+/** Focus that moves within a shadow root never reaches the document. */
+export function onFocusMove(scroller: HTMLElement, listener: () => void): () => void {
+  const roots = new Set([scroller.getRootNode(), scroller.ownerDocument])
+  for (const root of roots) root.addEventListener('focusin', listener)
+  return () => {
+    for (const root of roots) root.removeEventListener('focusin', listener)
+  }
 }
 
 export function rowForAction(row: TreeEntryRow, path: string | undefined): TreeEntryRow {
@@ -72,7 +95,6 @@ export function openTreeDraft(model: FileTreeModel, draft: TreeDraft): void {
   if (draft.mode === DraftMode.rename) {
     model.expandAllAncestors(draft.path)
     if (!model.getSnapshot().projection.rowIndexByPath.has(draft.path)) return
-    model.setFocusedPath(draft.path, model.getSnapshot().focusModality)
   }
   model.setDraft(draft)
 }
@@ -82,7 +104,6 @@ export async function prepareLazyDraft(
   bound: BoundFileTreeAdapter,
   draft: TreeDraft,
   active: () => boolean,
-  open: () => void,
 ): Promise<void> {
   const creating = draft.mode === DraftMode.create
   if (creating && isUnsavedDirectory(model, draft.parent)) {
@@ -109,5 +130,5 @@ export async function prepareLazyDraft(
   if (creating && (!dirs.every(ready) || model.index.getKind(draft.parent) !== DIRECTORY)) {
     throw new Error('The folder changed before creation')
   }
-  open()
+  openTreeDraft(model, draft)
 }

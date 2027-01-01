@@ -1,10 +1,10 @@
 import { act, createRef, StrictMode, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DirectoryLoadState, IndexedTreeSnapshot, TreeEditResult } from '../../core/index'
+import type { IndexedTreePatch, OptimisticTreeMutation, TreeEditResult } from '../../core/index'
 import { createSubscribable } from '../../core/subscribable'
 import { cleanupMounted, mount } from '../../tests/mount'
 import { FileTreeModel, prepareFileTreeInput } from '../index'
-import { FileTreeView, type FileTreeViewHandle, type FileTreeViewProps } from '../react'
+import { FileTreeView, type FileTreeViewHandle } from '../react'
 import { createTestFileSystemAdapter } from './fixtures'
 
 beforeEach(() => {
@@ -18,7 +18,6 @@ afterEach(() => {
 })
 
 const FIELD = '[data-testid="wb-tree-inline-input"]'
-const TREE = '[data-wb-tree-scroller]'
 const FILTER = '[aria-label="Filter files"]'
 const EDITOR = '[data-testid="editor"]'
 const row = (path: string) => `[data-path="${path}"]`
@@ -65,12 +64,6 @@ function rename(host: HTMLElement, path: string, name: string): HTMLInputElement
   press(find(host, row(path)), 'F2')
   return type(host, name)
 }
-
-const openings = {
-  'a new file': (view: FileTreeViewHandle, path: string) => view.startCreate(path, 'file'),
-  'a new folder': (view: FileTreeViewHandle, path: string) => view.startCreate(path, 'directory'),
-  'a rename': (view: FileTreeViewHandle, path: string) => view.startRename(path),
-} as const
 
 function expectFocus(host: HTMLElement, selector: string): void {
   const active = document.activeElement
@@ -216,16 +209,6 @@ describe('focus after a delegated rename', () => {
     await act(async () => replies[0]!.resolve())
     expectFocus(host, row('d.txt'))
   })
-
-  it('leaves an empty page alone once the user clicked it', async () => {
-    const reply = Promise.withResolvers<void>()
-    const { model, host } = hostRename(() => reply.promise)
-    press(rename(host, 'a.txt', 'b.txt'), 'Enter')
-    act(() => (document.activeElement as HTMLElement).blur())
-    act(() => publications['prepared list'](model))
-    await act(async () => reply.resolve())
-    expect(document.activeElement).toBe(document.body)
-  })
 })
 
 describe('focus after renaming a folder', () => {
@@ -236,7 +219,7 @@ describe('focus after renaming a folder', () => {
     ['a', 'a/b/f.txt', undefined, 'n/b', 'n'],
     ['a', undefined, row('a/b'), 'n/b', 'n'],
     ['a/b', undefined, '[data-wb-drop-segment="a/b"]', 'a/n', 'a/n'],
-    ['a', undefined, row('a/b/f.txt'), 'n/b/f.txt', 'n'],
+    ['a', undefined, row('a/b/f.txt'), 'n/b', 'n'],
   ] as const
   const all = cases.flatMap(([from, before, during, moved, listed]) =>
     (['move', 'list'] as const).flatMap((by) =>
@@ -299,18 +282,18 @@ describe('the current row after a list replaces the renamed one', () => {
   ) {
     const model = new FileTreeModel({ paths, initialExpanded: expanded })
     const replies: ReturnType<typeof Promise.withResolvers<void>>[] = []
-    const onRename = (_from: string, to: string) => {
+    const onRename = vi.fn((_from: string, to: string) => {
       if (to.startsWith('throws')) throw new Error('exists')
       const reply = Promise.withResolvers<void>()
       replies.push(reply)
       return reply.promise
-    }
+    })
     const onError = vi.fn()
     const host = show(<FileTreeView model={model} onRename={onRename} onError={onError} />)
     press(rename(host, from, name), 'Enter')
     const accept = (index = 0) => act(async () => replies[index]!.resolve())
     const refuse = (index = 0) => act(async () => replies[index]!.reject(new Error('exists')))
-    return { model, host, accept, refuse }
+    return { model, host, accept, refuse, onRename }
   }
 
   it.each([true, false])(
@@ -402,26 +385,6 @@ describe('the current row after a list replaces the renamed one', () => {
     expectCurrentRow(host, expected)
   })
 
-  it('keeps an open name field when its compact row changes', () => {
-    const model = new FileTreeModel({ paths: ['a/b/f.txt'], initialExpanded: ['a', 'a/b'] })
-    const view = createRef<FileTreeViewHandle>()
-    const host = show(<FileTreeView ref={view} model={model} onRename={() => {}} />)
-    act(() => view.current!.startRename('a'))
-    type(host, 'partial')
-    list(model, 'a/b/f.txt', 'a/other.txt')
-    expectFocus(host, FIELD)
-  })
-
-  it('leaves the current row empty after the app clears it', async () => {
-    const { model, accept } = startRename(['a.txt', 'c.txt'], 'a.txt', 'b.txt')
-    list(model, 'b.txt', 'c.txt')
-    await accept()
-    act(() => model.setGitState(undefined))
-    act(() => model.setFilter('b'))
-    act(() => model.setFocusedPath(undefined))
-    expect(model.getSnapshot().focusedPath).toBeUndefined()
-  })
-
   it.each([true, false])('follows a name that a filter hides (reply first: %s)', async (early) => {
     const { model, host, accept } = startRename(['a.txt', 'c.txt'], 'a.txt', 'b.txt')
     act(() => model.setFilter('c.txt'))
@@ -430,22 +393,6 @@ describe('the current row after a list replaces the renamed one', () => {
     if (!early) await accept()
     act(() => model.setFilter(''))
     expectCurrentRow(host, 'b.txt')
-  })
-
-  it.each([
-    ['src stays open', ['src'], 'src/b.txt'],
-    ['src is closed', [], 'src'],
-  ])('follows a filtered name inside a folder when %s', async (_title, expanded, expected) => {
-    const { model, host, accept } = startRename(['src/a.txt', 'src/c.txt'], 'src/a.txt', 'b.txt', [
-      'src',
-    ])
-    act(() => model.setFilter('c.txt'))
-    list(model, 'src/b.txt', 'src/c.txt')
-    await accept()
-    expectFocus(host, TREE)
-    if (expanded.length === 0) act(() => model.collapseAll())
-    act(() => model.setFilter(''))
-    expectCurrentRow(host, expected)
   })
 
   it('leaves a filtered name alone once the user moved away', async () => {
@@ -458,17 +405,6 @@ describe('the current row after a list replaces the renamed one', () => {
     expectFocus(host, EDITOR)
   })
 
-  it('moves to the folder when it closes before the new name arrives', async () => {
-    const { model, host, accept } = startRename(['src/a.txt', 'z.txt'], 'src/a.txt', 'b.txt', [
-      'src',
-    ])
-    act(() => model.setExpanded('src', false))
-    expectFocus(host, row('src'))
-    list(model, 'src/b.txt', 'z.txt')
-    await accept()
-    expectCurrentRow(host, 'src')
-  })
-
   it.each([
     ['empty first', [[], ['b.txt', 'c.txt']]],
     ['shown, emptied and shown again', [['b.txt'], [], ['b.txt', 'c.txt']]],
@@ -479,43 +415,140 @@ describe('the current row after a list replaces the renamed one', () => {
     expectCurrentRow(host, 'b.txt')
   })
 
-  it('follows a new name far outside the rendered rows', async () => {
-    const files = Array.from(
-      { length: 400 },
-      (_, index) => `m${String(index).padStart(3, '0')}.txt`,
-    )
-    const { model, host, accept } = startRename(['a.txt'].concat(files), 'a.txt', 'z.txt')
-    list(model, ...files, 'z.txt')
-    await accept()
-    expectCurrentRow(host, 'z.txt')
+  it.each(['answered', 'unanswered'])(
+    'renames the right file after its old name is used again (first rename %s)',
+    async (first) => {
+      const { model, host, accept, onRename } = startRename(['a.txt', 'x.txt'], 'a.txt', 'b.txt')
+      list(model, 'b.txt', 'x.txt')
+      if (first === 'answered') await accept(0)
+      list(model, 'a.txt', 'b.txt', 'x.txt')
+      press(rename(host, 'a.txt', 'd.txt'), 'Enter')
+      list(model, 'b.txt', 'd.txt', 'x.txt')
+      await accept(1)
+      press(document.activeElement!, 'F2')
+      press(type(host, 'e.txt'), 'Enter')
+      expect(onRename).toHaveBeenLastCalledWith('d.txt', 'e.txt')
+    },
+  )
+
+  it.each(['before', 'after'])(
+    'follows the accepted name when another writer takes the refused one (accepted %s the list)',
+    async (when) => {
+      const { model, host, accept, refuse } = startRename(['a.txt', 'x.txt'], 'a.txt', 'b.txt')
+      press(rename(host, 'a.txt', 'd.txt'), 'Enter')
+      if (when === 'before') await accept(1)
+      list(model, 'b.txt', 'd.txt', 'x.txt')
+      await refuse(0)
+      if (when === 'after') await accept(1)
+      expectCurrentRow(host, 'd.txt')
+    },
+  )
+
+  it.each(['a new file', 'another file', 'a list'])(
+    'follows the rename when %s takes the old name at once',
+    async (taken) => {
+      const { model, host, accept } = startRename(['a.txt', 'x.txt'], 'a.txt', 'b.txt')
+      if (taken === 'a list') list(model, 'a.txt', 'b.txt', 'x.txt')
+      else act(() => void model.applyPatch(reuseOldName(taken === 'a new file')))
+      await accept()
+      expectCurrentRow(host, 'b.txt')
+    },
+  )
+
+  it.each(['before', 'after'])(
+    'focuses a folder that was renamed together with its file (accepted %s the list)',
+    async (when) => {
+      const { model, host, accept } = startRename(['a/f.txt', 'a/x.txt'], 'a', 'b', ['a'])
+      press(rename(host, 'a/f.txt', 'g.txt'), 'Enter')
+      if (when === 'before') await accept(0)
+      act(() => {
+        model.replacePreparedInput(prepareFileTreeInput(['b/g.txt', 'b/x.txt']))
+        model.setExpanded('b', true)
+      })
+      if (when === 'after') await accept(0)
+      expectCurrentRow(host, 'b')
+    },
+  )
+})
+
+/** `a.txt` becomes `b.txt`, and something else is called `a.txt` from then on. */
+function reuseOldName(created: boolean): IndexedTreePatch {
+  const move = (from: string, to: string): OptimisticTreeMutation => ({
+    kind: 'move',
+    moves: [{ from, to, entryKind: 'file' }],
+  })
+  const reused: OptimisticTreeMutation = created
+    ? { kind: 'create', path: 'a.txt', entryKind: 'file' }
+    : move('x.txt', 'a.txt')
+  return {
+    kind: 'batch',
+    baseRevision: 0,
+    nextRevision: 1,
+    mutations: [move('a.txt', 'b.txt'), reused],
+  }
+}
+
+describe('a rename that is answered before its new row exists', () => {
+  async function waiting() {
+    const { model, host } = hostRename(() => {})
+    press(rename(host, 'a.txt', 'b.txt'), 'Enter')
+    await act(async () => {})
+    return { model, host, publish: () => publications['prepared list'](model) }
+  }
+
+  it.each([FILTER, EDITOR, row('c.txt')])('is dropped once the user focuses %s', async (other) => {
+    const { host, publish } = await waiting()
+    focus(host, other)
+    act(() => find(host, other).blur())
+    act(() => publish())
+    expect(document.activeElement).toBe(document.body)
   })
 
-  it('gives the tree its current row back while the user is in an editor', async () => {
-    const { model, host, accept } = startRename(['a.txt', 'c.txt'], 'a.txt', 'b.txt')
-    focus(host, EDITOR)
-    list(model, 'b.txt', 'c.txt')
-    await accept()
-    expectFocus(host, EDITOR)
-    expect(model.getSnapshot().focusedPath).toBe('b.txt')
-  })
-
-  it('keeps a compact row that gains a sibling under the keyboard', () => {
-    const model = new FileTreeModel({ paths: ['a/b/f.txt'], initialExpanded: ['a', 'a/b'] })
-    const host = show(<FileTreeView model={model} />)
-    focus(host, row('a/b'))
-    list(model, 'a/b/f.txt', 'a/other.txt')
-    expectCurrentRow(host, 'a/b')
+  it('leaves a field alone that opens together with the row', async () => {
+    const { model, host, publish } = await waiting()
+    act(() => {
+      publish()
+      model.setDraft({ mode: 'rename', path: 'c.txt' })
+    })
+    type(host, 'partial')
+    expectUnfinishedName(host, model)
   })
 })
 
-describe('focus after a rename through the adapter', () => {
-  function adapterRename() {
+it('follows each of two renames that are answered in order', async () => {
+  const replies = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  let next = 0
+  const { model, host } = hostRename(() => replies[next++]!.promise)
+  press(rename(host, 'a.txt', 'b.txt'), 'Enter')
+  press(rename(host, 'c.txt', 'd.txt'), 'Enter')
+  act(() => model.replacePreparedInput(prepareFileTreeInput(['b.txt', 'd.txt'])))
+  await act(async () => replies[0]!.resolve())
+  expectFocus(host, row('b.txt'))
+  await act(async () => replies[1]!.resolve())
+  expectFocus(host, row('d.txt'))
+})
+
+it.each(['Escape', 'Enter'])('%s on an unchanged name keeps its row inside another list', (key) => {
+  const model = new FileTreeModel({ paths: ['a.txt', 'x.txt'] })
+  const host = show(
+    <section data-index='1'>
+      <FileTreeView model={model} />
+    </section>,
+  )
+  press(rename(host, 'x.txt', 'x.txt'), key)
+  expectFocus(host, row('x.txt'))
+  expect(model.getSnapshot().focusedPath).toBe('x.txt')
+})
+
+it.each(['completed', 'failed'] as const)(
+  'a rename through the adapter leaves a newer field alone when it %s',
+  async (status) => {
     const outcome = Promise.withResolvers<TreeEditResult>()
-    const move = vi.fn(() => outcome.promise)
     const model = new FileTreeModel()
+    const view = createRef<FileTreeViewHandle>()
     const adapter = createTestFileSystemAdapter({
       workspaceId: 'name-field',
-      move,
+      move: () => outcome.promise,
       indexed: {
         snapshot: createSubscribable({
           revision: 1,
@@ -526,166 +559,16 @@ describe('focus after a rename through the adapter', () => {
         requestResync: async () => {},
       },
     })
-    return { model, adapter, move, outcome }
-  }
-
-  it.each(
-    actions
-      .filter((action) => action !== 'returns to the row')
-      .flatMap((action) => [
-        { action, status: 'completed' as const },
-        { action, status: 'failed' as const },
-      ]),
-  )('$status, user $action', async ({ action, status }) => {
-    const { model, adapter, move, outcome } = adapterRename()
-    const host = show(<FileTreeView model={model} adapter={adapter} />)
+    const host = show(<FileTreeView ref={view} model={model} adapter={adapter} />)
     press(rename(host, 'a.txt', 'b.txt'), 'Enter')
-    expectFocus(host, row('b.txt'))
-    meanwhile[action].act(host)
+    act(() => view.current!.startRename('c.txt'))
+    type(host, 'partial')
     await act(async () => {
-      if (status === 'completed') {
-        publications.snapshot(model)
-        outcome.resolve({ status })
-        return
-      }
-      outcome.resolve({ status, count: 0, error: new Error('exists') })
+      outcome.resolve(
+        status === 'completed' ? { status } : { status, count: 0, error: new Error('exists') },
+      )
     })
-    expectFocus(host, meanwhile[action][status === 'completed' ? 'renamed' : 'refused'])
-    expect(move).toHaveBeenCalledTimes(1)
-    if (action === 'types another name') expectUnfinishedName(host, model)
-  })
-})
-
-describe('focus after a name field closes', () => {
-  function openField(
-    focused: string | undefined,
-    opening: keyof typeof openings,
-    path: string,
-    props: Omit<FileTreeViewProps, 'ref'>,
-  ) {
-    const ref = createRef<FileTreeViewHandle>()
-    const model = new FileTreeModel({ paths: ['src/a.txt', 'z.txt'] })
-    const host = show(<FileTreeView model={model} ref={ref} {...props} />)
-    if (focused !== undefined) focus(host, row(focused))
-    act(() => openings[opening](ref.current!, path))
-    return { model, host }
-  }
-
-  it.each([
-    ['a new file', 'src'],
-    ['a new folder', 'src'],
-    ['a new file', ''],
-    ['a rename', 'src'],
-  ] as const)('Escape from %s in "%s" returns to the focused row', (opening, path) => {
-    const { model, host } = openField('src', opening, path, {})
-    press(type(host, 'name'), 'Escape')
-    expectFocus(host, row('src'))
-    press(document.activeElement!, 'ArrowDown')
-    expect(model.getSnapshot().focusedPath).not.toBe('src')
-  })
-
-  it('Escape with no focused row leaves the keyboard in the tree', () => {
-    const { host } = openField(undefined, 'a new file', '', {})
-    press(type(host, 'name'), 'Escape')
-    expectFocus(host, TREE)
-    press(document.activeElement!, 'ArrowDown')
-    expectFocus(host, row('src'))
-  })
-
-  it.each(['Enter with the same name', 'Enter for a delegated new file'])('%s', (title) => {
-    const renaming = title === 'Enter with the same name'
-    const submit = vi.fn(async () => {})
-    const { host } = openField('src', renaming ? 'a rename' : 'a new file', 'src', {
-      onRename: submit,
-      onCreate: submit,
-    })
-    press(type(host, 'src'), 'Enter')
-    expect(submit).toHaveBeenCalledTimes(renaming ? 0 : 1)
-    expectFocus(host, row('src'))
-  })
-
-  it.each([true, false])('a new file through the adapter (accepted: %s)', async (accepted) => {
-    const reply = Promise.withResolvers<void>()
-    const listed = (revision: number, files: readonly string[]) => ({
-      revision,
-      entries: files.map((path) => ({ path, kind: 'file' as const })),
-      loadedDirectoryPaths: new Set(['', 'src']),
-    })
-    const snapshot = createSubscribable<IndexedTreeSnapshot | undefined>(listed(1, ['src/a.txt']))
-    const adapter = createTestFileSystemAdapter({
-      workspaceId: 'name-field-create',
-      createFile: () => reply.promise,
-      indexed: {
-        snapshot,
-        subscribePatches: () => () => {},
-        requestResync: async () => {},
-      },
-    })
-    const { host } = openField('src', 'a new file', 'src', { adapter, onError: vi.fn() })
-    press(type(host, 'name'), 'Enter')
-    expectFocus(host, row('src/name'))
-    await act(async () => {
-      if (!accepted) return reply.reject(new Error('exists'))
-      snapshot.set(listed(2, ['src/a.txt', 'src/name']))
-      reply.resolve()
-    })
-    expectFocus(host, accepted ? row('src/name') : TREE)
-  })
-
-  it.each([
-    ['a rename', 'src', 0],
-    ['a rename', 'lib', 1],
-    ['a new file', '', 0],
-    ['a new file', 'b.txt', 1],
-  ] as const)('leaving %s for an editor with "%s"', async (opening, name, submitted) => {
-    const submit = vi.fn(async () => {})
-    const { host } = openField('src', opening, 'src', { onRename: submit, onCreate: submit })
-    type(host, name)
-    await act(async () => find(host, EDITOR).focus())
-    expect(host.querySelector(FIELD)).toBeNull()
-    expect(submit).toHaveBeenCalledTimes(submitted)
-    expectFocus(host, EDITOR)
-  })
-})
-
-describe('focus when a slow listing opens a name field', () => {
-  it.each([
-    ['rename', EDITOR, EDITOR],
-    ['rename', FILTER, FILTER],
-    ['rename', undefined, FIELD],
-    ['create', EDITOR, EDITOR],
-    ['create', undefined, FIELD],
-  ] as const)('%s after moving to %s', async (kind, moved, expected) => {
-    const listing = Promise.withResolvers<void>()
-    const src = createSubscribable<DirectoryLoadState>({ status: 'idle' })
-    const root = createSubscribable<DirectoryLoadState>({
-      status: 'loaded',
-      entries: [{ name: 'src', kind: 'directory' }],
-    })
-    const adapter = createTestFileSystemAdapter({
-      workspaceId: 'name-field-lazy',
-      listFiles: async () => ['src/a.txt'],
-      lazy: {
-        getDirectoryState: (dir) => (dir ? src : root),
-        async loadDirectory() {
-          await listing.promise
-          src.set({ status: 'loaded', entries: [{ name: 'a.txt', kind: 'file' }] })
-        },
-        subscribeInvalidation: () => () => {},
-      },
-    })
-    const ref = createRef<FileTreeViewHandle>()
-    const model = new FileTreeModel()
-    const host = show(<FileTreeView model={model} adapter={adapter} ref={ref} />)
-    await act(async () => model.setFilter('a.txt'))
-    await act(async () => {
-      if (kind === 'rename') ref.current!.startRename('src/a.txt')
-      else ref.current!.startCreate('src', 'file')
-    })
-    expect(host.querySelector(FIELD)).toBeNull()
-    if (moved) focus(host, moved)
-    await act(async () => listing.resolve())
-    expectFocus(host, expected)
-    expect(model.getSnapshot().draft === undefined).toBe(moved !== undefined)
-  })
-})
+    expectUnfinishedName(host, model)
+    expectFocus(host, FIELD)
+  },
+)

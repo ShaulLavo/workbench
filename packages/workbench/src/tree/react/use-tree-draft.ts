@@ -9,7 +9,6 @@ export function useTreeDraft(
   model: FileTreeModel,
   adapter: FileSystemAdapter | undefined,
   boundRef: RefObject<BoundFileTreeAdapter | null>,
-  scrollerRef: RefObject<HTMLElement | null>,
   isCurrentlyWritable: () => boolean,
   readOnly: boolean,
   onError: ((message: string, error: unknown) => void) | undefined,
@@ -20,17 +19,6 @@ export function useTreeDraft(
     report.current = onError
   }, [onError])
   useLayoutEffect(() => () => pending.current?.(), [readOnly])
-
-  // A field that opens after a slow listing must not take focus from where the user went.
-  function watchFocus(): () => boolean {
-    const scroller = scrollerRef.current
-    const origin = scroller?.ownerDocument.activeElement
-    return () => {
-      const active = scroller?.ownerDocument.activeElement
-      if (!active || active === origin || active === active.ownerDocument.body) return false
-      return !scroller?.contains(active)
-    }
-  }
 
   function begin(draft: TreeDraft): void {
     if (!isCurrentlyWritable()) return
@@ -63,11 +51,7 @@ export function useTreeDraft(
     pending.current = cancel
     const active = () =>
       pending.current === cancel && boundRef.current === bound && isCurrentlyWritable()
-    const focusMoved = watchFocus()
-    const open = () => {
-      if (!focusMoved()) openTreeDraft(model, draft)
-    }
-    void prepareLazyDraft(model, bound, draft, active, open)
+    void prepareLazyDraft(model, bound, draft, active)
       .catch((error: unknown) => {
         if (!active()) return
         const message =
