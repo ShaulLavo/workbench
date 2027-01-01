@@ -3,7 +3,7 @@ import type { LspClient } from '@singapore-editor/lsp'
 export type ProjectClient = Pick<LspClient, 'workspace' | 'request'> &
   Partial<Pick<LspClient, 'serverCapabilities' | 'initialized'>>
 
-const Source = { Pending: 'pending', Ready: 'ready' } as const
+export const Source = { Pending: 'pending', Ready: 'ready' } as const
 
 // A closed caller can depend on a pending edit in any pane, even before its first snapshot.
 export async function prepareOpenFiles(

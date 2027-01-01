@@ -8,12 +8,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core'
-import {
-  hasSortableData,
-  horizontalListSortingStrategy,
-  SortableContext,
-  useSortable,
-} from '@dnd-kit/sortable'
+import { horizontalListSortingStrategy, SortableContext, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
   dismissSoftKeyboardOnTouchActivation,
@@ -26,6 +21,7 @@ import {
   type EditorTabDescriptor,
   type GroupId,
   type TabId,
+  type TabPlacement,
 } from '../../core/index'
 import { useSubscribable } from '../../core/react/index'
 import { FileTypeIcon } from '../../icons/react'
@@ -36,7 +32,14 @@ import type { EditorPlugin } from '@singapore-editor/dom'
 import type { HighlightingService, HighlightingThemeSource } from '@singapore-editor/highlighting'
 import { CodeEditor } from '../code-editor'
 import { useTabKeyboard } from '../use-tab-keyboard'
-import { findGroupNode, type GroupDropEdge } from './model'
+import {
+  DropKind,
+  tabDragAnnouncements,
+  tabDragMode,
+  tabDragPlacement,
+  type SplitEdge,
+  type TabDropTarget,
+} from './tab-drag'
 import { useDocumentFocusRequest, useOpenDocumentDrafts } from './use-open-drafts'
 
 export interface EditorGroupLayoutProps {
@@ -98,7 +101,7 @@ function SortableEditorTab({
 }: SortableTabProps) {
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `tab:${groupId}:${tab.id}`,
-    data: { kind: 'editor-tab', groupId, tabId: tab.id },
+    data: { kind: DropKind.Tab, groupId, tabId: tab.id } satisfies TabDropTarget,
   })
 
   const style = {
@@ -142,11 +145,11 @@ function GroupEdgeDropTarget({
   edge,
 }: {
   readonly groupId: GroupId
-  readonly edge: Exclude<GroupDropEdge, 'center'>
+  readonly edge: SplitEdge
 }) {
   const { setNodeRef, isOver } = useDroppable({
     id: `edge:${groupId}:${edge}`,
-    data: { kind: 'group-edge', groupId, edge },
+    data: { kind: DropKind.Edge, groupId, edge } satisfies TabDropTarget,
   })
   return (
     <div
@@ -186,7 +189,7 @@ function EditorGroupPane({
 }: LeafGroupProps) {
   const { setNodeRef: setGroupDropRef, isOver: isOverGroup } = useDroppable({
     id: `group:${group.id}`,
-    data: { kind: 'group-body', groupId: group.id },
+    data: { kind: DropKind.Group, groupId: group.id } satisfies TabDropTarget,
   })
   const [focusRequest, setFocusRequest] = useDocumentFocusRequest(documents)
   const tabNodesRef = useRef<Map<TabId, HTMLDivElement>>(new Map())
@@ -300,7 +303,7 @@ export function EditorGroupLayout({
 }: EditorGroupLayoutProps) {
   const snapshot = useSubscribable(groups.groups)
   useOpenDocumentDrafts(documents, groups.groups)
-  const [draggingTabId, setDraggingTabId] = useState<TabId | null>(null)
+  const [dragMode, setDragMode] = useState<TabPlacement['mode'] | null>(null)
   const sensors = useSensors(
     useSensor(NonTouchPointerSensor, {
       activationConstraint: { distance: 6 },
@@ -308,70 +311,14 @@ export function EditorGroupLayout({
   )
 
   function handleDragStart(event: DragStartEvent): void {
-    const data = event.active.data.current as { readonly tabId?: TabId } | undefined
-    setDraggingTabId(data?.tabId ?? null)
+    setDragMode(tabDragMode(event.activatorEvent))
   }
 
-  function moveAnchor(
-    { active, over }: DragEndEvent,
-    groupId: GroupId,
-    overId: TabId,
-  ): TabId | null {
-    if (!hasSortableData(active) || !hasSortableData(over)) return overId
-    const from = active.data.current.sortable
-    const to = over.data.current.sortable
-    if (from.containerId !== to.containerId || from.index >= to.index) return overId
-    // The sortable preview shifts the hovered tab left when moving right.
-    return findGroupNode(snapshot.root, groupId)?.tabs[to.index + 1]?.id ?? null
-  }
-
-  function handleDragEnd(event: DragEndEvent): void {
-    setDraggingTabId(null)
-    const activeData = event.active.data.current as
-      | { readonly kind?: string; readonly tabId?: TabId }
-      | undefined
-    const overData = event.over?.data.current as
-      | {
-          readonly kind?: string
-          readonly groupId?: GroupId
-          readonly tabId?: TabId
-          readonly edge?: Exclude<GroupDropEdge, 'center'>
-        }
-      | undefined
-    if (!activeData?.tabId || !overData?.groupId) return
-
-    const activator = event.activatorEvent
-    const isCopy =
-      typeof MouseEvent !== 'undefined' && activator instanceof MouseEvent && activator.altKey
-    const mode = isCopy ? 'copy' : 'move'
-
-    if (overData.kind === 'group-edge' && overData.edge) {
-      groups.placeTab({
-        tabId: activeData.tabId,
-        mode,
-        target: { kind: 'edge', groupId: overData.groupId, edge: overData.edge },
-      })
-      return
-    }
-
-    if (overData.kind === 'editor-tab' && overData.tabId) {
-      if (overData.tabId === activeData.tabId && !isCopy) return
-      const beforeTabId = isCopy
-        ? overData.tabId
-        : moveAnchor(event, overData.groupId, overData.tabId)
-      groups.placeTab({
-        tabId: activeData.tabId,
-        mode,
-        target: { kind: 'strip', groupId: overData.groupId, beforeTabId },
-      })
-      return
-    }
-
-    groups.placeTab({
-      tabId: activeData.tabId,
-      mode,
-      target: { kind: 'group', groupId: overData.groupId },
-    })
+  function handleDragEnd({ active, over, activatorEvent }: DragEndEvent): void {
+    setDragMode(null)
+    const mode = tabDragMode(activatorEvent)
+    const placement = tabDragPlacement(snapshot.root, mode, active, over)
+    if (placement) groups.placeTab(placement)
   }
 
   function renderNode(node: EditorGroupTreeNode): ReactNode {
@@ -380,7 +327,7 @@ export function EditorGroupLayout({
         <EditorGroupPane
           group={node}
           activeGroupId={snapshot.activeGroupId}
-          isDraggingTab={draggingTabId !== null}
+          isDraggingTab={dragMode !== null}
           documents={documents}
           groups={groups}
           themeVersion={themeVersion}
@@ -417,9 +364,10 @@ export function EditorGroupLayout({
   return (
     <DndContext
       sensors={sensors}
+      accessibility={{ announcements: tabDragAnnouncements(snapshot, dragMode ?? 'move') }}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
-      onDragCancel={() => setDraggingTabId(null)}
+      onDragCancel={() => setDragMode(null)}
     >
       <div data-wb-editor-groups='' className={cx('wb-editor-groups-root', className)}>
         {renderNode(snapshot.root)}

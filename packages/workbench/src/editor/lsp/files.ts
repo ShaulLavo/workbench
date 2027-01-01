@@ -190,9 +190,14 @@ export class ProjectFiles {
 
   indexed = (path: string) => this.index.text.get(path)
 
+  /** The current texts. Later refreshes and edits leave the copy alone. */
+  copyTexts(): ReadonlyMap<string, string> {
+    return new Map(this.index.text)
+  }
+
   // Disk previews use editor columns. Keep the full index for unversioned edits.
-  referenceText(path: string) {
-    const text = this.indexed(path)
+  referenceText(path: string, texts: ReadonlyMap<string, string> = this.index.text) {
+    const text = texts.get(path)
     if (this.workspace || text === undefined) return text
     return withoutByteOrderMark(text)
   }
