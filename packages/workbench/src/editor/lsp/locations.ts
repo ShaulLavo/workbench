@@ -1,6 +1,6 @@
 import { createStringTextSnapshot, type TextSnapshot } from '@singapore-editor/core'
 import { getDocumentDraft } from '../utils/draft-store'
-import type { LspClientWorkspace, LspDocument } from '@singapore-editor/lsp'
+import type { LspClientWorkspace, LspDocument, LspTextSnapshot } from '@singapore-editor/lsp'
 import type { LanguageServerDefinitionTarget } from '@singapore-editor/lsp/editor'
 import type { ProjectDocuments, ProjectReference } from './project-host'
 import type { ProjectFiles } from './files'
@@ -31,11 +31,29 @@ function excerpt(
   }
 }
 
+/** The text the language server could read when it was asked for references. */
+export interface ReferenceSources {
+  readonly closed: ReadonlyMap<string, string>
+  readonly open: ReadonlyMap<string, LspTextSnapshot>
+}
+
+export function referenceSources(
+  files: ProjectFiles,
+  workspace: LspClientWorkspace | undefined,
+): ReferenceSources {
+  const documents = workspace?.documents ?? []
+  return {
+    closed: files.copyTexts(),
+    open: new Map(documents.map(({ uri, textSnapshot }) => [uri, textSnapshot])),
+  }
+}
+
 export function references(
   docs: ProjectDocuments,
   files: ProjectFiles,
   targets: readonly LanguageServerDefinitionTarget[],
   workspace?: LspClientWorkspace,
+  sources?: ReferenceSources,
 ) {
   const snapshots = new Map<string, TextSnapshot | null>()
   const hits: ProjectReference[] = []
@@ -44,7 +62,9 @@ export function references(
     if (!path) continue
     let snapshot = snapshots.get(path)
     if (snapshot === undefined) {
-      snapshot = referenceSnapshot(docs, path, files, workspace?.getDocument(uri))
+      const current = referenceSnapshot(docs, path, files, workspace?.getDocument(uri))
+      const changed = current && sources && changedSince(sources, current, path, uri, files)
+      snapshot = changed ? null : current
       snapshots.set(path, snapshot)
     }
     if (!snapshot) continue
@@ -52,6 +72,25 @@ export function references(
     if (hit) hits.push(hit)
   }
   return hits
+}
+
+// Text that appeared after the request has nothing to compare with, so keep it.
+function changedSince(
+  { open, closed }: ReferenceSources,
+  snapshot: TextSnapshot,
+  path: string,
+  uri: string,
+  files: ProjectFiles,
+) {
+  const asked = open.get(uri) ?? files.referenceText(path, closed)
+  return asked !== undefined && !sameText(snapshot, asked)
+}
+
+function sameText(snapshot: TextSnapshot, other: LspTextSnapshot | string) {
+  if (snapshot === other) return true
+  if (snapshot.length !== other.length) return false
+  const text = typeof other === 'string' ? other : other.readRange(0, other.length)
+  return snapshot.materializeFullText() === text
 }
 
 function referenceSnapshot(
@@ -71,6 +110,5 @@ function referenceSnapshot(
   if (!entry?.hasBuffer) return createStringTextSnapshot(text)
   // A retained draft can outlive didClose. Only show it if it still matches the server.
   const snapshot = entry.buffer.getTextSnapshot()
-  if (snapshot.length !== text.length || snapshot.materializeFullText() !== text) return null
-  return snapshot
+  return sameText(snapshot, text) ? snapshot : null
 }
