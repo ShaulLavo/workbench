@@ -1,3 +1,4 @@
+import { DraftTextTree } from './draft-text-tree'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useSubscribable } from '@shaulavo/workbench'
 import {
@@ -347,7 +348,7 @@ function PathStateTree() {
           onClick={() => {
             model.setExpanded('temporary', true)
             model.select('temporary/child.ts', 'replace', 'keyboard')
-            model.setDraft({ mode: 'create', kind: 'file', parent: 'temporary' })
+            model.setDraft({ mode: 'create', kind: 'file', parent: 'temporary', text: '' })
           }}
         >
           Start provisional draft
@@ -562,5 +563,6 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === 'indexed-confirmation' || scenario === 'lazy-confirmation') {
     return <MoveConfirmationTree lazy={scenario === 'lazy-confirmation'} />
   }
+  if (scenario === 'draft-text') return <DraftTextTree />
   return <ScaleTree />
 }

@@ -555,3 +555,37 @@ test('refreshes a second tree after the first recovery snapshot is delivered', a
   ).toBeVisible()
   await expect(page.getByTestId('wb-tree-retry-root')).toHaveCount(0)
 })
+
+for (const action of ['F2', 'double click', 'menu']) {
+  test(`replaces a returned lazy rename using ${action}`, async ({ page }, testInfo) => {
+    test.skip(isTouchProject(testInfo), 'Uses desktop rename commands')
+    await openHarness(page, '/')
+    await page.getByTestId('tree-mode-lazy').click()
+    await page.getByTestId('wb-tree-retry-remote-logs').click()
+    await page.getByTestId('wb-tree-row-remote-logs/server.log').press('F2')
+    const field = page.getByTestId('wb-tree-inline-input')
+    await expect(field).toBeFocused()
+    await field.fill('unfinished.log')
+
+    // Toggle without moving focus to the folder and committing the edit on blur.
+    const folder = page.getByTestId('wb-tree-row-remote-logs')
+    const toggle = () => folder.evaluate((row: HTMLElement) => row.click())
+    await toggle()
+    await expect(field).toHaveCount(0)
+    const editor = page.getByTestId('mock-editor-input')
+    await editor.click()
+    await toggle()
+    await expect(field).toHaveValue('unfinished.log')
+    await expect(editor).toBeFocused()
+
+    const other = page.getByTestId('wb-tree-row-README.md')
+    if (action === 'F2') await other.press('F2')
+    if (action === 'double click') await other.dblclick()
+    if (action === 'menu') {
+      await other.click({ button: 'right' })
+      await page.getByTestId('wb-tree-ctx-rename').click()
+    }
+    await expect(field).toHaveValue('README.md')
+    await expect(field).toBeFocused()
+  })
+}

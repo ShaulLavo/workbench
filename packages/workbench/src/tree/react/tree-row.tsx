@@ -1,14 +1,11 @@
-import { useState, type DragEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
+import type { DragEvent, MouseEvent, PointerEvent, ReactNode } from 'react'
 import type { GitStatusCode } from '../../core/index'
 import { FileTypeIcon, StrokeIcon } from '../../icons/react'
-import { cx, InlineRenameInput } from '../../ui/index'
-import type { SelectionPillEdge, TreeDraftRow, TreeEntryRow, TreeStatusRow } from '../tree-model'
-import {
-  entryNameProblemMessage,
-  renameSelection,
-  splitFilename,
-  validateEntryName,
-} from '../paths'
+import { cx } from '../../ui/index'
+import { TreeNameInput } from './tree-name-input'
+import type { TreeDraftField } from './use-draft-field'
+import type { SelectionPillEdge, TreeEntryRow } from '../tree-model'
+import { splitFilename } from '../paths'
 
 const GIT_BADGE_LETTER: Readonly<Record<GitStatusCode, string>> = {
   modified: 'M',
@@ -22,6 +19,7 @@ const GIT_BADGE_LETTER: Readonly<Record<GitStatusCode, string>> = {
 
 export interface FileTreeRowProps {
   readonly row: TreeEntryRow
+  readonly draftField?: TreeDraftField
   readonly selected: boolean
   readonly focused: boolean
   readonly selectionEdge?: SelectionPillEdge
@@ -73,6 +71,7 @@ export interface FileTreeRowProps {
 /** Renders one virtualized file or folder row with indent guides, compact segments, git status, and inline rename. */
 export function FileTreeRow({
   row,
+  draftField,
   selected,
   focused,
   selectionEdge,
@@ -128,10 +127,12 @@ export function FileTreeRow({
   }
 
   let labelContent: ReactNode
-  if (row.editing) {
+  if (row.editing && draftField) {
     labelContent = (
-      <RenameField
-        initialValue={row.name}
+      <TreeNameInput
+        field={draftField}
+        currentName={row.name}
+        ariaLabel={`Rename ${row.name}`}
         siblingNames={siblingNames}
         onCommit={(nextName) => onCommitRename(row.path, nextName)}
         onCancel={onCancelDraft}
@@ -318,132 +319,6 @@ export function FileTreeRow({
       ) : null}
 
       {gitIndicator}
-    </div>
-  )
-}
-
-function RenameField({
-  initialValue,
-  siblingNames,
-  onCommit,
-  onCancel,
-}: {
-  readonly initialValue: string
-  readonly siblingNames: ReadonlySet<string>
-  readonly onCommit: (nextName: string) => void
-  readonly onCancel: () => void
-}) {
-  const selection = initialValue ? renameSelection(initialValue) : ([0, 0] as const)
-  return (
-    <ValidatingInlineInput
-      initialValue={initialValue}
-      initialSelection={selection}
-      siblingNames={siblingNames}
-      currentName={initialValue}
-      ariaLabel={`Rename ${initialValue}`}
-      onCommit={onCommit}
-      onCancel={onCancel}
-    />
-  )
-}
-
-export interface FileTreeDraftRowProps {
-  readonly row: TreeDraftRow
-  readonly siblingNames: ReadonlySet<string>
-  readonly onCommit: (parent: string, kind: 'file' | 'directory', name: string) => void
-  readonly onCancel: () => void
-}
-
-export function FileTreeDraftRow({ row, siblingNames, onCommit, onCancel }: FileTreeDraftRowProps) {
-  return (
-    <div
-      data-wb-tree-draft=''
-      className='wb-tree-row wb-tree-row-draft'
-      style={{ paddingLeft: `calc(${row.depth} * var(--wb-tree-indent) + 0.375rem)` }}
-    >
-      <span className='wb-tree-chevron' aria-hidden='true' />
-      <FileTypeIcon entry={{ name: '', type: row.kind }} sprite />
-      <ValidatingInlineInput
-        initialValue=''
-        siblingNames={siblingNames}
-        ariaLabel={row.kind === 'directory' ? 'New folder name' : 'New file name'}
-        onCommit={(name) => onCommit(row.parent, row.kind, name)}
-        onCancel={onCancel}
-      />
-    </div>
-  )
-}
-
-function ValidatingInlineInput({
-  initialValue,
-  initialSelection,
-  siblingNames,
-  currentName,
-  ariaLabel,
-  onCommit,
-  onCancel,
-}: {
-  readonly initialValue: string
-  readonly initialSelection?: readonly [number, number]
-  readonly siblingNames: ReadonlySet<string>
-  readonly currentName?: string
-  readonly ariaLabel: string
-  readonly onCommit: (value: string) => void
-  readonly onCancel: () => void
-}) {
-  const [draftValue, setDraftValue] = useState(initialValue)
-  const problem = validateEntryName(draftValue, siblingNames, currentName)
-  const validationMessage =
-    draftValue === initialValue && initialValue === ''
-      ? undefined
-      : entryNameProblemMessage(problem)
-
-  return (
-    <InlineRenameInput
-      aria-label={ariaLabel}
-      initialValue={initialValue}
-      initialSelection={initialSelection}
-      validationMessage={validationMessage}
-      data-testid='wb-tree-inline-input'
-      onValueChange={setDraftValue}
-      onCommit={(value) => {
-        const trimmed = value.trim()
-        if (!trimmed || validateEntryName(trimmed, siblingNames, currentName)) {
-          onCancel()
-          return
-        }
-        onCommit(trimmed)
-      }}
-      onCancel={onCancel}
-    />
-  )
-}
-
-export interface FileTreeStatusRowProps {
-  readonly row: TreeStatusRow
-  readonly onRetry?: (dirPath: string) => void
-}
-
-export function FileTreeStatusRow({ row, onRetry }: FileTreeStatusRowProps) {
-  return (
-    <div
-      data-wb-tree-status={row.type}
-      className={cx('wb-tree-row wb-tree-row-status', row.type === 'error' && 'wb-tree-row-error')}
-      style={{ paddingLeft: `calc(${row.depth} * var(--wb-tree-indent) + 1.5rem)` }}
-      role={row.type === 'error' ? 'alert' : 'status'}
-    >
-      {row.type === 'loading' ? <span className='wb-tree-spinner' aria-hidden='true' /> : null}
-      <span className='wb-tree-status-text'>{row.message}</span>
-      {row.type === 'error' && row.retryable && onRetry ? (
-        <button
-          type='button'
-          className='wb-tree-retry-btn'
-          data-testid={`wb-tree-retry-${row.directory || 'root'}`}
-          onClick={() => onRetry(row.directory)}
-        >
-          Retry
-        </button>
-      ) : null}
     </div>
   )
 }

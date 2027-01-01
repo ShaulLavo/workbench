@@ -146,7 +146,7 @@ function hostRename(onRename: (from: string, to: string) => void | Promise<void>
 
 function expectUnfinishedName(host: HTMLElement, model: FileTreeModel): void {
   expect((find(host, FIELD) as HTMLInputElement).value).toBe('partial')
-  expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'c.txt' })
+  expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'c.txt', text: 'partial' })
 }
 
 describe('focus after a delegated rename', () => {
@@ -547,7 +547,7 @@ describe('a rename that is answered before its new row exists', () => {
     const { model, host, publish } = await waiting()
     act(() => {
       publish()
-      model.setDraft({ mode: 'rename', path: 'c.txt' })
+      model.setDraft({ mode: 'rename', path: 'c.txt', text: 'c.txt' })
     })
     type(host, 'partial')
     expectUnfinishedName(host, model)

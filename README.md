@@ -43,6 +43,32 @@ For a DOM host, import `createSplitPane` from `@shaulavo/workbench/split`. Appen
 `setAxis` on the returned element to change direction. See [split panes](docs/split-panes.md)
 for keyboard controls and how to save editor group sizes.
 
+## Naming files and folders
+
+Call `startRename(path)` or `startCreate(parent, kind)` on a `FileTreeView` handle to open a name field.
+Hosts that set a `TreeDraft` directly supply its `text`. For example, with a folder already open,
+either of these calls starts a new edit.
+
+```ts
+model.setDraft({ mode: 'rename', path: 'src/index.ts', text: 'index.ts' })
+model.setDraft({ mode: 'create', parent: 'src', kind: 'file', text: '' })
+```
+
+Read the untrimmed text from `model.getSnapshot().draft?.text`. Use `model.setDraftText(text)`
+to update the current edit without opening a new field. Each `setDraft(draft)` starts a new edit,
+even at the same path. Pass `undefined` to cancel. Hosts rendering individual rows supply a
+`draftField` with the snapshot's `draftId` as `id`, the draft text, an `onChange` callback and an
+`inputRef` for focus.
+
+Rename selects the filename stem when it opens. If a filter, collapse or refresh hides the field,
+the tree keeps the name. A move carries the edit to the new path. The tree restores the selection
+and focus only if removing the focused field left focus on the page body and no other control
+has taken focus since. Otherwise the field waits for you to return, with the caret at the end.
+Enter submits a valid name, Escape cancels, and leaving a focused field still submits a valid name.
+
+Starting another name replaces a hidden draft. The tree discards the draft if the file being
+renamed or the folder containing a new entry is removed. Recreating the path starts fresh.
+
 ## Language features
 
 Share a [language project](docs/language-projects.md) across editor panes for rename, references, workspace edits with undo and a Problems list. Import it from `@shaulavo/workbench/editor/lsp` and supply a ready Singapore client. The host controls the connection and watches the folder.

@@ -251,7 +251,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     const model = new FileTreeModel()
     const bound = bindFileSystemAdapter(model, fixture.adapter)
     model.setSelectedPaths(['closed/deep.ts', 'open.ts'], { focusedPath: 'open.ts' })
-    model.setDraft({ mode: 'rename', path: 'open.ts' })
+    model.setDraft({ mode: 'rename', path: 'open.ts', text: 'open.ts' })
     const before = model.getSnapshot()
     const closed = { name: 'closed', kind: 'directory' } as const
     fixture.setRootState({ status: 'loaded', entries: [closed] })
@@ -277,7 +277,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     model.setFilter('ts')
     await Promise.resolve()
     model.setSelectedPaths(['closed/deep.ts', 'open.ts'], { focusedPath: 'open.ts' })
-    model.setDraft({ mode: 'rename', path: 'closed/deep.ts' })
+    model.setDraft({ mode: 'rename', path: 'closed/deep.ts', text: 'deep.ts' })
     const move = { from: 'open.ts', to: 'renamed.ts', entryKind: 'file' } as const
     const edits = [{ kind: 'move', moves: [move] }] as const
     const operationId = model.beginOptimistic(edits)
@@ -374,7 +374,8 @@ describe('@shaulavo/workbench-tree engine', () => {
   describe('a selected file that disappears while its folder is moving', () => {
     const move = { from: 'src', to: 'lib', entryKind: 'directory' } as const
     const edits = [{ kind: 'move', moves: [move] }] as const
-    const rename = (path: string) => ({ mode: 'rename', path }) as const
+    const rename = (path: string) =>
+      ({ mode: 'rename', path, text: path.split('/').at(-1)! }) as const
 
     function list(model: FileTreeModel, dir: string, names: readonly string[]): void {
       const entries = names.map((name): DirEntry => ({
@@ -553,7 +554,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     })
     expect(model.index.hasPath('folder/old.ts')).toBe(true)
     model.select('folder/old.ts')
-    model.setDraft({ mode: 'rename', path: 'folder/old.ts' })
+    model.setDraft({ mode: 'rename', path: 'folder/old.ts', text: 'old.ts' })
     const event = { directories: ['folder'], operations: [], reset: false }
     invalidate(event)
     const pending = bound.ensureDirectoryLoaded('folder')
@@ -566,7 +567,11 @@ describe('@shaulavo/workbench-tree engine', () => {
     await pending
     expect(model.getSelectedPaths()).toEqual(['folder/old.ts'])
     expect(model.getSnapshot().focusedPath).toBe('folder/old.ts')
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'folder/old.ts' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'rename',
+      path: 'folder/old.ts',
+      text: 'old.ts',
+    })
     expect(bound.isDirectoryStale('folder')).toBe(true)
     expect(model.index.getDirectoryLoadState('folder')).toEqual({
       status: 'error',
@@ -1050,13 +1055,18 @@ describe('@shaulavo/workbench-tree engine', () => {
     const operation = model.beginOptimistic([move])
     model.setExpanded('temporary', true)
     model.select('temporary/child.ts', 'replace', 'keyboard')
-    model.setDraft({ mode: 'create', kind: 'file', parent: 'temporary' })
+    model.setDraft({ mode: 'create', kind: 'file', parent: 'temporary', text: '' })
     model.finishOptimistic(operation, [], true)
 
     expect(model.getSelectedPaths()).toEqual(['folder/child.ts'])
     expect(model.getSnapshot().focusedPath).toBe('folder/child.ts')
     expect(model.getSnapshot().expanded).toEqual(new Set(['folder']))
-    expect(model.getSnapshot().draft).toEqual({ mode: 'create', kind: 'file', parent: 'folder' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'create',
+      kind: 'file',
+      parent: 'folder',
+      text: '',
+    })
   })
 
   it('keeps unrelated collapsed folders closed after a delete', () => {
@@ -1139,7 +1149,7 @@ describe('@shaulavo/workbench-tree engine', () => {
       compactFolders: false,
     })
     model.select('source/sub/a.ts', 'replace', 'keyboard')
-    model.setDraft({ mode: 'create', parent: 'source/sub', kind: 'file' })
+    model.setDraft({ mode: 'create', parent: 'source/sub', kind: 'file', text: '' })
     const snapshots = new Set<ReturnType<typeof model.getSnapshot>>()
     const unsubscribe = model.subscribe(() => snapshots.add(model.getSnapshot()))
     model.applyPatch({
@@ -1156,7 +1166,12 @@ describe('@shaulavo/workbench-tree engine', () => {
     expect(model.getExpandedPaths()).toEqual(['old', 'old/sub'])
     expect(model.getSelectedPaths()).toEqual(['old/sub/a.ts'])
     expect(model.getSnapshot().focusedPath).toBe('old/sub/a.ts')
-    expect(model.getSnapshot().draft).toEqual({ mode: 'create', parent: 'old/sub', kind: 'file' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'create',
+      parent: 'old/sub',
+      kind: 'file',
+      text: '',
+    })
     model.select('old/sub/c.ts', 'range', 'keyboard')
     expect(model.getSelectedPaths()).toEqual(['old/sub/a.ts', 'old/sub/b.ts', 'old/sub/c.ts'])
 
@@ -1273,6 +1288,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     const duringRename = computeVisibleRows(index, expanded, {
       mode: 'rename',
       path: 'src/features',
+      text: 'features',
     })
     const entryNames = duringRename
       .filter((r): r is TreeEntryRow => r.type === 'entry')
@@ -1703,7 +1719,7 @@ describe('@shaulavo/workbench-tree engine', () => {
   it('reconciles focusedPath, selected, and rename draft when paths are removed by replacePreparedInput or replaceSnapshot', () => {
     const model = new FileTreeModel({ paths: ['remove.ts', 'keep.ts'] })
     model.select('remove.ts', 'replace', 'keyboard')
-    model.setDraft({ mode: 'rename', path: 'remove.ts' })
+    model.setDraft({ mode: 'rename', path: 'remove.ts', text: 'remove.ts' })
 
     model.replacePreparedInput(prepareFileTreeInput(['keep.ts']))
     expect(model.getSnapshot().focusedPath).toBeUndefined()
@@ -1742,14 +1758,18 @@ describe('@shaulavo/workbench-tree engine', () => {
 
     // Temporary absence via notifyIndexChange (e.g., optimistic delete rollback or lazy reset) preserves state.
     model.select('other.ts', 'replace', 'keyboard')
-    model.setDraft({ mode: 'rename', path: 'other.ts' })
+    model.setDraft({ mode: 'rename', path: 'other.ts', text: 'other.ts' })
     const deleteId = model.index.beginOptimistic([{ kind: 'delete', path: 'other.ts' }])
     model.notifyIndexChange()
     model.index.finishOptimistic(deleteId)
     model.notifyIndexChange()
     expect(model.getSnapshot().focusedPath).toBe('other.ts')
     expect(model.getSelectedPaths()).toEqual(['other.ts'])
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'other.ts' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'rename',
+      path: 'other.ts',
+      text: 'other.ts',
+    })
   })
 
   it('filters files inside unopened lazy directories via adapter.listFiles and refreshes on invalidation', async () => {
@@ -1940,7 +1960,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     await Promise.resolve()
     await Promise.resolve()
     model.select('closed/needle.txt', 'replace', 'keyboard')
-    model.setDraft({ mode: 'rename', path: 'closed/needle.txt' })
+    model.setDraft({ mode: 'rename', path: 'closed/needle.txt', text: 'needle.txt' })
     fixture.setDeferListFiles(true)
     fixture.emitInvalidation({
       directories: [''],
@@ -1977,7 +1997,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     await Promise.resolve()
     await Promise.resolve()
     model.select('y.txt', 'replace', 'keyboard')
-    model.setDraft({ mode: 'rename', path: 'y.txt' })
+    model.setDraft({ mode: 'rename', path: 'y.txt', text: 'y.txt' })
     fixture.emitInvalidation({
       directories: [''],
       reset: false,
@@ -1988,7 +2008,7 @@ describe('@shaulavo/workbench-tree engine', () => {
     })
     expect(model.getSelectedPaths()).toEqual(['x.txt'])
     expect(model.getSnapshot().focusedPath).toBe('x.txt')
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'x.txt' })
+    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'x.txt', text: 'y.txt' })
     fixture.resolvePendingList(['x.txt'])
     await Promise.resolve()
     await Promise.resolve()
