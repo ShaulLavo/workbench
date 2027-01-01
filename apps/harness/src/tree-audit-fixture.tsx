@@ -14,6 +14,7 @@ import {
 } from '@shaulavo/workbench/core'
 import { FileTreeModel, FileTreeView, prepareFileTreeInput } from '@shaulavo/workbench/tree'
 import { createIndexedFixture } from './tree-fixture'
+import { SlowListingTree } from './slow-listing-fixture'
 
 const WORKSPACE_PATHS = ['dest/', 'shared.txt']
 
@@ -542,6 +543,8 @@ export function TreeAuditFixture({ scenario }: { readonly scenario: string }) {
   if (scenario === 'lazy-delete') return <LazyDeleteTree />
   if (scenario === 'bulk') return <BulkDeleteTree />
   if (scenario === 'path-state') return <PathStateTree />
+  if (scenario === 'slow-listing') return <SlowListingTree shadow={false} />
+  if (scenario === 'slow-listing-shadow') return <SlowListingTree shadow />
   if (
     scenario === 'delayed-edit' ||
     scenario === 'delayed-edit-retry' ||

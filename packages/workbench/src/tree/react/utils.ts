@@ -66,11 +66,28 @@ export function openTreeDraft(model: FileTreeModel, draft: TreeDraft): void {
   model.setDraft(draft)
 }
 
+/** Reports whether the user has left the tree since this call. */
+export function watchFocus(scroller: HTMLElement | null): () => boolean {
+  if (!scroller) return () => false
+  const { body } = scroller.ownerDocument
+  const root = scroller.getRootNode() as Document | ShadowRoot
+  // The document reports only the host of a shadow root.
+  const focused = () => root.activeElement ?? scroller.ownerDocument.activeElement
+  const origin = focused()
+  return () => {
+    const active = focused()
+    if (!active || active === origin || scroller.contains(active)) return false
+    // Focus also falls back to the page when the listing removes its row or a menu closes.
+    return active !== body || scroller.contains(origin)
+  }
+}
+
 export async function prepareLazyDraft(
   model: FileTreeModel,
   bound: BoundFileTreeAdapter,
   draft: TreeDraft,
   active: () => boolean,
+  open: () => void,
 ): Promise<void> {
   const creating = draft.mode === DraftMode.create
   if (creating && isUnsavedDirectory(model, draft.parent)) {
@@ -97,5 +114,5 @@ export async function prepareLazyDraft(
   if (creating && (!dirs.every(ready) || model.index.getKind(draft.parent) !== DIRECTORY)) {
     throw new Error('The folder changed before creation')
   }
-  openTreeDraft(model, draft)
+  open()
 }

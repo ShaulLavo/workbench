@@ -457,6 +457,7 @@ function WorkspaceFileTreeView({
     model,
     adapter,
     boundRef,
+    scrollerRef,
     isCurrentlyWritable,
     readOnly,
     onError,

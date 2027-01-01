@@ -3,12 +3,20 @@ import type { EntryKind, FileSystemAdapter } from '../../core/index'
 import type { BoundFileTreeAdapter } from '../adapter-bridge'
 import { baseName, isTreePath, normalizeTreePath } from '../paths'
 import type { FileTreeModel, TreeDraft } from '../tree-model'
-import { clearHiddenDraft, DIRECTORY, DraftMode, openTreeDraft, prepareLazyDraft } from './utils'
+import {
+  clearHiddenDraft,
+  DIRECTORY,
+  DraftMode,
+  openTreeDraft,
+  prepareLazyDraft,
+  watchFocus,
+} from './utils'
 
 export function useTreeDraft(
   model: FileTreeModel,
   adapter: FileSystemAdapter | undefined,
   boundRef: RefObject<BoundFileTreeAdapter | null>,
+  scrollerRef: RefObject<HTMLElement | null>,
   isCurrentlyWritable: () => boolean,
   readOnly: boolean,
   onError: ((message: string, error: unknown) => void) | undefined,
@@ -51,7 +59,11 @@ export function useTreeDraft(
     pending.current = cancel
     const active = () =>
       pending.current === cancel && boundRef.current === bound && isCurrentlyWritable()
-    void prepareLazyDraft(model, bound, draft, active)
+    const focusMoved = watchFocus(scrollerRef.current)
+    const open = () => {
+      if (!focusMoved()) openTreeDraft(model, draft)
+    }
+    void prepareLazyDraft(model, bound, draft, active, open)
       .catch((error: unknown) => {
         if (!active()) return
         const message =
