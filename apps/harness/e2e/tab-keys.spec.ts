@@ -47,3 +47,25 @@ test('keys move between and close the tabs of one editor group', async ({ page }
   await expect(other).toHaveText(otherNames)
   expect(errors).toEqual([])
 })
+
+test('a group of tabs is a single stop for the Tab key', async ({ page }, testInfo) => {
+  test.skip(isTouchProject(testInfo), 'The phone layout has no hardware keyboard')
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  const errors = await openHarness(page, '/')
+  const strip = page.getByRole('tablist', { name: 'Editors in main' })
+  const focusInStrip = strip.locator(':focus')
+  const selected = strip.getByRole('tab', { selected: true })
+
+  await selected.focus()
+  await page.keyboard.press('Tab')
+  await expect(focusInStrip).toHaveCount(0)
+
+  await selected.focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(focusInStrip).toHaveCount(0)
+  await page.keyboard.press('Tab')
+  await expect(selected).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(strip.getByRole('tab').nth(1)).toBeFocused()
+  expect(errors).toEqual([])
+})

@@ -146,3 +146,15 @@ test('Delete on the last tab empties its group and leaves the other group alone'
   press('End')
   expect(focused()).toBe('z')
 })
+
+test('each group offers only its selected tab to the Tab key', async () => {
+  const f = await fixture('abc', 'b')
+  const stops = Array.from(
+    f.host.querySelectorAll<HTMLElement>('[role="tablist"] [tabindex="0"]'),
+    (element) => [element.getAttribute('role'), element.textContent?.trim()],
+  )
+  expect(stops).toEqual([
+    ['tab', 'b'],
+    ['tab', 'x'],
+  ])
+})
