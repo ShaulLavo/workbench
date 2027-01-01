@@ -3,7 +3,7 @@ import type { EntryKind, FileSystemAdapter } from '../../core/index'
 import type { BoundFileTreeAdapter } from '../adapter-bridge'
 import { baseName, isTreePath, normalizeTreePath } from '../paths'
 import type { FileTreeModel, TreeDraft } from '../tree-model'
-import { DIRECTORY, DraftMode, openTreeDraft, prepareLazyDraft } from './utils'
+import { clearHiddenDraft, DIRECTORY, DraftMode, openTreeDraft, prepareLazyDraft } from './utils'
 
 export function useTreeDraft(
   model: FileTreeModel,
@@ -35,6 +35,7 @@ export function useTreeDraft(
   function begin(draft: TreeDraft): void {
     if (!isCurrentlyWritable()) return
     pending.current?.()
+    clearHiddenDraft(model)
     const { filter, focusedPath, draft: editing } = model.getSnapshot()
     if (!adapter?.lazy || (draft.mode === DraftMode.create && (!filter || !draft.parent))) {
       openTreeDraft(model, draft)

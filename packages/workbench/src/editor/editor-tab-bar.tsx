@@ -2,7 +2,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -19,7 +18,7 @@ import {
 import { FileTypeIcon } from '../icons/react'
 import { BarTab, BarTabStrip } from '../ui/index'
 import { forwardDomRef } from '../ui/utils/ref'
-import { useTabCloseFocus } from './use-tab-close-focus'
+import { useTabKeyboard } from './use-tab-keyboard'
 
 const DRAG_THRESHOLD_PX = 5
 
@@ -128,15 +127,6 @@ function resolveTabFocusDecision(
   return decision ?? resolveActivationFocus(event, 'auto')
 }
 
-function nextTabIndexForKey(key: string, index: number, count: number): number | null {
-  if (count <= 1) return null
-  if (key === 'ArrowRight') return (index + 1) % count
-  if (key === 'ArrowLeft') return (index - 1 + count) % count
-  if (key === 'Home') return 0
-  if (key === 'End') return count - 1
-  return null
-}
-
 /**
  * Editor tab strip enforcing per-activation touch focus policy: tapping a file tab on touch/coarse
  * viewports never focuses Singapore's editor input and dismisses any open soft keyboard. Supports
@@ -165,7 +155,7 @@ export function EditorTabBar({
   const internalStripRef = useRef<HTMLDivElement | null>(null)
   const lastPointerTypeRef = useRef<string | undefined>(undefined)
   const tabNodesRef = useRef<Map<TabId, HTMLDivElement>>(new Map())
-  const rememberClose = useTabCloseFocus(groupId, tabs, tabNodesRef)
+  const handleTabKeyDown = useTabKeyboard(groupId, tabs, tabNodesRef, onCloseTab)
   const tabsRef = useRef<readonly EditorTabDescriptor[]>(tabs)
   const groupIdRef = useRef<GroupId>(groupId)
   const dragRef = useRef<TabDragState | null>(null)
@@ -311,26 +301,6 @@ export function EditorTabBar({
     onCloseTab(groupId, tabId)
   }
 
-  function handleTabKeyDown(
-    tab: EditorTabDescriptor,
-    index: number,
-    event: KeyboardEvent<HTMLButtonElement>,
-  ): void {
-    if (event.key === 'Delete') {
-      event.preventDefault()
-      rememberClose(event.currentTarget, tab.id)
-      onCloseTab(groupId, tab.id)
-      return
-    }
-    const nextIndex = nextTabIndexForKey(event.key, index, tabs.length)
-    if (nextIndex === null) return
-    event.preventDefault()
-    const nextTab = tabs[nextIndex]
-    if (!nextTab) return
-    const node = tabNodesRef.current.get(nextTab.id)
-    node?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus()
-  }
-
   const hints = computeAutoHints(tabs)
 
   return (
@@ -382,7 +352,7 @@ export function EditorTabBar({
             onDoubleClickLabel={
               tab.preview && onPinTab ? () => onPinTab(groupId, tab.id) : undefined
             }
-            onTabKeyDown={(event) => handleTabKeyDown(tab, index, event)}
+            onTabKeyDown={(event) => handleTabKeyDown(index, event)}
             onClose={() => onCloseTab(groupId, tab.id)}
             onMouseDown={(event) => handleTabMouseDown(event, tab.id)}
             onContextMenu={onTabContextMenu ? (event) => onTabContextMenu(tab, event) : undefined}

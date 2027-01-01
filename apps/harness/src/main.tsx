@@ -25,6 +25,7 @@ function OptionalPreview() {
 }
 
 const root = document.getElementById('root')
+const renameVersion = new URLSearchParams(location.search).get('editor-rename')
 if (root && location.search === '?split-preview') {
   const frame = document.createElement('iframe')
   frame.title = 'Sandboxed preview'
@@ -45,6 +46,13 @@ if (root && location.search === '?split-preview') {
   )
 } else if (root && location.search === '?optional-preview') {
   createRoot(root).render(<OptionalPreview />)
+} else if (root && renameVersion) {
+  const { RenameFixture } = await import('./rename-fixture')
+  createRoot(root).render(
+    <StrictMode>
+      <RenameFixture version={Number(renameVersion)} />
+    </StrictMode>,
+  )
 } else if (root) {
   createRoot(root).render(
     <StrictMode>

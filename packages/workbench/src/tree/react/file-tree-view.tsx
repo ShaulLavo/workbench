@@ -56,7 +56,7 @@ import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
 import { useTreeFocus } from './use-tree-focus'
 import { useTreeDraft } from './use-tree-draft'
-import { rowForAction, segmentPathAt, visibleDragSources } from './utils'
+import { clearHiddenDraft, rowForAction, segmentPathAt, visibleDragSources } from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
 const HOVER_OPEN_MS = 600
@@ -875,12 +875,8 @@ function WorkspaceFileTreeView({
 
   function handleTreeKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.defaultPrevented) return
-    if (state.draft) {
-      const hasVisibleDraft =
-        state.projection.draftRowIndex >= 0 || state.projection.editingRowIndex >= 0
-      if (hasVisibleDraft) return
-      model.setDraft(undefined)
-    }
+    clearHiddenDraft(model)
+    if (model.getSnapshot().draft) return
     const targetEl = event.target as HTMLElement | null
     if (targetEl?.closest('input, textarea, [data-wb-tree-status]')) return
     if (
