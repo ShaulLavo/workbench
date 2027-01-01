@@ -371,7 +371,7 @@ describe('@shaulavo/workbench-tree React view', () => {
     const view = (key: string) => <FileTreeView key={key} model={model} adapter={adapter} />
     const host = mount(view('first'))
     function rename(path: string, to: string): void {
-      act(() => model.setDraft({ mode: 'rename', path }))
+      act(() => model.setDraft({ mode: 'rename', path, text: path.split('/').at(-1)! }))
       const field = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')
       expect(field).not.toBeNull()
       act(() => {
@@ -1062,7 +1062,7 @@ describe('@shaulavo/workbench-tree React view', () => {
       act(() => {
         segA?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }))
       })
-      expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'a' })
+      expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'a', text: 'a' })
       act(() => {
         model.setDraft(undefined)
       })
@@ -1148,7 +1148,11 @@ describe('@shaulavo/workbench-tree React view', () => {
       })
       expect(model.getSnapshot().filter).toBe('')
       expect(model.getSnapshot().expanded.has('dir')).toBe(true)
-      expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'dir/child.ts' })
+      expect(model.getSnapshot().draft).toEqual({
+        mode: 'rename',
+        path: 'dir/child.ts',
+        text: 'child.ts',
+      })
       expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).not.toBeNull()
       act(() => {
         model.setDraft(undefined)
@@ -1182,7 +1186,7 @@ describe('@shaulavo/workbench-tree React view', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'src' })
+    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'src', text: 'src' })
     expect(model.getSelectedPaths()).toEqual(['src', 'other.txt'])
     expect(model.getSnapshot().focusedPath).toBe('src')
   })
@@ -1262,7 +1266,11 @@ describe('@shaulavo/workbench-tree React view', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'CLAUDE.md' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'rename',
+      path: 'CLAUDE.md',
+      text: 'CLAUDE.md',
+    })
     const inlineInput = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')
     expect(inlineInput).not.toBeNull()
     expect(document.activeElement).toBe(inlineInput)
@@ -1910,7 +1918,11 @@ describe('@shaulavo/workbench-tree React view', () => {
     expect(loadedDirs).toContain('closed')
     expect(loadedDirs).toContain('closed/sub')
     expect(model.getSnapshot().filter).toBe('')
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'closed/sub/needle.txt' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'rename',
+      path: 'closed/sub/needle.txt',
+      text: 'needle.txt',
+    })
     expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).not.toBeNull()
 
     // Also verify handleRef.startRename on the loaded path.
@@ -1920,7 +1932,11 @@ describe('@shaulavo/workbench-tree React view', () => {
     act(() => {
       handleRef.current?.startRename('closed/sub/needle.txt')
     })
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'closed/sub/needle.txt' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'rename',
+      path: 'closed/sub/needle.txt',
+      text: 'needle.txt',
+    })
   })
 
   it('revalidates stale lazy ancestors before rename and cancels pending rename when context-menu create starts', async () => {
@@ -2018,7 +2034,12 @@ describe('@shaulavo/workbench-tree React view', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(model.getSnapshot().draft).toEqual({ mode: 'create', kind: 'file', parent: 'closed' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'create',
+      kind: 'file',
+      parent: 'closed',
+      text: '',
+    })
 
     // Resolving the earlier pending rename load must NOT overwrite the newer create draft.
     await act(async () => {
@@ -2026,7 +2047,12 @@ describe('@shaulavo/workbench-tree React view', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(model.getSnapshot().draft).toEqual({ mode: 'create', kind: 'file', parent: 'closed' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'create',
+      kind: 'file',
+      parent: 'closed',
+      text: '',
+    })
   })
 
   it('loads nested initialExpanded lazy directories top-down after root resolves without dropping children as stale', async () => {
@@ -2182,7 +2208,11 @@ describe('@shaulavo/workbench-tree React view', () => {
     })
 
     expect(getClosedLoads()).toBe(1)
-    expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'closed/needle.txt' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'rename',
+      path: 'closed/needle.txt',
+      text: 'needle.txt',
+    })
     expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).not.toBeNull()
   })
 

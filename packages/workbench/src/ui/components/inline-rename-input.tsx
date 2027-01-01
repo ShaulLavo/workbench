@@ -4,6 +4,7 @@ import {
   useState,
   type ComponentPropsWithoutRef,
   type FocusEvent,
+  type Ref,
   type KeyboardEvent,
   type SyntheticEvent,
 } from 'react'
@@ -13,7 +14,9 @@ export interface InlineRenameInputProps extends Omit<
   ComponentPropsWithoutRef<'input'>,
   'value' | 'defaultValue' | 'onBlur' | 'onKeyDown' | 'onFocus' | 'onChange' | 'onInput'
 > {
-  readonly initialValue: string
+  readonly initialValue?: string
+  readonly value?: string
+  readonly ref?: Ref<HTMLInputElement>
   readonly initialSelection?: readonly [start: number, end: number]
   readonly validationMessage?: string
   readonly onValueChange?: (value: string) => void
@@ -21,16 +24,13 @@ export interface InlineRenameInputProps extends Omit<
   readonly onCancel: () => void
 }
 
-function stopEvent(event: SyntheticEvent): void {
-  event.stopPropagation()
-}
-
 /**
  * IME-safe inline rename and file-creation input with single-settle commit/cancel guards,
  * stem-preserving initial selection, and inline validation feedback.
  */
 export function InlineRenameInput({
-  initialValue,
+  initialValue = '',
+  value,
   initialSelection,
   validationMessage,
   onValueChange,
@@ -40,10 +40,14 @@ export function InlineRenameInput({
   autoFocus = true,
   ...props
 }: InlineRenameInputProps) {
-  const [value, setValue] = useState(initialValue)
+  const [localValue, setValue] = useState(initialValue)
   const errorId = useId()
   const settledRef = useRef(false)
   const selectedRef = useRef(false)
+
+  function stopEvent(event: SyntheticEvent): void {
+    event.stopPropagation()
+  }
 
   function commit(input: HTMLInputElement, reason: 'keyboard' | 'blur'): void {
     if (settledRef.current) return
@@ -88,10 +92,10 @@ export function InlineRenameInput({
         aria-invalid={Boolean(validationMessage)}
         aria-describedby={validationMessage ? errorId : props['aria-describedby']}
         className={cx('wb-inline-rename-input', className)}
-        value={value}
+        value={value ?? localValue}
         onBlur={(event) => commit(event.currentTarget, 'blur')}
         onChange={(event) => {
-          setValue(event.currentTarget.value)
+          if (value === undefined) setValue(event.currentTarget.value)
           onValueChange?.(event.currentTarget.value)
         }}
         onFocus={handleFocus}

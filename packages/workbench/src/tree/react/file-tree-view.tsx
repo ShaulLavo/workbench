@@ -52,10 +52,13 @@ import {
   type TreeNavigationKey,
 } from '../tree-model'
 import { ancestorsOf, baseName, isTreePath, joinPath, normalizeTreePath, parentOf } from '../paths'
-import { FileTreeDraftRow, FileTreeRow, FileTreeStatusRow } from './tree-row'
+import { useDraftField } from './use-draft-field'
+import { FileTreeStatusRow } from './tree-status-row'
+import { FileTreeDraftRow } from './tree-draft-row'
+import { FileTreeRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
 import { useTreeDraft } from './use-tree-draft'
-import { clearHiddenDraft, rowForAction, segmentPathAt, visibleDragSources } from './utils'
+import { rowForAction, segmentPathAt, visibleDragSources } from './utils'
 
 const TREE_DRAG_MIME = 'application/x-wb-tree-paths'
 const HOVER_OPEN_MS = 600
@@ -334,6 +337,7 @@ function WorkspaceFileTreeView({
   const boundRef = useRef<BoundFileTreeAdapter | null>(null)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const filterRef = useRef<FilterFieldHandle | null>(null)
+  const draftField = useDraftField(model, state, scrollerRef)
   const hoverOpenTimerRef = useRef<number | undefined>(undefined)
   const hoverOpenDirRef = useRef<string | undefined>(undefined)
   const pressedSegmentRef = useRef<string | undefined>(undefined)
@@ -879,8 +883,6 @@ function WorkspaceFileTreeView({
 
   function handleTreeKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.defaultPrevented) return
-    clearHiddenDraft(model)
-    if (model.getSnapshot().draft) return
     const targetEl = event.target as HTMLElement | null
     if (targetEl?.closest('input, textarea, [data-wb-tree-status]')) return
     if (
@@ -1181,6 +1183,14 @@ function WorkspaceFileTreeView({
   }
 
   const projection = state.projection
+  // Text edits publish a snapshot but leave the list of siblings unchanged.
+  const draftSiblings = useMemo(() => {
+    const index = Math.max(projection.draftRowIndex, projection.editingRowIndex)
+    const row = projection.rows[index]
+    if (!row) return NO_SIBLINGS
+    const parent = row.ancestorPaths.at(-1) ?? ''
+    return new Set(model.index.getChildren(parent).map((entry) => entry.name))
+  }, [model, projection])
   const activeParentPath = state.focusedPath ? parentOf(state.focusedPath) : undefined
   const activeIndex =
     state.focusedPath !== undefined ? (projection.rowIndexByPath.get(state.focusedPath) ?? -1) : -1
@@ -1353,11 +1363,12 @@ function WorkspaceFileTreeView({
         }}
         renderRow={(row, index) => {
           if (row.type === 'draft') {
-            const siblings = new Set(model.index.getChildren(row.parent).map((e) => e.name))
+            if (!draftField) return null
             return (
               <FileTreeDraftRow
+                draftField={draftField}
                 row={row}
-                siblingNames={siblings}
+                siblingNames={draftSiblings}
                 onCommit={(parent, kind, name) => void commitCreate(parent, kind, name)}
                 onCancel={() => model.setDraft(undefined)}
               />
@@ -1368,9 +1379,6 @@ function WorkspaceFileTreeView({
               <FileTreeStatusRow row={row} onRetry={(dir) => retryFileTreeSource(model, dir)} />
             )
           }
-          const siblings = row.editing
-            ? new Set(model.index.getChildren(parentOf(row.path)).map((entry) => entry.name))
-            : NO_SIBLINGS
           const rowSelected = isTreeRowSelected(row, state.selected)
           const rowFocused = isTreeRowFocused(row, state.focusedPath)
           const rowSelectionEdge = rowSelected
@@ -1378,6 +1386,7 @@ function WorkspaceFileTreeView({
             : undefined
           return (
             <FileTreeRow
+              draftField={row.editing ? draftField : undefined}
               row={row}
               selected={rowSelected}
               focused={rowFocused}
@@ -1386,7 +1395,7 @@ function WorkspaceFileTreeView({
               dropTargetDirectory={dropTarget?.directory}
               dropTargetSegment={dropTarget?.segmentPath}
               canDrag={writable}
-              siblingNames={siblings}
+              siblingNames={row.editing ? draftSiblings : NO_SIBLINGS}
               isTabStop={index === tabStopIndex}
               active={activePath === row.path}
               loading={loadingPaths?.has(row.path) ?? false}

@@ -65,12 +65,12 @@ export function useTreeDraft(
 
   function beginCreate(parent: string, kind: EntryKind): void {
     if (!isTreePath(parent) || (parent && model.getEntryKind(parent) !== DIRECTORY)) return
-    begin({ mode: DraftMode.create, parent, kind })
+    begin({ mode: DraftMode.create, parent, kind, text: '' })
   }
 
   function beginRename(rawPath: string): void {
     const path = normalizeTreePath(rawPath)
-    if (path) begin({ mode: DraftMode.rename, path })
+    if (path) begin({ mode: DraftMode.rename, path, text: baseName(path) })
   }
 
   return { beginCreate, beginRename }

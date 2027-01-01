@@ -48,7 +48,7 @@ import {
 import { PreviewPane } from '@shaulavo/workbench/preview'
 import { TerminalPanel } from '@shaulavo/workbench/terminal'
 import { observeWorkbenchTheme, readTerminalTokenColors } from '@shaulavo/workbench/tokens'
-import { FileTreeView } from '@shaulavo/workbench/tree'
+import { baseName, FileTreeView } from '@shaulavo/workbench/tree'
 import type { Terminal } from 'ghostty-webgpu'
 import { ComposerIframeFixture } from './composer-iframe-fixture'
 import { ProblemsFixture } from './problems-fixture'
@@ -355,7 +355,7 @@ function HarnessWorkspace({ hostKind, initialMode }: HarnessAppProps) {
       hint: 'F2',
       testId: 'ctx-rename',
       onSelect() {
-        treeBundle.model.setDraft({ mode: 'rename', path: activeTab })
+        treeBundle.model.setDraft({ mode: 'rename', path: activeTab, text: baseName(activeTab) })
       },
     },
     {

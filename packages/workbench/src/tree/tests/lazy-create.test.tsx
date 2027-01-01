@@ -122,7 +122,7 @@ it.each([
     expect(model.getSnapshot().draft).toBeUndefined()
     await act(async () => deep.resolve())
     expect(model.getSnapshot().filter).toBe('')
-    expect(model.getSnapshot().draft).toEqual({ mode: 'create', parent, kind })
+    expect(model.getSnapshot().draft).toEqual({ mode: 'create', parent, kind, text: '' })
     const input = host.querySelector<HTMLInputElement>('[data-testid="wb-tree-inline-input"]')!
     expect(document.activeElement).toBe(input)
     act(() => {
@@ -189,7 +189,12 @@ it.each([
     await act(async () => ref.current!.startCreate('needles', 'file'))
     expect(onError).not.toHaveBeenCalled()
     expect(model.getSnapshot().filter).toBe('')
-    expect(model.getSnapshot().draft).toEqual({ mode: 'create', parent: 'needles', kind: 'file' })
+    expect(model.getSnapshot().draft).toEqual({
+      mode: 'create',
+      parent: 'needles',
+      kind: 'file',
+      text: '',
+    })
     expect(loads).toEqual([])
   },
 )
@@ -199,7 +204,11 @@ it('lets a newer lazy rename win even if the user finishes it before the create 
   await choose(parent, 'new-folder')
   expect(loads).toEqual(['src'])
   await act(async () => ref.current!.startRename('needle.md'))
-  expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'needle.md' })
+  expect(model.getSnapshot().draft).toEqual({
+    mode: 'rename',
+    path: 'needle.md',
+    text: 'needle.md',
+  })
   act(() => model.setDraft(undefined))
   await finish()
   expect(loads).toEqual(['src'])
@@ -214,7 +223,7 @@ it('keeps only the latest create request when both need the same listing', async
   await choose(match, 'new-file')
   await act(async () => ref.current!.startCreate(parent, 'directory'))
   await finish()
-  expect(model.getSnapshot().draft).toEqual({ mode: 'create', kind: 'directory', parent })
+  expect(model.getSnapshot().draft).toEqual({ mode: 'create', kind: 'directory', parent, text: '' })
   expect(loads).toEqual(['src', parent])
 })
 
@@ -233,8 +242,8 @@ it.each(['new file', 'rename'])(
     await finish()
     expect(model.getSnapshot().draft).toEqual(
       next === 'rename'
-        ? { mode: 'rename', path: match }
-        : { mode: 'create', parent, kind: 'file' },
+        ? { mode: 'rename', path: match, text: 'needle.txt' }
+        : { mode: 'create', parent, kind: 'file', text: '' },
     )
     expect(onError).not.toHaveBeenCalled()
   },
@@ -250,7 +259,11 @@ it('keeps a visible name field when a filtered create starts', async () => {
   await act(async () => ref.current!.startCreate(parent, 'file'))
   await finish()
   expect(host.querySelector('[data-testid="wb-tree-inline-input"]')).toBe(input)
-  expect(model.getSnapshot().draft).toEqual({ mode: 'rename', path: 'needle.md' })
+  expect(model.getSnapshot().draft).toEqual({
+    mode: 'rename',
+    path: 'needle.md',
+    text: 'needle.md',
+  })
 })
 
 it('does not publish a draft after unmount even when the model stays bound', async () => {
@@ -282,7 +295,8 @@ it.each(['readOnly', 'permission', 'filter', 'draft', 'selection', 'focus'])(
       if (reason === 'readOnly') rerender(view(true))
       if (reason === 'permission') writable.set(false)
       if (reason === 'filter') model.setFilter('other')
-      if (reason === 'draft') model.setDraft({ mode: 'rename', path: 'needle.md' })
+      if (reason === 'draft')
+        model.setDraft({ mode: 'rename', path: 'needle.md', text: 'needle.md' })
     })
     act(() => writable.set(true))
     const { filter, draft } = model.getSnapshot()

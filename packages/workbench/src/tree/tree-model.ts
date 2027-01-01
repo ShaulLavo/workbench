@@ -35,8 +35,13 @@ import {
 } from './paths.js'
 
 export type TreeDraft =
-  | { readonly mode: 'create'; readonly kind: EntryKind; readonly parent: string }
-  | { readonly mode: 'rename'; readonly path: string }
+  | {
+      readonly mode: 'create'
+      readonly text: string
+      readonly kind: EntryKind
+      readonly parent: string
+    }
+  | { readonly mode: 'rename'; readonly text: string; readonly path: string }
 
 export interface FolderSegment {
   readonly name: string
@@ -661,6 +666,8 @@ export interface FileTreeStateSnapshot {
   readonly focusedPath: string | undefined
   readonly filter: string
   readonly draft: TreeDraft | undefined
+  /** Changes on each opening, including replacement at the same path. */
+  readonly draftId: number
   readonly focusModality: 'pointer' | 'keyboard'
   readonly compactFolders: boolean
 }
@@ -685,6 +692,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     readonly index: FileTreeIndex
   } | null = null
   private draft: TreeDraft | undefined
+  private draftId = 0
   private git: FileTreeGitState | undefined
   private compactFolders: boolean
   private focusModality: 'pointer' | 'keyboard' = 'pointer'
@@ -819,6 +827,7 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
       focusedPath: this.focusedPath,
       filter: this.filter,
       draft: this.draft,
+      draftId: this.draftId,
       focusModality: this.focusModality,
       compactFolders: this.compactFolders,
     }
@@ -931,7 +940,16 @@ export class FileTreeModel implements Subscribable<FileTreeStateSnapshot> {
     return this.index.getKind(path) ?? filterIndex?.getKind(path)
   }
 
+  /** Edit the open name without expanding folders or invalidating the row projection. */
+  setDraftText(text: string): void {
+    if (!this.draft || this.draft.text === text) return
+    this.draft = { ...this.draft, text }
+    this.emit(false)
+  }
+
+  /** Open a new name field, or discard the current one. */
   setDraft(draft: TreeDraft | undefined): void {
+    if (draft) this.draftId += 1
     this.draft = draft
     if (draft?.mode === 'create' && draft.parent) {
       const next = new Set(this.expanded)
