@@ -8,7 +8,7 @@ import { applyWorkspaceEdit, Status } from './edits'
 import { ProjectFiles } from './files'
 import { referenceSources, references, type ReferenceSources } from './locations'
 import type { ProjectClient } from './open-files'
-import { onReferenceRequest } from './reference-request'
+import { onReferenceRequest, whenRequestSent } from './reference-request'
 import { semanticCapabilities, semanticRanges } from './semantic'
 import type { ProjectFilePolicy } from './policy'
 import type { LanguageProjectHost, ProjectFileStore } from './project-host'
@@ -56,8 +56,14 @@ export class LanguageProject<View> {
   plugin(view: View, plugin: WorkbenchLspPluginOptions['plugin']) {
     const active = () => !this.disposed && view === this.host.activeView()
     let asked: ReferenceSources | undefined
+    let searches = 0
     const requested = () => {
-      asked = referenceSources(this.files, this.client?.workspace)
+      const search = ++searches
+      const workspace = this.client?.workspace
+      asked = undefined
+      whenRequestSent(workspace, this.files.uri(this.host.currentPath() ?? ''), () => {
+        if (search === searches) asked = referenceSources(this.files, workspace)
+      })
     }
     return bindLanguagePlugin(
       (bindings) => onReferenceRequest(plugin(bindings), requested),

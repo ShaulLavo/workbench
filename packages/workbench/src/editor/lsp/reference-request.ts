@@ -1,5 +1,7 @@
 import type { EditorPluginContext } from '@singapore-editor/dom'
+import type { LspClientWorkspace } from '@singapore-editor/lsp'
 import type { LanguageServerPlugin } from '@singapore-editor/lsp/editor'
+import { Source } from './open-files'
 
 const findReferences = 'editor.action.goToReferences'
 
@@ -31,4 +33,17 @@ export function onReferenceRequest(
           }),
       }),
   }
+}
+
+/** The client holds a request about a file until that file's last edit has reached the server. */
+export function whenRequestSent(
+  workspace: LspClientWorkspace | undefined,
+  uri: string,
+  sent: () => void,
+) {
+  // With a signal, as the client passes one, this wait settles right behind the client's own.
+  const source = workspace?.prepareDocumentRequest(uri, new AbortController().signal)
+  if (source?.kind !== Source.Pending) return sent()
+  // A rejected wait means the client never sends the request.
+  source.ready.then(sent, () => {})
 }
