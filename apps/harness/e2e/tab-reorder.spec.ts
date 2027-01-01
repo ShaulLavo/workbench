@@ -40,6 +40,10 @@ for (const [from, to] of [
     await expect.poll(() => tabs.evaluateAll(visualOrder)).toEqual(expected)
     await page.mouse.up()
     await expect(tabs).toHaveText(expected)
+    const next = expected[to + 1]
+    const place = next ? `before ${next}` : 'at the end of the current group'
+    const speech = page.locator('[id^="DndLiveRegion"]')
+    await expect(speech).toHaveText(`Dropped ${expected[to]} ${place}.`)
     expect(errors).toEqual([])
   })
 }
