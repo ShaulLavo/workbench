@@ -1,9 +1,53 @@
 import type { BoundFileTreeAdapter } from '../adapter-bridge'
-import { ancestorsOf } from '../paths'
+import { ancestorsOf, isSameOrInside } from '../paths'
 import type { FileTreeModel, TreeDraft, TreeEntryRow } from '../tree-model'
 
 export function segmentPathAt(target: EventTarget): string | undefined {
   return (target as Element).closest<HTMLElement>('[data-wb-drop-segment]')?.dataset.wbDropSegment
+}
+
+/** The document reports only the host of a shadow root. The root knows which element has focus. */
+export function activeElementNear(node: Element): Element | null {
+  const root = node.getRootNode() as Document | ShadowRoot
+  if (root.activeElement) return root.activeElement
+  // React can restore focus to the shadow host itself when the name field unmounts.
+  const active = node.ownerDocument.activeElement
+  return 'host' in root && active === root.host ? null : active
+}
+
+export interface FocusedRow {
+  readonly element: Element
+  readonly path: string
+}
+
+/** True until the user opens another name field or focuses anything but the row being renamed. */
+export function canFocusRenamed(
+  model: FileTreeModel,
+  scroller: HTMLElement,
+  formerPath: string,
+  earlierReply: Element | undefined,
+  focusedRow: FocusedRow | null,
+): boolean {
+  if (model.getSnapshot().draft) return false
+  const active = activeElementNear(scroller)
+  if (!active || active === scroller || active === scroller.ownerDocument.body) return true
+  if (active === earlierReply) return true
+  if (!scroller.contains(active)) return false
+  // A compact row can keep focus while React reuses its element for the parent folder.
+  if (active === focusedRow?.element && isSameOrInside(focusedRow.path, formerPath)) return true
+  // When the host throws at once, the closing name field still has focus.
+  if (active.closest('[data-wb-inline-rename]')) return true
+  const path = active.closest<HTMLElement>('[data-wb-tree-row]')?.dataset.path
+  return path !== undefined && isSameOrInside(path, formerPath)
+}
+
+/** Focus that moves within a shadow root never reaches the document. */
+export function onFocusMove(scroller: HTMLElement, listener: () => void): () => void {
+  const roots = new Set([scroller.getRootNode(), scroller.ownerDocument])
+  for (const root of roots) root.addEventListener('focusin', listener)
+  return () => {
+    for (const root of roots) root.removeEventListener('focusin', listener)
+  }
 }
 
 export function rowForAction(row: TreeEntryRow, path: string | undefined): TreeEntryRow {

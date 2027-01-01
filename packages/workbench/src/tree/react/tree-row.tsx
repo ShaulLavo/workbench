@@ -33,6 +33,8 @@ export interface FileTreeRowProps {
   readonly loading?: boolean
   readonly decoration?: ReactNode
   readonly focusSeq?: number
+  /** Runs before the row takes the focus that `focusSeq` asks for. `false` leaves focus alone. */
+  readonly onBeforeFocus?: (row: HTMLElement) => boolean
   readonly onFocusHandled?: (seq: number) => void
   readonly onRowElementChange?: (path: string, element: HTMLElement | null) => void
   readonly onRowFocus?: (row: TreeEntryRow) => void
@@ -83,6 +85,7 @@ export function FileTreeRow({
   loading = false,
   decoration,
   focusSeq,
+  onBeforeFocus,
   onFocusHandled,
   onRowElementChange,
   onRowFocus,
@@ -219,7 +222,7 @@ export function FileTreeRow({
       ref={(el) => {
         onRowElementChange?.(row.path, el)
         if (el && focusSeq !== undefined) {
-          el.focus()
+          if (onBeforeFocus?.(el) ?? true) el.focus()
           onFocusHandled?.(focusSeq)
         }
         return () => {

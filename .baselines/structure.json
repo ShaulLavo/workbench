@@ -7,7 +7,7 @@
     },
     {
       "key": "wide-component packages/workbench/src/tree/react/file-tree-view.tsx#WorkspaceFileTreeView",
-      "allowance": 19,
+      "allowance": 18,
       "reason": "Pre-existing file-tree view coordinating selection, rename, upload, drag/drop, and keyboard state; shrink as sub-hooks are extracted."
     },
     {

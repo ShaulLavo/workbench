@@ -57,6 +57,7 @@ import { FileTreeStatusRow } from './tree-status-row'
 import { FileTreeDraftRow } from './tree-draft-row'
 import { FileTreeRow } from './tree-row'
 import { FileTreeViewport } from './tree-viewport'
+import { useRowFocus, type RenameReply } from './use-row-focus'
 import { useTreeDraft } from './use-tree-draft'
 import { rowForAction, segmentPathAt, visibleDragSources } from './utils'
 
@@ -370,10 +371,14 @@ function WorkspaceFileTreeView({
   const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmation | null>(null)
   const [deleteError, setDeleteError] = useState<string | undefined>()
   const [deleting, setDeleting] = useState(false)
-  const [focusRequest, setFocusRequest] = useState<{
-    readonly path: string
-    readonly seq: number
-  } | null>(null)
+  const {
+    focusRequest,
+    setFocusRequest,
+    submitRename,
+    handleRowFocus,
+    handleBeforeFocus,
+    handleFocusHandled,
+  } = useRowFocus(model, scrollerRef)
   const [scrollRequest, setScrollRequest] = useState<{
     readonly seq: number
     readonly index: number
@@ -425,6 +430,7 @@ function WorkspaceFileTreeView({
       readonly behavior?: 'auto' | 'smooth'
       readonly align?: 'auto' | 'start' | 'center' | 'end'
     },
+    reply?: RenameReply,
   ): void {
     focusSeqRef.current += 1
     const seq = focusSeqRef.current
@@ -435,7 +441,11 @@ function WorkspaceFileTreeView({
       behavior: options?.behavior ?? 'auto',
       align: options?.align ?? 'auto',
     })
-    setFocusRequest({ path, seq })
+    setFocusRequest({ path, seq, reply })
+  }
+
+  function focusRenamed(path: string, reply: RenameReply): void {
+    if (reply.canFocus()) requestRowFocus(path, undefined, reply)
   }
 
   function requestRowScroll(
@@ -511,10 +521,6 @@ function WorkspaceFileTreeView({
       return scrollerRef.current
     },
   }))
-
-  function handleFocusHandled(seq: number): void {
-    setFocusRequest((current) => (current && current.seq === seq ? null : current))
-  }
 
   useLayoutEffect(() => {
     if (!adapter) return
@@ -678,12 +684,13 @@ function WorkspaceFileTreeView({
       requestRowFocus(fromPath)
       return
     }
+    const replyFor = submitRename()
     if (onRename) {
       try {
         await onRename(fromPath, toPath)
-        requestRowFocus(toPath)
+        focusRenamed(toPath, replyFor(fromPath))
       } catch (error) {
-        requestRowFocus(fromPath)
+        focusRenamed(fromPath, replyFor(toPath))
         onError?.(`Unable to rename ${baseName(fromPath)}`, error)
       }
       return
@@ -698,10 +705,10 @@ function WorkspaceFileTreeView({
     const outcome = await moveEntries(edit.moves, [edit])
     if (!outcome) return
     if (outcome.status === 'completed') {
-      if (model.getSnapshot().focusedPath === toPath) requestRowFocus(toPath)
+      if (model.getSnapshot().focusedPath === toPath) focusRenamed(toPath, replyFor(fromPath))
       return
     }
-    if (model.getSnapshot().focusedPath === fromPath) requestRowFocus(fromPath)
+    if (model.getSnapshot().focusedPath === fromPath) focusRenamed(fromPath, replyFor(toPath))
     if (outcome.status === 'failed')
       onError?.(`Unable to rename ${baseName(fromPath)}`, outcome.error)
   }
@@ -1407,20 +1414,10 @@ function WorkspaceFileTreeView({
                   ? focusRequest.seq
                   : undefined
               }
+              onBeforeFocus={handleBeforeFocus}
               onFocusHandled={handleFocusHandled}
               onRowElementChange={onRowElementChange}
-              onRowFocus={(focusedEntry) => {
-                const current = model.getSnapshot()
-                const alreadyFocused =
-                  current.focusedPath === focusedEntry.path ||
-                  (focusedEntry.segments?.some((seg) => seg.path === current.focusedPath) ?? false)
-                if (!alreadyFocused) {
-                  model.setFocusedPath(
-                    focusedEntry.path,
-                    current.focusedPath === undefined ? 'keyboard' : current.focusModality,
-                  )
-                }
-              }}
+              onRowFocus={handleRowFocus}
               onActivate={handleActivateRow}
               onDoubleClickRename={
                 writable
